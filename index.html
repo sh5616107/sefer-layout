@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>עימוד ספרים</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body data-mode="normal">
+    <header class="topbar">
+      <div class="tb-side">
+        <button class="icon" id="toggle-parts" title="פאנל חלקים" aria-label="פאנל חלקים">▤</button>
+        <button class="icon" id="toggle-design" title="פאנל עיצוב" aria-label="פאנל עיצוב">▥</button>
+      </div>
+      <div class="tb-center">
+        <span id="book-title" class="book-title">—</span>
+        <span id="save-state" class="save-state">נשמר</span>
+        <button class="icon" title="בטל (Ctrl+Z)" aria-label="בטל">↶</button>
+        <button class="icon" title="חזור (Ctrl+Y)" aria-label="חזור">↷</button>
+        <div class="seg" role="group" aria-label="מצב עבודה">
+          <button data-mode-btn="writing">כתיבה</button>
+          <button data-mode-btn="normal" class="on">רגיל</button>
+          <button data-mode-btn="layout">עימוד</button>
+        </div>
+      </div>
+      <div class="tb-side tb-actions">
+        <button id="errors-btn" class="pill">אין שגיאות</button>
+        <button class="pill">הגהה</button>
+        <button class="pill primary">ייצוא</button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside class="panel parts" id="parts-panel">
+        <div class="tabs">
+          <button class="on">חלקים</button>
+          <button>טקסט</button>
+        </div>
+        <div class="muted" id="page-count"></div>
+        <ul class="part-list" id="part-list"></ul>
+        <button class="link">+ חלק חדש</button>
+      </aside>
+
+      <section class="pages" id="pages">
+        <div class="float-top">
+          <button class="pill small">הערה</button>
+          <button class="pill small">תו</button>
+          <button class="pill small">סגנון ▾</button>
+        </div>
+        <div class="spread" id="spread"></div>
+        <div class="float-bottom">
+          <button class="icon" id="prev" aria-label="עמוד קודם">→</button>
+          <span>עמוד <input id="page-input" class="page-input" /> מתוך <span id="page-total">0</span></span>
+          <button class="icon" id="next" aria-label="עמוד הבא">←</button>
+          <span class="sep"></span>
+          <button class="icon" id="zoom-out" aria-label="הקטן">−</button>
+          <span id="zoom-label">100%</span>
+          <button class="icon" id="zoom-in" aria-label="הגדל">+</button>
+          <span class="sep"></span>
+          <div class="seg small" role="group" aria-label="תצוגת עמודים">
+            <button data-view="single">עמוד</button>
+            <button data-view="spread" class="on">פריסה</button>
+          </div>
+        </div>
+      </section>
+
+      <aside class="panel design" id="design-panel">
+        <div class="tabs">
+          <button class="on">צעד אחר צעד</button>
+          <button>הגדרות</button>
+        </div>
+        <div class="progress">
+          <span class="ring">1/7</span>
+          <div><div class="strong">בחר עיצוב לספר</div><div class="muted">אפשר לשנות כל דבר אחר כך</div></div>
+        </div>
+        <div class="steps">
+          <button class="pill small on">עיצוב</button>
+          <button class="pill small">עמוד</button>
+          <button class="pill small">גופנים</button>
+          <button class="pill small">כותרות</button>
+          <button class="pill small">הערות</button>
+          <button class="pill small">שער</button>
+          <button class="pill small">תוכן</button>
+        </div>
+        <div class="cards">
+          <div class="card sel"><div class="strong">שו״ת</div><div class="muted">2 טורים, פתיח</div></div>
+          <div class="card"><div class="strong">ספר עיון</div><div class="muted">טור אחד</div></div>
+          <div class="card"><div class="strong">פירוש</div><div class="muted">60/40</div></div>
+          <div class="card"><div class="strong">קונטרס</div><div class="muted">A5</div></div>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="statusbar">
+      <span id="layout-state">מעמד…</span>
+      <span class="muted">F6 מעבר בין מצבים</span>
+    </footer>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
