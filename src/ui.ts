@@ -1,0 +1,230 @@
+import { iconSvg } from "./icons";
+
+type Child = Node | string | number | null | undefined | false;
+
+export function h<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  props?: Record<string, any> | null,
+  ...children: (Child | Child[])[]
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  if (props) {
+    for (const [k, v] of Object.entries(props)) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k === "class") el.className = v;
+      else if (k === "text") el.textContent = v;
+      else if (k === "html") el.innerHTML = v;
+      else if (k === "style" && typeof v === "object") Object.assign(el.style, v);
+      else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2).toLowerCase(), v);
+      else if (k === "dataset") Object.assign(el.dataset, v);
+      else if (k in el && k !== "list") (el as any)[k] = v;
+      else el.setAttribute(k, v === true ? "" : String(v));
+    }
+  }
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c instanceof Node ? c : String(c));
+  }
+  return el;
+}
+
+export const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+export function debounce<A extends unknown[]>(fn: (...a: A) => void, ms: number) {
+  let t: number | undefined;
+  const d = (...a: A) => {
+    clearTimeout(t);
+    t = window.setTimeout(() => fn(...a), ms);
+  };
+  d.flush = (...a: A) => {
+    clearTimeout(t);
+    fn(...a);
+  };
+  d.cancel = () => clearTimeout(t);
+  return d;
+}
+
+export function toast(text: string, opts: { action?: string; onAction?: () => void; error?: boolean; ms?: number } = {}) {
+  let host = document.getElementById("toasts");
+  if (!host) {
+    host = h("div", { id: "toasts", class: "toasts" });
+    document.body.append(host);
+  }
+  // The same message again (a repeated layout error, say) replaces the old one.
+  for (const old of host.querySelectorAll<HTMLElement>(".toast")) {
+    if (old.dataset.text === text) old.remove();
+  }
+  const t = h("div", { class: "toast" + (opts.error ? " err" : ""), role: opts.error ? "alert" : "status", dataset: { text } }, h("span", { text }));
+  if (opts.action) {
+    t.append(
+      h("button", {
+        class: "link",
+        text: opts.action,
+        onclick: () => {
+          opts.onAction?.();
+          t.remove();
+        },
+      }),
+    );
+  }
+  host.append(t);
+  setTimeout(() => t.remove(), opts.ms ?? (opts.error ? 7000 : 4500));
+}
+
+export interface ModalHandle { el: HTMLElement; body: HTMLElement; close: () => void }
+
+export function modal(title: string, opts: { width?: number; wide?: boolean; onClose?: () => void } = {}): ModalHandle {
+  const back = h("div", { class: "modal-back" });
+  const body = h("div", { class: "modal-body" });
+  const box = h(
+    "div",
+    { class: "modal", role: "dialog", "aria-label": title, style: { width: (opts.width ?? (opts.wide ? 880 : 460)) + "px" } },
+    h(
+      "div",
+      { class: "modal-head" },
+      h("span", { class: "strong", text: title }),
+      h("button", { class: "icon", "aria-label": "סגור", title: "סגור (Esc)", html: iconSvg("close"), onclick: () => close() }),
+    ),
+    body,
+  );
+  back.append(box);
+  const close = () => {
+    back.remove();
+    document.removeEventListener("keydown", onKey, true);
+    opts.onClose?.();
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      close();
+    }
+  };
+  document.addEventListener("keydown", onKey, true);
+  back.addEventListener("mousedown", (e) => {
+    if (e.target === back) close();
+  });
+  document.body.append(back);
+  return { el: box, body, close };
+}
+
+export function confirmBox(text: string, ok = "אישור", cancel = "ביטול", danger = false): Promise<boolean> {
+  return new Promise((resolve) => {
+    let done = false;
+    const m = modal("אישור", {
+      width: 420,
+      onClose: () => {
+        if (!done) resolve(false);
+      },
+    });
+    m.body.append(
+      h("p", { class: "para", text }),
+      h(
+        "div",
+        { class: "row end" },
+        h("button", { class: "pill", text: cancel, onclick: () => m.close() }),
+        h("button", {
+          class: "pill " + (danger ? "danger-solid" : "primary"),
+          text: ok,
+          onclick: () => {
+            done = true;
+            m.close();
+            resolve(true);
+          },
+        }),
+      ),
+    );
+  });
+}
+
+export function menu(anchor: HTMLElement, items: { label: string; hint?: string; onClick: () => void; disabled?: boolean; sep?: boolean }[]) {
+  document.querySelectorAll(".menu").forEach((m) => m.remove());
+  const r = anchor.getBoundingClientRect();
+  const m = h("div", { class: "menu", role: "menu" });
+  for (const it of items) {
+    if (it.sep) {
+      m.append(h("div", { class: "menu-sep" }));
+      continue;
+    }
+    m.append(
+      h(
+        "button",
+        {
+          class: "menu-item",
+          role: "menuitem",
+          disabled: it.disabled,
+          onclick: () => {
+            close(false);
+            it.onClick();
+          },
+        },
+        h("span", { text: it.label }),
+        it.hint ? h("span", { class: "muted", text: it.hint }) : null,
+      ),
+    );
+  }
+  document.body.append(m);
+  const w = m.offsetWidth;
+  const left = Math.min(Math.max(8, r.right - w), window.innerWidth - w - 8);
+  const top = r.bottom + 4 + m.offsetHeight > window.innerHeight ? Math.max(8, r.top - 4 - m.offsetHeight) : r.bottom + 4;
+  m.style.left = left + "px";
+  m.style.top = top + "px";
+  const close = (refocus: boolean) => {
+    m.remove();
+    document.removeEventListener("mousedown", off, true);
+    document.removeEventListener("keydown", onKey, true);
+    if (refocus) anchor.focus();
+  };
+  const off = (e: Event) => {
+    if (!m.contains(e.target as Node)) close(false);
+  };
+  // Arrows move between the items, Esc closes and returns to the button.
+  const onKey = (e: KeyboardEvent) => {
+    if (!m.isConnected) return close(false);
+    const btns = [...m.querySelectorAll<HTMLButtonElement>(".menu-item:not(:disabled)")];
+    const i = btns.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close(true);
+    } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && btns.length) {
+      e.preventDefault();
+      e.stopPropagation();
+      const n = btns.length;
+      const next = i < 0 ? (e.key === "ArrowDown" ? 0 : n - 1) : (i + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+      btns[next].focus();
+    } else if (e.key === "Tab") close(false);
+  };
+  document.addEventListener("keydown", onKey, true);
+  setTimeout(() => document.addEventListener("mousedown", off, true), 0);
+}
+
+export function fmtDate(secs: string): string {
+  const n = Number(secs);
+  if (!n) return "";
+  const d = new Date(n * 1000);
+  const days = Math.floor((Date.now() - d.getTime()) / 86400000);
+  if (days <= 0) return "היום";
+  if (days === 1) return "אתמול";
+  if (days < 30) return `לפני ${days} ימים`;
+  return d.toLocaleDateString("he-IL");
+}
+
+export const kindNames: Record<string, string> = {
+  cover: "שער", copyright: "גב השער", approvals: "הסכמות ומכתבי ברכה", preface: "הקדמה", toc: "תוכן עניינים",
+  body: "גוף הספר", appendix: "נספח", index: "מפתח", dedication: "הקדשה ולעילוי נשמת", notes: "הערות ותיקונים",
+  blank: "עמוד ריק", other: "אחר",
+};
+
+export const MM_PER: Record<string, number> = { mm: 1, cm: 10, in: 25.4, pt: 25.4 / 72 };
+export function unitLabel(u: string) {
+  return ({ mm: "מ״מ", cm: "ס״מ", in: "אינץ׳", pt: "נק׳" } as Record<string, string>)[u] ?? u;
+}
+
+let svgSeq = 0;
+/** Page SVGs reuse the ids g0, g1, ... for their glyphs. Several pages and
+ * thumbnails live in one document, so every injection gets its own prefix;
+ * otherwise `<use>` picks the glyph from whichever SVG came first. */
+export function uniqueSvg(svg: string): string {
+  const pre = `s${++svgSeq}_`;
+  return svg.replace(/id="(g\d+)"/g, `id="${pre}$1"`).replace(/href="#(g\d+)"/g, `href="#${pre}$1"`);
+}

@@ -1,0 +1,565 @@
+import { call, Design, FontInfo } from "./api";
+import { coverForm } from "./editor";
+import { hidePreview, showPreview } from "./pages";
+import { mutate, on, S } from "./state";
+import { $, debounce, h, kindNames, MM_PER, unitLabel, uniqueSvg } from "./ui";
+
+/** The design panel (spec 5.0): step by step with visual cards, or exact settings. */
+
+const STEPS: [string, string][] = [
+  ["template", "עיצוב"],
+  ["page", "עמוד"],
+  ["fonts", "גופנים"],
+  ["heads", "כותרות"],
+  ["notes", "הערות"],
+  ["cover", "שער"],
+  ["toc", "תוכן"],
+];
+
+let view: "steps" | "settings" = "steps";
+let step = "template";
+let fonts: FontInfo[] = [];
+let search = "";
+const open = new Set<string>(["page"]);
+let panel: HTMLElement;
+const thumbCache = new Map<string, string>();
+let thumbGen = -1;
+
+export function mountDesign() {
+  panel = $("design-panel");
+  on("structure", () => {
+    if (S.leftPanel === "design") draw();
+  });
+  on("panel", () => {
+    if (S.leftPanel === "design") draw();
+  });
+  void call<FontInfo[]>("list_fonts").then((f) => {
+    fonts = f;
+  });
+  draw();
+}
+
+const D = (): Design => S.st!.design;
+
+const push = debounce(async (label: string) => {
+  await mutate(call("set_design", { design: S.st!.design, label }));
+}, 180);
+
+function setD(patch: Partial<Design>, label = "שינוי עיצוב", redraw = false) {
+  if (!S.st) return;
+  Object.assign(S.st.design, patch);
+  void push(label);
+  if (redraw) draw();
+}
+
+function markDone(id: string) {
+  if (!S.st!.steps_done.includes(id)) {
+    S.st!.steps_done.push(id);
+    void call("mark_step", { step: id, done: true });
+  }
+}
+
+function draw() {
+  if (!S.st) return;
+  const keepScroll = panel.scrollTop;
+  panel.replaceChildren(
+    h(
+      "div",
+      { class: "tabs", role: "tablist" },
+      h("button", { class: "tab" + (view === "steps" ? " on" : ""), role: "tab", text: "צעד אחר צעד", onclick: () => { view = "steps"; draw(); } }),
+      h("button", { class: "tab" + (view === "settings" ? " on" : ""), role: "tab", text: "הגדרות", onclick: () => { view = "settings"; draw(); } }),
+    ),
+    view === "steps" ? stepsView() : settingsView(),
+  );
+  panel.scrollTop = keepScroll;
+}
+
+// ------------------------------------------------------------- step by step
+
+function stepsView(): HTMLElement {
+  const done = S.st!.steps_done;
+  const idx = STEPS.findIndex((s) => s[0] === step);
+  const root = h("div", { class: "steps-view" });
+  root.append(
+    h(
+      "div",
+      { class: "progress" },
+      h("span", { class: "ring", text: `${done.length}/${STEPS.length}` }),
+      h("div", null, h("div", { class: "strong", text: STEPS[idx][1] === "עיצוב" ? "בחר עיצוב לספר" : `שלב: ${STEPS[idx][1]}` }), h("div", { class: "muted small", text: "אפשר לשנות כל דבר אחר כך" })),
+    ),
+    h(
+      "div",
+      { class: "steps" },
+      ...STEPS.map(([id, label]) =>
+        h("button", { class: "pill small" + (id === step ? " on" : "") + (done.includes(id) && id !== step ? " done" : ""), text: (done.includes(id) ? "✓ " : "") + label, onclick: () => { step = id; draw(); } }),
+      ),
+    ),
+  );
+  const body = h("div", { class: "step-body" });
+  ({ template: stepTemplate, page: stepPage, fonts: stepFonts, heads: stepHeads, notes: stepNotes, cover: stepCover, toc: stepToc } as Record<string, (b: HTMLElement) => void>)[step](body);
+  root.append(
+    body,
+    h(
+      "div",
+      { class: "row between step-nav" },
+      h("button", { class: "link", text: "דלג", onclick: () => { step = STEPS[Math.min(STEPS.length - 1, idx + 1)][0]; draw(); } }),
+      h("button", {
+        class: "pill primary",
+        text: idx === STEPS.length - 1 ? "סיום" : "הבא",
+        onclick: () => {
+          markDone(step);
+          step = STEPS[Math.min(STEPS.length - 1, idx + 1)][0];
+          draw();
+        },
+      }),
+    ),
+  );
+  return root;
+}
+
+function slider(label: string, min: number, max: number, stepv: number, value: number, fmt: (v: number) => string, onInput: (v: number) => void, unit?: string) {
+  const inp = h("input", { type: "range", min: String(min), max: String(max), step: String(stepv), value: String(value), "aria-label": label }) as HTMLInputElement;
+  if (unit) {
+    // An exact value can be typed, finer than the slider's step and outside its range.
+    const num = h("input", { class: "field num slider-num", type: "number", step: "any", min: "0", value: String(value), "aria-label": label }) as HTMLInputElement;
+    inp.addEventListener("input", () => {
+      num.value = inp.value;
+      onInput(Number(inp.value));
+    });
+    num.addEventListener("change", () => {
+      const v = Number(num.value.replace(",", "."));
+      if (!num.value.trim() || isNaN(v) || v < 0) return void (num.value = inp.value);
+      const r = Math.round(v * 100) / 100;
+      num.value = String(r);
+      inp.value = String(r);
+      onInput(r);
+    });
+    return h("label", { class: "slider" }, h("span", { class: "row between" }, h("span", { text: label }), h("span", { class: "row" }, num, h("span", { class: "muted small", text: unit }))), inp);
+  }
+  const out = h("span", { class: "muted small", text: fmt(value) });
+  inp.addEventListener("input", () => {
+    out.textContent = fmt(Number(inp.value));
+    onInput(Number(inp.value));
+  });
+  return h("label", { class: "slider" }, h("span", { class: "row between" }, h("span", { text: label }), out), inp);
+}
+
+function toggle(label: string, v: boolean, on: (v: boolean) => void) {
+  const c = h("input", { type: "checkbox", checked: v }) as HTMLInputElement;
+  c.addEventListener("change", () => on(c.checked));
+  return h("label", { class: "chk" }, c, label);
+}
+
+function card(label: string, sub: string, selected: boolean, onClick: () => void, visual?: HTMLElement) {
+  return h("button", { class: "card" + (selected ? " sel" : ""), "aria-pressed": String(selected), onclick: onClick }, visual, h("div", { class: "strong", dir: "auto", text: label }), sub ? h("div", { class: "muted small", text: sub }) : null);
+}
+
+// 1. templates with live thumbnails of the user's own text
+function stepTemplate(b: HTMLElement) {
+  b.append(h("p", { class: "muted small", text: "כל כרטיס מראה את הטקסט שלך בתבנית. העבר עכבר כדי לראות על העמוד, לחץ כדי להחיל." }));
+  const grid = h("div", { class: "cards" });
+  b.append(grid);
+  if (S.st!.gen !== thumbGen) {
+    thumbCache.clear();
+    thumbGen = S.st!.gen;
+  }
+  for (const [id, name, sub] of S.st!.templates) {
+    const vis = h("div", { class: "tpl-thumb" });
+    const c = card(name, sub, S.st!.template === id, async () => {
+      hidePreview();
+      await mutate(call("apply_template", { id }));
+      markDone("template");
+    }, vis);
+    c.addEventListener("mouseenter", () => {
+      hoverTimer = window.setTimeout(async () => {
+        try {
+          const pages = await call<[number, number, string][]>("template_preview", { id, pages: 2 });
+          if (c.matches(":hover")) showPreview(pages, `תצוגה מקדימה: ${name}`);
+        } catch {
+          /* ignore */
+        }
+      }, 200);
+    });
+    c.addEventListener("mouseleave", () => {
+      clearTimeout(hoverTimer);
+      hidePreview();
+    });
+    grid.append(c);
+    const cached = thumbCache.get(id);
+    if (cached) {
+      setThumb(vis, cached);
+    } else {
+      call<[number, number, string][]>("template_preview", { id, pages: 1 })
+        .then((r) => {
+          if (!r.length) return;
+          const html = `${r[0][0]}|${r[0][1]}|${r[0][2]}`;
+          thumbCache.set(id, html);
+          setThumb(vis, html);
+        })
+        .catch(() => undefined);
+    }
+  }
+}
+let hoverTimer: number | undefined;
+function setThumb(el: HTMLElement, packed: string) {
+  const i = packed.indexOf("|");
+  const j = packed.indexOf("|", i + 1);
+  el.style.aspectRatio = `${packed.slice(0, i)} / ${packed.slice(i + 1, j)}`;
+  el.innerHTML = uniqueSvg(packed.slice(j + 1));
+}
+
+// 2. page
+const SIZES: [string, string, number, number][] = [
+  ["17×24", "נפוץ בדפוס", 170, 240],
+  ["15×21", "", 150, 210],
+  ["12×17", "כיס", 120, 170],
+  ["A5", "", 148, 210],
+  ["B5", "", 176, 250],
+  ["A4", "", 210, 297],
+];
+function stepPage(b: HTMLElement) {
+  const d = D();
+  const grid = h("div", { class: "cards three" });
+  for (const [n, sub, w, hh] of SIZES) {
+    const vis = h("div", { class: "size-vis", style: { aspectRatio: `${w} / ${hh}` } });
+    grid.append(card(n, sub, Math.abs(d.page_w - w) < 0.6 && Math.abs(d.page_h - hh) < 0.6, () => setD({ page_w: w, page_h: hh }, "גודל עמוד", true), vis));
+  }
+  b.append(h("div", { class: "lbl", text: "גודל עמוד (ס״מ)" }), grid);
+  const margins: [string, number[]][] = [
+    ["צרים", [14, 16, 16, 12]],
+    ["רגילים", [20, 22, 22, 16]],
+    ["רחבים", [26, 28, 28, 22]],
+  ];
+  const k = d.page_w / 170;
+  const mg = h("div", { class: "cards three" });
+  for (const [n, [t, bt, i, o]] of margins) {
+    const sel = Math.abs(d.margin_top - t * k) < 1.5 && Math.abs(d.margin_inner - i * k) < 1.5;
+    mg.append(
+      card(n, "", sel, () => setD({ margin_top: round1(t * k), margin_bottom: round1(bt * k), margin_inner: round1(i * k), margin_outer: round1(o * k) }, "שוליים", true), marginVis(t / 30, i / 30, o / 30, bt / 30)),
+    );
+  }
+  b.append(h("div", { class: "lbl", text: "שוליים" }), mg);
+  const cols = h("div", { class: "cards three" });
+  for (const n of [1, 2, 3]) cols.append(card(n === 1 ? "טור אחד" : n === 2 ? "שני טורים" : "שלושה טורים", "", d.columns === n, () => setD({ columns: n }, "מספר טורים", true), colsVis(n)));
+  b.append(h("div", { class: "lbl", text: "טורים בגוף הספר" }), cols);
+  if (d.columns > 1) {
+    b.append(
+      slider("מרווח בין הטורים", 2, 15, 0.5, d.gutter_mm, (v) => `${v} מ״מ`, (v) => setD({ gutter_mm: v }, "מרווח בין טורים"), "מ״מ"),
+    );
+  }
+  b.append(
+    toggle("כותרת עליונה", d.header_on, (v) => setD({ header_on: v }, "כותרת עליונה", true)),
+    h("div", { class: "lbl", text: "מספר העמוד" }),
+    segmented([["outer", "בצד החיצוני"], ["center", "במרכז"], ["none", "בלי"]], d.folio, (v) => setD({ folio: v }, "מספור", true)),
+    toggle("מספר העמוד בתחתית", d.folio_bottom, (v) => setD({ folio_bottom: v }, "מספור", true)),
+    toggle("גרש וגרשיים במספרי העמודים (י״ב)", d.folio_marks, (v) => setD({ folio_marks: v }, "מספור", true)),
+  );
+}
+const round1 = (n: number) => Math.round(n * 10) / 10;
+function marginVis(t: number, i: number, o: number, bt: number) {
+  const v = h("div", { class: "mg-vis" });
+  v.append(h("div", { class: "mg-in", style: { inset: `${t * 100}% ${o * 100}% ${bt * 100}% ${i * 100}%` } }));
+  return v;
+}
+function colsVis(n: number) {
+  const v = h("div", { class: "col-vis" });
+  for (let i = 0; i < n; i++) v.append(h("span"));
+  return v;
+}
+function segmented(opts: [string, string][], value: string, onPick: (v: string) => void) {
+  return h("div", { class: "seg wide", role: "group" }, ...opts.map(([v, t]) => h("button", { class: v === value ? "on" : "", text: t, onclick: () => onPick(v) })));
+}
+
+// 3. fonts
+function fontSelect(label: string, value: string, onPick: (v: string) => void) {
+  const sel = h("select", { class: "field", "aria-label": label }) as HTMLSelectElement;
+  const list = fonts.length ? fonts : [{ family: value, hebrew: true, niqqud: true, taamim: true, builtin: true }];
+  if (!list.some((f) => f.family === value)) list.unshift({ family: value, hebrew: true, niqqud: true, taamim: true, builtin: false });
+  for (const f of list) sel.append(h("option", { value: f.family, selected: f.family === value, text: f.family + (f.builtin ? " (מובנה)" : "") + (!f.taamim ? "" : "") }));
+  sel.addEventListener("change", () => onPick(sel.value));
+  const f = list.find((x) => x.family === value);
+  const warn = f && (!f.niqqud || !f.taamim) ? h("div", { class: "muted small warn", text: !f.niqqud ? "הגופן הזה לא תומך בניקוד" : "הגופן הזה לא תומך בטעמי מקרא" }) : null;
+  return h("label", { class: "lbl", text: label }, sel, warn);
+}
+/** Text inside each kind of bracket in its own size: one click turns it on
+ *  (a little smaller than the text), and the size can be typed exactly. */
+function bracketButtons() {
+  const d = D();
+  const kinds = [["paren_size", "( )", "סוגריים עגולים"], ["bracket_size", "[ ]", "סוגריים מרובעים"], ["brace_size", "{ }", "סוגריים מסולסלים"]] as const;
+  const rows = h("div", { class: "bracket-rows" });
+  for (const [k, sym, name] of kinds) {
+    const on = d[k] > 0;
+    const num = h("input", { class: "field num slider-num", type: "number", step: "any", min: "3", value: on ? String(d[k]) : "", placeholder: String(d.body_size), disabled: !on, "aria-label": `גודל הטקסט ב${name}` }) as HTMLInputElement;
+    num.addEventListener("change", () => {
+      const v = Number(num.value.replace(",", "."));
+      if (isNaN(v) || v < 3 || v > 60) return void (num.value = String(D()[k] || ""));
+      setD({ [k]: Math.round(v * 100) / 100 } as Partial<Design>, "גודל בסוגריים");
+    });
+    rows.append(h("div", { class: "row" },
+      h("button", {
+        class: "chip" + (on ? " on" : ""), "aria-pressed": String(on), title: name, text: sym,
+        onclick: () => setD({ [k]: on ? 0 : Math.max(3, D().body_size - 2) } as Partial<Design>, "גודל בסוגריים", true),
+      }),
+      num, h("span", { class: "muted small", text: "נק׳" }),
+    ));
+  }
+  return h("div", {}, h("div", { class: "lbl", text: "גודל הטקסט בסוגריים" }), rows);
+}
+function stepFonts(b: HTMLElement) {
+  const d = D();
+  b.append(
+    fontSelect("גופן הטקסט", d.body_font, (v) => setD({ body_font: v }, "גופן", true)),
+    fontSelect("גופן הכותרות", d.head_font, (v) => setD({ head_font: v }, "גופן", true)),
+    slider("גודל אותיות", 8, 16, 0.5, d.body_size, (v) => `${v} נק׳`, (v) => setD({ body_size: v, leading: round1(v * (d.leading / d.body_size)) }, "גודל אותיות"), "נק׳"),
+    slider("גובה שורה (מרווח בין שורות)", 8, 30, 0.5, d.leading, (v) => `${v} נק׳`, (v) => setD({ leading: v }, "מרווח שורות"), "נק׳"),
+    slider("מרווח בין פסקאות", 0, 14, 0.5, d.para_space, (v) => `${v} נק׳`, (v) => setD({ para_space: v }, "מרווח פסקאות"), "נק׳"),
+    slider("הזחת שורה ראשונה", 0, 30, 1, d.indent, (v) => `${v} נק׳`, (v) => setD({ indent: v }, "הזחה"), "נק׳"),
+    h("div", { class: "lbl", text: "יישור" }),
+    segmented([["justify", "מיושר"], ["right", "לימין"]], d.align, (v) => setD({ align: v }, "יישור", true)),
+    bracketButtons(),
+    h("div", { class: "lbl", text: "פרופיל עימוד" }),
+    segmented([["strict", "קפדני"], ["balanced", "מאוזן"], ["loose", "גמיש"]], d.profile, (v) => setD({ profile: v }, "פרופיל עימוד", true)),
+    h("p", { class: "muted small", text: "קפדני: לא מתיר שורה בודדת בראש או בסוף עמוד. גמיש: מתיר, כדי לשמור על עמודים מלאים." }),
+  );
+  openingControls(b);
+}
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+// first word of a paragraph (spec 3.2): bold, in a size the user picks, optionally with
+// an empty window under it (the following lines are indented)
+function openingControls(b: HTMLElement) {
+  const d = D();
+  const on = d.opening !== "off";
+  const window = d.opening === "window";
+  b.append(
+    h("div", { class: "lbl", text: "מילה ראשונה בפסקה" }),
+    segmented([["off", "רגילה"], ["on", "מודגשת"]], on ? "on" : "off", (v) => setD({ opening: v === "off" ? "off" : window ? "window" : "bold" }, "מילה ראשונה", true)),
+  );
+  if (!on) {
+    b.append(toggle("שורה אחרונה בפסקה ממורכזת", d.last_line_center, (v) => setD({ last_line_center: v }, "שורה אחרונה", true)));
+    return;
+  }
+  b.append(
+    slider("גודל המילה הראשונה", 0, 48, 1, d.opening_size, (v) => (v === 0 ? "כמו הטקסט" : `${v} נק׳`), (v) => setD({ opening_size: v }, "גודל מילה ראשונה")),
+    toggle("חלון ריק מתחת למילה (השורות שמתחתיה מוזחות)", window, (v) => setD({ opening: v ? "window" : "bold" }, "חלון מתחת למילה", true)),
+  );
+  if (window) {
+    b.append(slider("שורות מוזחות מתחת למילה", 1, 4, 1, d.dropcap_lines - 1, (v) => (v === 1 ? "שורה אחת" : `${v} שורות`), (v) => setD({ dropcap_lines: v + 1 }, "חלון מתחת למילה")));
+  } else {
+    b.append(slider("מספר מילים מודגשות", 1, 3, 1, d.dropcap_words, (v) => String(v), (v) => setD({ dropcap_words: v }, "מילה ראשונה")));
+  }
+  b.append(
+    h("div", { class: "lbl", text: "באילו פסקאות" }),
+    segmented([["all", "בכל פסקה"], ["heading", "אחרי כותרת"]], d.opening_scope, (v) => setD({ opening_scope: v }, "מילה ראשונה", true)),
+    toggle("שורה אחרונה בפסקה ממורכזת", d.last_line_center, (v) => setD({ last_line_center: v }, "שורה אחרונה", true)),
+  );
+}
+
+// 4. headings
+function stepHeads(b: HTMLElement) {
+  const d = D();
+  const styles: [string, string, Partial<Design>][] = [
+    ["מרכזי וגדול", "כותרת באמצע", { head_align: "center", head_sizes: [20, 15, 12.5, 11] }],
+    ["מימין", "פשוט ונקי", { head_align: "right", head_sizes: [17, 13.5, 12, 11] }],
+    ["קטן ושקט", "לספר צפוף", { head_align: "right", head_sizes: [14, 12, 11, 10] }],
+  ];
+  const grid = h("div", { class: "cards three" });
+  for (const [n, sub, patch] of styles) {
+    const sel = d.head_align === patch.head_align && d.head_sizes[0] === (patch.head_sizes as number[])[0];
+    const vis = h("div", { class: "head-vis", style: { textAlign: patch.head_align === "center" ? "center" : "right", fontSize: `${(patch.head_sizes as number[])[0] * 0.7}px` } }, "פרק א׳");
+    grid.append(card(n, sub, sel, () => setD(patch, "סגנון כותרות", true), vis));
+  }
+  b.append(
+    grid,
+    slider("גודל כותרת פרק", 11, 32, 0.5, d.head_sizes[0], (v) => `${v} נק׳`, (v) => setD({ head_sizes: [v, ...D().head_sizes.slice(1)] }, "גודל כותרת"), "נק׳"),
+    slider("רווח מעל כותרת פרק", 0, 80, 1, d.head_space_before[0], (v) => `${v} נק׳`, (v) => setD({ head_space_before: [v, ...D().head_space_before.slice(1)] }, "רווח כותרת"), "נק׳"),
+    toggle("כל פרק מתחיל בעמוד חדש", d.chapter_new_page, (v) => setD({ chapter_new_page: v }, "פרק בעמוד חדש", true)),
+  );
+}
+
+// 5. notes
+function stepNotes(b: HTMLElement) {
+  const d = D();
+  const mk = h("div", { class: "cards three" });
+  for (const [v, n, ex] of [["digits", "ספרות", "1 2 3"], ["hebrew", "אותיות", "א ב ג"]] as const) mk.append(card(n, ex, d.note_marker === v, () => setD({ note_marker: v }, "סימון הערות", true)));
+  b.append(
+    h("div", { class: "lbl", text: "סימון ההערות" }), mk,
+    h("div", { class: "lbl", text: "המספור מתחיל מחדש" }),
+    segmented([["page", "בכל עמוד"], ["chapter", "בכל פרק"], ["book", "בלי, רציף"]], d.note_restart, (v) => setD({ note_restart: v }, "מספור הערות", true)),
+    slider("גודל אותיות בהערות", 7, 12, 0.5, d.note_size, (v) => `${v} נק׳`, (v) => setD({ note_size: v, note_leading: round1(v * 1.28) }, "גודל הערות"), "נק׳"),
+    toggle("מספר ההערה בגודל מלא, מודגש ועם נקודה (א.)", d.note_marker_inline, (v) => setD({ note_marker_inline: v }, "סימון הערות", true)),
+    slider("רווח בין הטקסט לקו ההפרדה", 0, 30, 0.5, d.note_gap, (v) => `${v} נק׳`, (v) => setD({ note_gap: v }, "רווח מעל הערות"), "נק׳"),
+    slider("אורך קו ההפרדה", 0.1, 1, 0.05, d.note_rule_ratio, (v) => `${Math.round(v * 100)}%`, (v) => setD({ note_rule_ratio: v }, "קו הערות")),
+  );
+}
+
+// 6. cover
+function stepCover(b: HTMLElement) {
+  b.append(h("p", { class: "muted small", text: "הפרטים מופיעים בשער, בכותרת העליונה ובמאפייני ה-PDF." }), coverForm());
+}
+
+// 7. table of contents
+function stepToc(b: HTMLElement) {
+  const d = D();
+  const tocPart = S.st!.parts.find((p) => p.kind === "toc");
+  b.append(
+    toggle("ספר עם תוכן עניינים", !!tocPart && !tocPart.hidden, async (v) => {
+      if (tocPart) await mutate(call("update_part", { id: tocPart.id, patch: { hidden: !v } }));
+      else if (v) await mutate(call("add_part", { kind: "toc", after: S.st!.parts[1]?.id ?? null }));
+    }),
+    h("div", { class: "lbl", text: "עומק" }),
+    segmented([["1", "פרקים"], ["2", "+ סעיפים"], ["3", "3"], ["4", "4"]], String(d.toc_depth), (v) => setD({ toc_depth: Number(v) }, "עומק תוכן", true)),
+    h("div", { class: "lbl", text: "מחבר בין כותרת למספר" }),
+    segmented([["dots", "נקודות"], ["line", "קו"], ["none", "בלי"]], d.toc_leader, (v) => setD({ toc_leader: v }, "מחבר בתוכן", true)),
+  );
+}
+
+// ---------------------------------------------------------------- settings
+
+type Field =
+  | { k: keyof Design; label: string; t: "len" | "pt" | "num" | "bool" | "text"; min?: number; max?: number; step?: number }
+  | { k: keyof Design; label: string; t: "select"; opts: [string, string][] }
+  | { k: keyof Design; label: string; t: "font" };
+
+const GROUPS: [string, string, Field[]][] = [
+  ["page", "עמוד", [
+    { k: "page_w", label: "רוחב", t: "len" }, { k: "page_h", label: "גובה", t: "len" },
+    { k: "margin_top", label: "שוליים עליונים", t: "len" }, { k: "margin_bottom", label: "שוליים תחתונים", t: "len" },
+    { k: "margin_inner", label: "שוליים פנימיים (צד הכריכה)", t: "len" }, { k: "margin_outer", label: "שוליים חיצוניים", t: "len" },
+    { k: "columns", label: "טורים בגוף הספר", t: "num", min: 1, max: 4, step: 1 }, { k: "gutter_mm", label: "מרווח בין טורים", t: "len" },
+    { k: "column_rule", label: "קו בין טורים", t: "bool" },
+  ]],
+  ["text", "גופנים וטקסט", [
+    { k: "body_font", label: "גופן הטקסט", t: "font" }, { k: "body_size", label: "גודל אותיות", t: "pt", min: 6, max: 30, step: 0.5 },
+    { k: "leading", label: "גובה שורה", t: "pt", min: 6, max: 50, step: 0.5 }, { k: "indent", label: "הזחת שורה ראשונה", t: "pt", min: 0, max: 60, step: 1 },
+    { k: "para_space", label: "מרווח בין פסקאות", t: "pt", min: 0, max: 40, step: 0.5 },
+    { k: "align", label: "יישור", t: "select", opts: [["justify", "מיושר"], ["right", "לימין"]] },
+  ]],
+  ["heads", "כותרות", [
+    { k: "head_font", label: "גופן כותרות", t: "font" },
+    { k: "head_align", label: "יישור כותרות", t: "select", opts: [["center", "מרכז"], ["right", "ימין"]] },
+    { k: "chapter_new_page", label: "פרק בעמוד חדש", t: "bool" },
+    { k: "opening", label: "מילה ראשונה בפסקה", t: "select", opts: [["off", "רגילה"], ["bold", "מודגשת"], ["window", "מודגשת עם חלון ריק מתחתיה"]] },
+    { k: "opening_scope", label: "באילו פסקאות", t: "select", opts: [["all", "בכל פסקה"], ["heading", "אחרי כותרת"]] },
+    { k: "opening_size", label: "גודל המילה הראשונה (0 = אוטומטי)", t: "pt", min: 0, max: 60, step: 1 },
+    { k: "dropcap_lines", label: "אורך החלון בשורות (כולל השורה הראשונה)", t: "num", min: 2, max: 5, step: 1 },
+    { k: "dropcap_words", label: "מילים מודגשות (בפתיח מודגש)", t: "num", min: 1, max: 3, step: 1 },
+    { k: "last_line_center", label: "שורה אחרונה בפסקה ממורכזת", t: "bool" },
+  ]],
+  ["notes", "הערות שוליים", [
+    { k: "note_size", label: "גודל אותיות", t: "pt", min: 6, max: 14, step: 0.5 }, { k: "note_leading", label: "גובה שורה", t: "pt", min: 6, max: 20, step: 0.5 },
+    { k: "note_marker", label: "סימון", t: "select", opts: [["digits", "ספרות"], ["hebrew", "אותיות עבריות"]] },
+    { k: "note_marker_inline", label: "מספר ההערה בגודל מלא, מודגש ועם נקודה", t: "bool" },
+    { k: "note_restart", label: "מתחיל מחדש", t: "select", opts: [["page", "בכל עמוד"], ["chapter", "בכל פרק"], ["book", "בלי"]] },
+    { k: "note_rule_ratio", label: "אורך קו ההפרדה (חלק מהרוחב)", t: "num", min: 0.1, max: 1, step: 0.05 },
+    { k: "note_gap", label: "רווח בין הטקסט לקו ההפרדה", t: "pt", min: 0, max: 40, step: 0.5 },
+    { k: "note_allow_split", label: "הערה יכולה לגלוש לעמוד הבא", t: "bool" },
+  ]],
+  ["header", "כותרת עליונה ומספור", [
+    { k: "header_on", label: "כותרת עליונה", t: "bool" },
+    { k: "header_recto", label: "בעמוד ימני", t: "select", opts: [["chapter", "כותרת הפרק"], ["book", "שם הספר"], ["part", "שם החלק"], ["none", "כלום"]] },
+    { k: "header_verso", label: "בעמוד שמאלי", t: "select", opts: [["chapter", "כותרת הפרק"], ["book", "שם הספר"], ["part", "שם החלק"], ["none", "כלום"]] },
+    { k: "header_rule", label: "קו מתחת לכותרת", t: "bool" },
+    { k: "folio", label: "מיקום מספר העמוד", t: "select", opts: [["outer", "חיצוני"], ["center", "מרכז"], ["inner", "פנימי"], ["none", "בלי"]] },
+    { k: "folio_bottom", label: "מספר העמוד בתחתית", t: "bool" },
+    { k: "folio_marks", label: "גרש וגרשיים במספרי העמודים (י״ב)", t: "bool" },
+  ]],
+  ["toc", "תוכן עניינים", [
+    { k: "toc_depth", label: "עומק", t: "num", min: 1, max: 4, step: 1 },
+    { k: "toc_leader", label: "מחבר", t: "select", opts: [["dots", "נקודות"], ["line", "קו"], ["none", "בלי"]] },
+  ]],
+  ["rules", "כללי עימוד", [
+    { k: "profile", label: "פרופיל", t: "select", opts: [["strict", "קפדני"], ["balanced", "מאוזן"], ["loose", "גמיש"]] },
+  ]],
+];
+
+function parseLen(text: string, unit: string): number | null {
+  const m = /^\s*(-?[\d.,]+)\s*(mm|cm|in|pt|מ"מ|מ״מ|ס"מ|ס״מ)?\s*$/i.exec(text);
+  if (!m) return null;
+  const v = parseFloat(m[1].replace(",", "."));
+  if (isNaN(v)) return null;
+  const u = (m[2] ?? unit).toLowerCase();
+  const key = u.startsWith("מ") ? "mm" : u.startsWith("ס") ? "cm" : u;
+  return v * (MM_PER[key] ?? 1);
+}
+
+function settingsView(): HTMLElement {
+  const d = D();
+  const unit = S.init?.settings.unit ?? "mm";
+  const q = h("input", { class: "field", placeholder: "חיפוש הגדרה", value: search, "aria-label": "חיפוש הגדרה" }) as HTMLInputElement;
+  q.addEventListener("input", () => {
+    search = q.value;
+    draw();
+    ($("design-panel").querySelector("input.field") as HTMLInputElement)?.focus();
+  });
+  const root = h("div", { class: "settings-view" }, q, h("p", { class: "muted small", text: "אפשר להקליד יחידה, למשל 12pt בשדה שמוגדר במילימטרים." }));
+  for (const [gid, gname, fields] of GROUPS) {
+    const shown = fields.filter((f) => !search || f.label.includes(search) || gname.includes(search));
+    if (!shown.length) continue;
+    const det = h("details", { class: "group", open: open.has(gid) || !!search }, h("summary", { text: gname }));
+    det.addEventListener("toggle", () => (det.open ? open.add(gid) : open.delete(gid)));
+    for (const f of shown) det.append(fieldRow(f, d, unit));
+    root.append(det);
+  }
+  root.append(
+    h(
+      "div",
+      { class: "muted small pad" },
+      `יחידת מידה: `,
+      ...(["mm", "cm", "in", "pt"] as const).map((u) =>
+        h("button", {
+          class: "link" + (unit === u ? " strong" : ""),
+          text: unitLabel(u) + " ",
+          onclick: () => {
+            S.init!.settings.unit = u;
+            void call("save_settings", { settings: S.init!.settings });
+            draw();
+          },
+        }),
+      ),
+    ),
+  );
+  return root;
+}
+
+function fieldRow(f: Field, d: Design, unit: string): HTMLElement {
+  const val = d[f.k] as unknown;
+  let input: HTMLElement;
+  if (f.t === "bool") {
+    const c = h("input", { type: "checkbox", checked: !!val }) as HTMLInputElement;
+    c.addEventListener("change", () => setD({ [f.k]: c.checked } as Partial<Design>, f.label, true));
+    input = c;
+  } else if (f.t === "select") {
+    const s = h("select", { class: "field" }) as HTMLSelectElement;
+    for (const [v, t] of f.opts) s.append(h("option", { value: v, text: t, selected: v === val }));
+    s.addEventListener("change", () => setD({ [f.k]: s.value } as Partial<Design>, f.label, true));
+    input = s;
+  } else if (f.t === "font") {
+    const s = h("select", { class: "field" }) as HTMLSelectElement;
+    const list = fonts.length ? fonts : [];
+    if (!list.some((x) => x.family === val)) s.append(h("option", { value: String(val), text: String(val), selected: true }));
+    for (const x of list) s.append(h("option", { value: x.family, text: x.family, selected: x.family === val }));
+    s.addEventListener("change", () => setD({ [f.k]: s.value } as Partial<Design>, f.label, true));
+    input = s;
+  } else if (f.t === "len") {
+    const per = MM_PER[unit] ?? 1;
+    const i = h("input", { class: "field num", value: String(round2((val as number) / per)) }) as HTMLInputElement;
+    i.addEventListener("change", () => {
+      const mm = parseLen(i.value, unit);
+      if (mm === null || mm < 0) return void (i.value = String(round2((val as number) / per)));
+      setD({ [f.k]: round2(mm) } as Partial<Design>, f.label, true);
+    });
+    input = h("span", { class: "row" }, i, h("span", { class: "muted small", text: unitLabel(unit) }));
+  } else {
+    const i = h("input", { class: "field num", type: f.t === "text" ? "text" : "number", value: String(val), min: (f as any).min, max: (f as any).max, step: (f as any).step }) as HTMLInputElement;
+    i.addEventListener("change", () => {
+      const n = Number(i.value);
+      if (isNaN(n)) return;
+      setD({ [f.k]: Math.min((f as any).max ?? n, Math.max((f as any).min ?? n, n)) } as Partial<Design>, f.label, true);
+    });
+    input = f.t === "pt" ? h("span", { class: "row" }, i, h("span", { class: "muted small", text: "נק׳" })) : i;
+  }
+  return h("label", { class: "frow" }, h("span", { text: f.label }), input);
+}
+
+export { kindNames };

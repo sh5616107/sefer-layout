@@ -1,0 +1,518 @@
+import { call, Para, ParaIn, Part, Span } from "./api";
+import { emit, goTo, mutate, S } from "./state";
+import { debounce, h, menu, toast } from "./ui";
+
+/** Text of the book in editable blocks. Each paragraph is its own editable
+ * block so a structural change is always an explicit command to the engine. */
+
+const chars = (s: string) => Array.from(s);
+const clen = (s: string) => chars(s).length;
+
+export function renderText(el: HTMLElement, text: string, spans: Span[]) {
+  el.replaceChildren();
+  const cs = chars(text);
+  const cuts = new Set<number>([0, cs.length]);
+  for (const s of spans) {
+    cuts.add(Math.min(s.start, cs.length));
+    cuts.add(Math.min(s.end, cs.length));
+  }
+  const pts = [...cuts].sort((a, b) => a - b);
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [a, b] = [pts[i], pts[i + 1]];
+    if (a === b) continue;
+    const piece = cs.slice(a, b).join("");
+    const cover = spans.filter((s) => s.start <= a && s.end >= b);
+    const bold = cover.some((s) => s.bold);
+    const italic = cover.some((s) => s.italic);
+    const underline = cover.some((s) => s.underline);
+    const style = cover.find((s) => s.cstyle)?.cstyle ?? null;
+    let node: Node = document.createTextNode(piece);
+    if (style?.startsWith("fn:")) {
+      // A footnote reference: shown as its number, kept as one character.
+      el.append(h("span", { class: "fn-ref", dataset: { cs: style }, contentEditable: "false" }, "\uE000"));
+      continue;
+    }
+    if (style) node = h("span", { dataset: { cs: style }, class: "cs-" + style }, node);
+    if (underline) node = h("u", null, node);
+    if (italic) node = h("i", null, node);
+    if (bold) node = h("b", null, node);
+    el.append(node);
+  }
+  if (!cs.length) el.append(document.createElement("br"));
+}
+
+interface Flags { bold: boolean; italic: boolean; underline: boolean; cs: string | null }
+
+export function readText(el: Node): { text: string; spans: Span[] } {
+  let text = "";
+  const spans: Span[] = [];
+  const walk = (n: Node, f: Flags) => {
+    if (n.nodeType === Node.TEXT_NODE) {
+      const t = (n.textContent ?? "").replace(/[\r\n]+/g, " ");
+      if (!t) return;
+      const start = clen(text);
+      text += t;
+      const end = clen(text);
+      if (f.bold || f.italic || f.underline || f.cs) {
+        const last = spans[spans.length - 1];
+        const same = last && last.end === start && last.bold === f.bold && last.italic === f.italic && last.underline === f.underline && (last.cstyle ?? null) === f.cs;
+        if (same) last.end = end;
+        else spans.push({ start, end, bold: f.bold, italic: f.italic, underline: f.underline, cstyle: f.cs });
+      }
+      return;
+    }
+    if (n.nodeType !== Node.ELEMENT_NODE) return;
+    const e = n as HTMLElement;
+    const tag = e.tagName;
+    if (tag === "BR") return;
+    const nf = { ...f };
+    if (tag === "B" || tag === "STRONG" || e.style.fontWeight === "bold" || Number(e.style.fontWeight) >= 600) nf.bold = true;
+    if (tag === "I" || tag === "EM" || e.style.fontStyle === "italic") nf.italic = true;
+    if (tag === "U") nf.underline = true;
+    if (e.dataset?.cs) nf.cs = e.dataset.cs;
+    e.childNodes.forEach((c) => walk(c, nf));
+  };
+  el.childNodes.forEach((c) => walk(c, { bold: false, italic: false, underline: false, cs: null }));
+  return { text, spans };
+}
+
+function shiftSpans(spans: Span[], by: number): Span[] {
+  return spans.map((s) => ({ ...s, start: s.start + by, end: s.end + by }));
+}
+
+function splitAt(block: HTMLElement, node: Node, offset: number) {
+  const before = document.createRange();
+  before.setStart(block, 0);
+  before.setEnd(node, offset);
+  const after = document.createRange();
+  after.setStart(node, offset);
+  after.setEnd(block, block.childNodes.length);
+  const read = (r: Range) => {
+    const holder = document.createElement("div");
+    holder.append(r.cloneContents());
+    return readText(holder);
+  };
+  return { left: read(before), right: read(after) };
+}
+
+function caretOffsetIn(block: HTMLElement): number {
+  const sel = getSelection();
+  if (!sel || !sel.rangeCount) return 0;
+  const r = sel.getRangeAt(0);
+  const pre = document.createRange();
+  pre.setStart(block, 0);
+  pre.setEnd(r.startContainer, r.startOffset);
+  const holder = document.createElement("div");
+  holder.append(pre.cloneContents());
+  return clen(readText(holder).text);
+}
+
+function setCaret(block: HTMLElement, at: number | "end" | "start") {
+  const sel = getSelection();
+  if (!sel) return;
+  const r = document.createRange();
+  if (at === "start") {
+    r.setStart(block, 0);
+    r.collapse(true);
+  } else if (at === "end") {
+    r.selectNodeContents(block);
+    r.collapse(false);
+  } else {
+    let left = at;
+    let placed = false;
+    const walk = (n: Node) => {
+      if (placed) return;
+      if (n.nodeType === Node.TEXT_NODE) {
+        const len = clen(n.textContent ?? "");
+        if (left <= len) {
+          const units = chars(n.textContent ?? "").slice(0, left).join("").length;
+          r.setStart(n, units);
+          r.collapse(true);
+          placed = true;
+        } else left -= len;
+      } else n.childNodes.forEach(walk);
+    };
+    walk(block);
+    if (!placed) {
+      r.selectNodeContents(block);
+      r.collapse(false);
+    }
+  }
+  sel.removeAllRanges();
+  sel.addRange(r);
+}
+
+/** The cover's fields (spec 5.11: first version of the cover is lines). */
+export function coverForm(): HTMLElement {
+  const c = S.st!.cover;
+  const form = h("div", { class: "gen-form" });
+  const fields: [keyof typeof c, string][] = [["title", "שם הספר"], ["subtitle", "כותרת משנה"], ["author", "מחבר"], ["place", "מקום"], ["year", "שנה (למשל תשפ״ז)"]];
+  const save = debounce(async () => {
+    const cover = { ...S.st!.cover };
+    form.querySelectorAll<HTMLInputElement>("input").forEach((i) => ((cover as any)[i.name] = i.value));
+    await mutate(call("set_cover", { cover }));
+    if (cover.title !== S.st?.title || cover.author !== S.st?.author) await mutate(call("set_book_info", { title: cover.title || S.st!.title, author: cover.author }));
+  }, 500);
+  for (const [k, label] of fields) {
+    form.append(h("label", { class: "lbl", text: label }, h("input", { class: "field", name: k, value: c[k], oninput: save, "aria-label": label })));
+  }
+  return form;
+}
+
+export class Editor {
+  el: HTMLElement;
+  partId = "";
+  private dirty = new Map<string, HTMLElement>();
+  private flushTimer = debounce(() => void this.flushAll(), 400);
+  private caretTimer = debounce(() => void this.reportCaret(), 250);
+  private seq = 0;
+  currentParId = "";
+
+  constructor() {
+    this.el = h("div", { class: "editor", dir: "rtl" });
+    document.addEventListener("selectionchange", () => {
+      if (this.el.contains(document.activeElement)) this.caretTimer();
+    });
+  }
+
+  async load(partId: string) {
+    this.partId = partId;
+    const my = ++this.seq;
+    const part = S.st?.parts.find((p) => p.id === partId);
+    if (!part) {
+      this.el.replaceChildren();
+      return;
+    }
+    if (part.kind === "cover") {
+      this.el.replaceChildren(h("h3", { text: "שער הספר" }), h("p", { class: "muted", text: "השער נבנה מהשדות האלה. השם והמחבר משמשים גם בכותרת העליונה ובמאפייני ה-PDF." }), coverForm());
+      return;
+    }
+    if (part.kind === "toc") return this.renderToc(part);
+    const paras = await call<Para[]>("part_paragraphs", { partId });
+    if (my !== this.seq) return;
+    this.el.replaceChildren();
+    if (!paras.length) {
+      this.el.append(
+        h(
+          "div",
+          { class: "empty-state" },
+          h("p", { class: "strong", text: "החלק הזה ריק" }),
+          h("p", { class: "muted", text: "התחל להקליד, הדבק טקסט, או ייבא קובץ Word." }),
+          h("button", { class: "pill primary", text: "התחל לכתוב", onclick: () => void this.insertFirst() }),
+        ),
+      );
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const p of paras) frag.append(this.makeBlock(p));
+    this.el.append(frag);
+    emit("editor-loaded", partId);
+  }
+
+  private async insertFirst() {
+    const ids = await mutate(call<string[]>("replace_paragraphs", { partId: this.partId, remove: [], after: null, new: [{ id: null, style: "body", text: "", spans: [] }], label: "הוספת פסקה" }));
+    await this.load(this.partId);
+    this.el.querySelector<HTMLElement>(`.blk[data-id="${ids[0]}"] .blk-text`)?.focus();
+  }
+
+  private renderToc(_part: Part) {
+    const hs = S.lay?.headings.filter((x) => x.depth <= S.st!.design.toc_depth) ?? [];
+    this.el.replaceChildren(
+      h(
+        "div",
+        { class: "gen-form" },
+        h("h3", { text: "תוכן עניינים" }),
+        h("p", { class: "muted", text: "נבנה אוטומטית מהכותרות של הספר. את העומק והמראה משנים בפאנל העיצוב, בשלב ״תוכן״." }),
+        ...hs.map((x) =>
+          h(
+            "div",
+            { class: "toc-row", style: { paddingInlineStart: `${(x.depth - 1) * 16}px` } },
+            h("span", { class: "ellipsis", text: x.text }),
+            h("span", { class: "muted small", text: `עמ׳ ${S.lay?.pages[x.page]?.label || x.page + 1}` }),
+          ),
+        ),
+        !hs.length ? h("p", { class: "muted", text: "עדיין אין כותרות בספר. סמן פסקה ככותרת כדי שתופיע כאן." }) : null,
+      ),
+    );
+  }
+
+  private styleName(id: string): string {
+    return S.st?.styles.find((s) => s.id === id)?.name ?? id;
+  }
+
+  private makeBlock(p: Para): HTMLElement {
+    const text = h("div", {
+      class: "blk-text",
+      contentEditable: S.st?.readonly ? "false" : "true",
+      spellcheck: false,
+      dir: "rtl",
+      "aria-label": `פסקה, סגנון ${this.styleName(p.style)}`,
+    });
+    renderText(text, p.text, p.spans);
+    const chip = h("button", {
+      class: "blk-style",
+      tabIndex: -1,
+      text: this.styleName(p.style),
+      title: "שינוי סגנון הפסקה",
+      onclick: (e: Event) => this.styleMenu(blk, e.currentTarget as HTMLElement),
+    });
+    const blk = h("div", { class: `blk s-${p.style}`, dataset: { id: p.id, style: p.style } }, chip, text);
+    text.addEventListener("input", () => {
+      this.dirty.set(blk.dataset.id!, blk);
+      this.flushTimer();
+    });
+    text.addEventListener("keydown", (e) => void this.onKey(e, blk, text));
+    text.addEventListener("paste", (e) => void this.onPaste(e, blk, text));
+    text.addEventListener("focus", () => {
+      this.currentParId = blk.dataset.id!;
+      this.el.querySelectorAll(".blk.cur").forEach((b) => b.classList.remove("cur"));
+      blk.classList.add("cur");
+      this.caretTimer();
+    });
+    text.addEventListener("blur", () => void this.flushAll());
+    return blk;
+  }
+
+  private styleMenu(blk: HTMLElement, anchor: HTMLElement) {
+    menu(
+      anchor,
+      (S.st?.styles ?? []).map((s) => ({ label: s.name, hint: s.base ? "" : "מותאם", onClick: () => void this.setStyle(blk, s.id) })),
+    );
+  }
+
+  async setStyle(blk: HTMLElement, style: string) {
+    await this.flushAll();
+    await mutate(call("set_paragraph_style", { partId: this.partId, ids: [blk.dataset.id], style }));
+    blk.className = `blk cur s-${style}`;
+    blk.dataset.style = style;
+    (blk.querySelector(".blk-style") as HTMLElement).textContent = this.styleName(style);
+  }
+
+  /** Opens the paragraph style menu for the block under the caret. */
+  styleMenuForCurrent(anchor: HTMLElement): boolean {
+    const blk = this.currentBlock();
+    if (!blk) return false;
+    this.styleMenu(blk, anchor);
+    return true;
+  }
+
+  setCurrentStyle(style: string) {
+    const blk = this.currentBlock();
+    if (blk) void this.setStyle(blk, style);
+  }
+
+  /** Marks a block as changed from outside the editor (a footnote reference was inserted). */
+  markDirty(blk: HTMLElement) {
+    this.dirty.set(blk.dataset.id!, blk);
+    this.flushTimer();
+  }
+
+  currentBlock(): HTMLElement | null {
+    const a = document.activeElement?.closest?.(".blk") as HTMLElement | null;
+    return a && this.el.contains(a) ? a : this.el.querySelector(".blk.cur");
+  }
+
+  private toIn(blk: HTMLElement): ParaIn {
+    const t = blk.querySelector(".blk-text") as HTMLElement;
+    const { text, spans } = readText(t);
+    return { id: blk.dataset.id, style: blk.dataset.style ?? "body", text, spans };
+  }
+
+  private prevId(blk: HTMLElement): string | null {
+    return (blk.previousElementSibling as HTMLElement | null)?.dataset?.id ?? null;
+  }
+
+  async flushAll() {
+    if (!this.dirty.size) return;
+    const items = [...this.dirty.values()];
+    this.dirty.clear();
+    for (const blk of items) {
+      if (!blk.isConnected) continue;
+      try {
+        await mutate(call("replace_paragraphs", { partId: this.partId, remove: [], after: this.prevId(blk), new: [this.toIn(blk)], label: "הקלדה" }));
+      } catch {
+        this.dirty.set(blk.dataset.id!, blk);
+      }
+    }
+    emit("editor-flushed", this.partId);
+  }
+
+  private async onKey(e: KeyboardEvent, blk: HTMLElement, text: HTMLElement) {
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.altKey) {
+      const k = e.code;
+      if (k === "KeyB" || k === "KeyI" || k === "KeyU") {
+        e.preventDefault();
+        document.execCommand(k === "KeyB" ? "bold" : k === "KeyI" ? "italic" : "underline");
+        this.dirty.set(blk.dataset.id!, blk);
+        this.flushTimer();
+        return;
+      }
+      const m = /^(Digit|Numpad)([0-4])$/.exec(k);
+      if (m) {
+        e.preventDefault();
+        const n = Number(m[2]);
+        await this.setStyle(blk, n === 0 ? "body" : `h${n}`);
+      }
+      return; // other shortcuts (undo, save, palette) are global
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      await this.split(blk, text);
+    } else if (e.key === "Backspace" && this.atEdge(text, "start") && blk.previousElementSibling) {
+      e.preventDefault();
+      await this.merge(blk.previousElementSibling as HTMLElement, blk);
+    } else if (e.key === "Delete" && this.atEdge(text, "end") && blk.nextElementSibling) {
+      e.preventDefault();
+      await this.merge(blk, blk.nextElementSibling as HTMLElement);
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      this.maybeCross(e, blk, text, e.key === "ArrowDown");
+    }
+  }
+
+  private atEdge(text: HTMLElement, edge: "start" | "end"): boolean {
+    const sel = getSelection();
+    if (!sel || !sel.isCollapsed) return false;
+    const off = caretOffsetIn(text);
+    return edge === "start" ? off === 0 : off >= clen(readText(text).text);
+  }
+
+  private maybeCross(e: KeyboardEvent, blk: HTMLElement, text: HTMLElement, down: boolean) {
+    const sel = getSelection();
+    if (!sel || !sel.rangeCount || !sel.isCollapsed) return;
+    const rect = sel.getRangeAt(0).getClientRects()[0] ?? sel.getRangeAt(0).getBoundingClientRect();
+    const box = text.getBoundingClientRect();
+    const lh = parseFloat(getComputedStyle(text).lineHeight) || 24;
+    const edge = down ? box.bottom - rect.bottom < lh * 0.9 : rect.top - box.top < lh * 0.9;
+    const target = (down ? blk.nextElementSibling : blk.previousElementSibling) as HTMLElement | null;
+    if (edge && target) {
+      e.preventDefault();
+      const t = target.querySelector(".blk-text") as HTMLElement;
+      t.focus();
+      setCaret(t, down ? "start" : "end");
+    }
+  }
+
+  private nextStyleAfter(style: string): string {
+    return /^h[1-4]$/.test(style) ? "body" : style;
+  }
+
+  private async split(blk: HTMLElement, text: HTMLElement) {
+    const sel = getSelection();
+    if (!sel || !sel.rangeCount) return;
+    if (!sel.isCollapsed) sel.deleteFromDocument();
+    const r = sel.getRangeAt(0);
+    const { left, right } = splitAt(text, r.startContainer, r.startOffset);
+    const style = blk.dataset.style ?? "body";
+    const nextStyle = this.nextStyleAfter(style);
+    this.dirty.delete(blk.dataset.id!);
+    const ids = await mutate(
+      call<string[]>("replace_paragraphs", {
+        partId: this.partId,
+        remove: [],
+        after: this.prevId(blk),
+        new: [
+          { id: blk.dataset.id, style, text: left.text, spans: left.spans },
+          { id: null, style: nextStyle, text: right.text, spans: right.spans },
+        ],
+        label: "פסקה חדשה",
+      }),
+    );
+    renderText(text, left.text, left.spans);
+    const nb = this.makeBlock({ id: ids[1], style: nextStyle, text: right.text, spans: right.spans });
+    blk.after(nb);
+    const t = nb.querySelector(".blk-text") as HTMLElement;
+    t.focus();
+    setCaret(t, "start");
+    nb.scrollIntoView({ block: "nearest" });
+  }
+
+  private async merge(a: HTMLElement, b: HTMLElement) {
+    await this.flushAll();
+    const A = this.toIn(a);
+    const B = this.toIn(b);
+    const joinAt = clen(A.text);
+    const text = A.text + B.text;
+    const spans = [...A.spans, ...shiftSpans(B.spans, joinAt)];
+    await mutate(call("replace_paragraphs", { partId: this.partId, remove: [B.id], after: this.prevId(a), new: [{ ...A, text, spans }], label: "מיזוג פסקאות" }));
+    const at = a.querySelector(".blk-text") as HTMLElement;
+    renderText(at, text, spans);
+    b.remove();
+    at.focus();
+    setCaret(at, joinAt);
+  }
+
+  private async onPaste(e: ClipboardEvent, blk: HTMLElement, text: HTMLElement) {
+    e.preventDefault();
+    const raw = e.clipboardData?.getData("text/plain") ?? "";
+    const clean = raw.replace(/\r\n?/g, "\n").split("\n").map((l) => l.replace(/\s+$/g, "")).filter((l) => l.trim() !== "");
+    if (!clean.length) return;
+    if (clean.length === 1) {
+      document.execCommand("insertText", false, clean[0]);
+      return;
+    }
+    const sel = getSelection();
+    if (!sel || !sel.rangeCount) return;
+    if (!sel.isCollapsed) sel.deleteFromDocument();
+    const r = sel.getRangeAt(0);
+    const { left, right } = splitAt(text, r.startContainer, r.startOffset);
+    const style = blk.dataset.style ?? "body";
+    const firstText = left.text + clean[0];
+    const lastText = clean[clean.length - 1] + right.text;
+    const items: ParaIn[] = [
+      { id: blk.dataset.id, style, text: firstText, spans: left.spans },
+      ...clean.slice(1, -1).map((t) => ({ id: null, style: this.nextStyleAfter(style), text: t, spans: [] as Span[] })),
+      { id: null, style: this.nextStyleAfter(style), text: lastText, spans: shiftSpans(right.spans, clen(clean[clean.length - 1])) },
+    ];
+    this.dirty.delete(blk.dataset.id!);
+    const ids = await mutate(call<string[]>("replace_paragraphs", { partId: this.partId, remove: [], after: this.prevId(blk), new: items, label: "הדבקה" }));
+    renderText(text, firstText, left.spans);
+    let anchor = blk;
+    items.slice(1).forEach((it, i) => {
+      const nb = this.makeBlock({ id: ids[i + 1], style: it.style, text: it.text, spans: it.spans });
+      anchor.after(nb);
+      anchor = nb;
+    });
+    toast(`הודבקו ${items.length} פסקאות`, { action: "בטל", onAction: () => emit("undo-request") });
+  }
+
+  private async reportCaret() {
+    const id = this.currentParId;
+    if (!id || !S.lay?.ready) return;
+    try {
+      const page = await call<number | null>("locate", { parId: id });
+      if (page === null || page === undefined) return;
+      const near = [S.current, S.current + 1, S.current - 1];
+      if (S.mode !== "writing" && S.view !== "grid" && !near.includes(page)) goTo(page);
+      emit("caret", { parId: id, page });
+    } catch {
+      /* the layout may not be ready */
+    }
+  }
+
+  async focusPar(parId: string) {
+    const b = this.el.querySelector<HTMLElement>(`.blk[data-id="${parId}"]`);
+    if (!b) return;
+    (b.querySelector(".blk-text") as HTMLElement).focus();
+    b.scrollIntoView({ block: "center" });
+  }
+
+  format(kind: "bold" | "italic" | "underline" | "source") {
+    const blk = this.currentBlock();
+    if (!blk) return;
+    const text = blk.querySelector(".blk-text") as HTMLElement;
+    text.focus();
+    if (kind === "source") {
+      const sel = getSelection();
+      if (!sel || sel.isCollapsed) return;
+      const r = sel.getRangeAt(0);
+      const span = h("span", { dataset: { cs: "source" }, class: "cs-source" });
+      span.append(r.extractContents());
+      r.insertNode(span);
+    } else document.execCommand(kind);
+    this.dirty.set(blk.dataset.id!, blk);
+    this.flushTimer();
+  }
+}
+
+export const editor = new Editor();

@@ -1,223 +1,338 @@
-import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { call, InitInfo } from "./api";
+import { runCommandPalette } from "./commands";
+import { mountDesign } from "./design";
+import { editor } from "./editor";
+import { counts, mountErrors, nextError } from "./errors";
+import { openExport } from "./export";
+import { findDialog } from "./find";
+import { mountPages, setView } from "./pages";
+import { insertFootnote, mountNotes } from "./notes";
+import { mountEditorIn, mountParts, reloadEditor, restoreEditor, setTab } from "./parts";
+import { openProof } from "./proof";
+import { openSettings, openAbout } from "./settings";
+import { hideStart, newBookWizard, openBook, showStart } from "./start";
+import { emit, goTo, Mode, on, refreshLayout, refreshStructure, S, saveNow, wireBackendEvents, mutate } from "./state";
+import { $, confirmBox, h, menu, modal, toast } from "./ui";
+import { setIcon } from "./icons";
 
-interface PageInfo {
-  index: number;
-  label: string;
-  width_pt: number;
-  height_pt: number;
-  is_blank: boolean;
-}
+let mounted = false;
 
-interface DiagnosticInfo {
-  page_index: number;
-  code: string;
-  severity: string;
-  message: string;
-}
-
-interface BookInfo {
-  title: string;
-  pages: PageInfo[];
-  diagnostics: DiagnosticInfo[];
-}
-
-type Mode = "writing" | "normal" | "layout";
-type View = "single" | "spread";
-
-const PT_TO_PX = 96 / 72;
-
-const state = {
-  book: null as BookInfo | null,
-  current: 0,
-  zoom: 1,
-  view: "spread" as View,
-  mode: "normal" as Mode,
-  svgCache: new Map<number, string>(),
-};
-
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-
-async function pageSvg(index: number): Promise<string> {
-  const cached = state.svgCache.get(index);
-  if (cached) return cached;
-  const svg = await invoke<string>("page_svg", { index });
-  state.svgCache.set(index, svg);
-  return svg;
-}
-
-/** Pages shown together. In a spread the first page stands alone on the
- * right, then pairs: right page odd-numbered (index even after the first). */
-function visiblePages(): number[] {
-  const n = state.book?.pages.length ?? 0;
-  if (n === 0) return [];
-  if (state.view === "single") return [state.current];
-  if (state.current === 0) return [0];
-  const right = state.current % 2 === 1 ? state.current : state.current - 1;
-  return [right, right + 1].filter((i) => i < n);
-}
-
-function errorPages(): Set<number> {
-  const set = new Set<number>();
-  for (const d of state.book?.diagnostics ?? []) {
-    if (d.severity === "Error") set.add(d.page_index);
-  }
-  return set;
-}
-
-async function renderSpread() {
-  const book = state.book;
-  const spread = $("spread");
-  if (!book) return;
-  const indices = visiblePages();
-  const errors = errorPages();
-  spread.replaceChildren();
-  for (const i of indices) {
-    const info = book.pages[i];
-    const el = document.createElement("div");
-    el.className = "page page-loading";
-    if (errors.has(i)) el.classList.add("has-error");
-    el.style.width = `${info.width_pt * PT_TO_PX * state.zoom}px`;
-    el.style.height = `${info.height_pt * PT_TO_PX * state.zoom}px`;
-    el.title = `עמוד ${info.label}`;
-    spread.appendChild(el);
-    if (info.is_blank) {
-      el.classList.remove("page-loading");
-      el.innerHTML = `<div class="blank-note">עמוד ריק שנוסף אוטומטית</div>`;
-      continue;
+async function boot() {
+  S.init = await call<InitInfo>("app_init");
+  await wireBackendEvents();
+  S.mode = (S.init.settings.mode as Mode) || "normal";
+  wireGlobal();
+  const last = S.init.settings.last_book;
+  const known = S.init.recents.find((r) => r.path === last);
+  if (last && known?.exists) {
+    try {
+      await call("open_book", { path: last });
+      await enter();
+      return;
+    } catch (e) {
+      toast((e as Error).message, { error: true });
     }
-    pageSvg(i)
-      .then((svg) => {
-        el.classList.remove("page-loading");
-        el.innerHTML = svg;
-      })
-      .catch((e) => {
-        el.classList.remove("page-loading");
-        el.textContent = String(e);
-      });
+  } else if (last) {
+    toast("הספר האחרון לא נמצא, חוזרים למסך הפתיחה", { error: true });
   }
-  ($("page-input") as HTMLInputElement).value = book.pages[state.current]?.label ?? "";
-  $("zoom-label").textContent = `${Math.round(state.zoom * 100)}%`;
+  goStart();
 }
 
-/** Zoom so a whole page fits the height of the page area. */
-function fitZoom() {
-  const first = state.book?.pages[0];
-  if (!first) return;
-  const available = $("pages").clientHeight - 56 - 72 - 8;
-  const pageHeightPx = first.height_pt * PT_TO_PX;
-  state.zoom = Math.max(0.3, Math.min(1.5, Math.floor((available / pageHeightPx) * 20) / 20));
-}
-
-function step(delta: number) {
-  const n = state.book?.pages.length ?? 0;
-  if (n === 0) return;
-  const stride = state.view === "spread" ? 2 : 1;
-  let next = state.current + delta * stride;
-  if (state.view === "spread" && state.current === 0 && delta > 0) next = 1;
-  state.current = Math.max(0, Math.min(n - 1, next));
-  renderSpread();
-}
-
-/** Accepts a printed page number (gematria or digits) or a physical one. */
-function goTo(text: string) {
-  const book = state.book;
-  if (!book) return;
-  const t = text.trim();
-  let idx = book.pages.findIndex((p) => p.label === t);
-  if (idx < 0 && /^\d+$/.test(t)) idx = Number(t) - 1;
-  if (idx >= 0 && idx < book.pages.length) {
-    state.current = idx;
-    renderSpread();
-  } else {
-    renderSpread();
-  }
-}
-
-function setMode(mode: Mode) {
-  state.mode = mode;
-  document.body.dataset.mode = mode;
-  document.querySelectorAll<HTMLButtonElement>("[data-mode-btn]").forEach((b) => {
-    b.classList.toggle("on", b.dataset.modeBtn === mode);
+function goStart() {
+  call<InitInfo>("app_init").then((i) => {
+    S.init = i;
+    showStart({ onOpened: enter, openSettings, openAbout });
   });
+}
+
+async function enter() {
+  hideStart();
+  await refreshStructure();
+  await refreshLayout();
+  if (!mounted) {
+    mounted = true;
+    mountParts();
+    mountNotes();
+    mountPages();
+    mountDesign();
+    mountErrors();
+    wireTopbar();
+  }
+  S.current = 0;
+  S.fit = true;
+  setMode(S.mode);
+  drawChrome();
+  drawNotices();
+  emit("layout");
+  emit("structure");
+  S.part = S.st!.parts.find((p) => p.kind === "body")?.id ?? S.st!.parts[0].id;
+  emit("part");
+  void reloadEditor();
+}
+
+function setMode(m: Mode) {
+  S.mode = m;
+  document.body.dataset.mode = m;
+  document.querySelectorAll<HTMLButtonElement>("[data-mode-btn]").forEach((b) => b.classList.toggle("on", b.dataset.modeBtn === m));
+  if (m === "writing") {
+    mountEditorIn($("w-center"), $("w-notes"));
+    drawWriting();
+    void editor.load(S.part);
+  } else {
+    restoreEditor();
+    if (S.rightTab === "text") void editor.load(S.part);
+    emit("goto");
+  }
+  if (S.init) {
+    S.init.settings.mode = m;
+    void call("save_settings", { settings: S.init.settings });
+  }
 }
 
 function cycleMode() {
   const order: Mode[] = ["normal", "writing", "layout"];
-  setMode(order[(order.indexOf(state.mode) + 1) % order.length]);
+  setMode(order[(order.indexOf(S.mode) + 1) % order.length]);
 }
 
-function renderChrome() {
-  const book = state.book;
-  if (!book) return;
-  $("book-title").textContent = book.title;
-  $("page-total").textContent = String(book.pages.length);
-  $("page-count").textContent = `${book.pages.length} עמודים`;
-
-  const first = book.pages[0]?.label ?? "";
-  const last = book.pages[book.pages.length - 1]?.label ?? "";
-  $("part-list").innerHTML = `<li class="sel"><div class="strong">גוף הספר</div><div class="muted">${first}–${last}</div></li>`;
-
-  const errors = book.diagnostics.filter((d) => d.severity === "Error").length;
-  const btn = $("errors-btn");
-  btn.textContent = errors > 0 ? `${errors} שגיאות` : "אין שגיאות";
-  btn.classList.toggle("danger", errors > 0);
-  $("layout-state").textContent = "העימוד עדכני";
-}
-
-function wire() {
-  document.querySelectorAll<HTMLButtonElement>("[data-mode-btn]").forEach((b) =>
-    b.addEventListener("click", () => setMode(b.dataset.modeBtn as Mode)),
-  );
-  document.querySelectorAll<HTMLButtonElement>("[data-view]").forEach((b) =>
-    b.addEventListener("click", () => {
-      state.view = b.dataset.view as View;
-      document.querySelectorAll<HTMLButtonElement>("[data-view]").forEach((o) => o.classList.toggle("on", o === b));
-      renderSpread();
-    }),
-  );
-  $("prev").addEventListener("click", () => step(-1));
-  $("next").addEventListener("click", () => step(1));
-  $("zoom-in").addEventListener("click", () => {
-    state.zoom = Math.min(3, state.zoom + 0.1);
-    renderSpread();
-  });
-  $("zoom-out").addEventListener("click", () => {
-    state.zoom = Math.max(0.3, state.zoom - 0.1);
-    renderSpread();
-  });
-  $("page-input").addEventListener("change", (e) => goTo((e.target as HTMLInputElement).value));
-  $("toggle-parts").addEventListener("click", () => document.body.classList.toggle("hide-parts"));
-  $("toggle-design").addEventListener("click", () => document.body.classList.toggle("hide-design"));
-
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "F6") {
-      e.preventDefault();
-      cycleMode();
-    } else if (e.target instanceof HTMLInputElement) {
-      return;
-    } else if (e.key === "PageDown" || e.key === "ArrowLeft") {
-      step(1);
-    } else if (e.key === "PageUp" || e.key === "ArrowRight") {
-      step(-1);
+function drawWriting() {
+  const st = S.st;
+  if (!st) return;
+  const nav = $("w-nav");
+  nav.replaceChildren(h("div", { class: "strong pad", text: "פרקים וכותרות" }));
+  for (const p of st.parts) {
+    nav.append(
+      h("button", { class: "w-part" + (p.id === S.part ? " on" : ""), text: p.name, onclick: () => { S.part = p.id; void editor.load(p.id); drawWriting(); } }),
+    );
+    if (p.id === S.part) {
+      for (const x of p.headings) nav.append(h("button", { class: "w-head", style: { paddingInlineStart: `${x.depth * 12}px` }, text: x.text || "(בלי טקסט)", onclick: () => void editor.focusPar(x.id) }));
     }
-  });
-}
-
-async function start() {
-  wire();
-  const pages = $("pages");
-  const placeholder = document.createElement("div");
-  placeholder.className = "writing-placeholder";
-  placeholder.textContent = "מצב כתיבה ייבנה בשלב הבא";
-  pages.appendChild(placeholder);
-  try {
-    state.book = await invoke<BookInfo>("open_sample");
-    renderChrome();
-    fitZoom();
-    await renderSpread();
-  } catch (e) {
-    $("layout-state").textContent = `שגיאה בטעינה: ${e}`;
   }
 }
 
-start();
+function drawChrome() {
+  const st = S.st;
+  if (!st) return;
+  $("book-title").textContent = st.title || "ספר ללא שם";
+  ($("undo-btn") as HTMLButtonElement).disabled = !st.can_undo;
+  ($("redo-btn") as HTMLButtonElement).disabled = !st.can_redo;
+  $("undo-btn").title = st.undo_label ? `בטל: ${st.undo_label} (Ctrl+Z)` : "בטל (Ctrl+Z)";
+  $("redo-btn").title = st.redo_label ? `חזור: ${st.redo_label} (Ctrl+Y)` : "חזור (Ctrl+Y)";
+  const c = counts();
+  const btn = $("errors-btn");
+  btn.textContent = c.blocking ? `${c.blocking} שגיאות` : c.warnings ? `${c.warnings} אזהרות` : "אין שגיאות";
+  btn.className = "pill" + (c.blocking ? " danger" : c.warnings ? " amber" : "") + (S.leftPanel === "errors" ? " open" : "");
+  const ss = $("save-state");
+  document.body.classList.toggle("readonly", st.readonly);
+  if (st.readonly) {
+    ss.textContent = "קריאה בלבד";
+    ss.className = "save-state failed";
+  } else {
+    ss.textContent = S.saveState === "failed" ? "השמירה נכשלה" : S.saveState === "saving" ? "שומר…" : "נשמר";
+    ss.className = "save-state" + (S.saveState === "failed" ? " failed" : "");
+    ss.title = S.saveError;
+  }
+  const p = S.lay?.pages[S.current];
+  $("status-page").textContent = p ? `עמוד ${p.label || S.current + 1} · ${S.current + 1} מתוך ${S.lay!.pages.length}` : "";
+  $("status-unit").textContent = `יחידה: ${({ mm: "מ״מ", cm: "ס״מ", in: "אינץ׳", pt: "נק׳" } as Record<string, string>)[S.init?.settings.unit ?? "mm"]}`;
+  ($("export-btn") as HTMLButtonElement).title = c.blocking ? "יש שגיאות שלא אושרו: אפשר לייצא להגהה בלבד" : "ייצוא (Ctrl+E)";
+}
+
+function drawNotices() {
+  const box = $("notices");
+  box.replaceChildren();
+  const st = S.st;
+  if (!st) return;
+  if (st.readonly) box.append(notice("הספר פתוח לקריאה בלבד, כי הוא פתוח בחלון אחר או שהוא מגרסה חדשה יותר.", null));
+  if (S.saveState === "failed") box.append(notice(S.saveError || "השמירה נכשלה", "נסה שוב", true, () => void saveNow()));
+  for (const n of st.notices) box.append(notice(n.text, "הבנתי", false, async () => { await call("dismiss_notice", { kind: n.kind }); await refreshStructure(); }));
+}
+function notice(text: string, action: string | null, bad = false, fn?: () => void) {
+  return h("div", { class: "notice" + (bad ? " bad" : "") }, h("span", { text }), action ? h("button", { class: "link", text: action, onclick: fn }) : null);
+}
+
+function wireTopbar() {
+  on("structure", () => { drawChrome(); drawNotices(); if (S.mode === "writing") drawWriting(); });
+  on("layout", drawChrome);
+  on("save", () => { drawChrome(); drawNotices(); });
+  on("goto", drawChrome);
+  on("current", drawChrome);
+  on("busy", drawChrome);
+  on("panel", drawChrome);
+  on("undo-request", () => void doUndo());
+  on("find", () => findDialog());
+  on("open-export", () => openExport());
+  document.querySelectorAll<HTMLButtonElement>("[data-mode-btn]").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.modeBtn as Mode)));
+  setIcon($("file-menu"), "menu");
+  setIcon($("toggle-parts"), "panel-right");
+  setIcon($("toggle-design"), "panel-left");
+  setIcon($("undo-btn"), "undo");
+  setIcon($("redo-btn"), "redo");
+  setIcon($("palette-btn").querySelector(".cmd-ic"), "search", 16);
+  $("toggle-parts").addEventListener("click", () => togglePanel("parts"));
+  $("toggle-design").addEventListener("click", () => togglePanel("design"));
+  restorePanels();
+  $("undo-btn").addEventListener("click", () => void doUndo());
+  $("redo-btn").addEventListener("click", () => void doRedo());
+  $("errors-btn").addEventListener("click", () => toggleLeft("errors"));
+  $("proof-btn").addEventListener("click", () => openProof());
+  $("export-btn").addEventListener("click", () => openExport());
+  $("palette-btn").addEventListener("click", () => runCommandPalette());
+  $("book-title").addEventListener("click", () => bookInfo());
+  $("file-menu").addEventListener("click", (e) => fileMenu(e.currentTarget as HTMLElement));
+}
+
+export function toggleLeft(p: "design" | "errors" | "proof") {
+  S.leftPanel = S.leftPanel === p ? "design" : p;
+  togglePanel("design", true);
+  emit("panel");
+}
+
+/** Shows or hides a side panel and remembers the choice for the next session. */
+function togglePanel(which: "parts" | "design", show?: boolean) {
+  const cls = `hide-${which}`;
+  const hidden = show === undefined ? !document.body.classList.contains(cls) : !show;
+  document.body.classList.toggle(cls, hidden);
+  $(`toggle-${which}`).setAttribute("aria-pressed", String(!hidden));
+  $(`toggle-${which}`).classList.toggle("on", !hidden);
+  try {
+    localStorage.setItem(cls, hidden ? "1" : "0");
+  } catch {
+    /* only a convenience */
+  }
+}
+function restorePanels() {
+  for (const w of ["parts", "design"] as const) {
+    let hidden = false;
+    try {
+      hidden = localStorage.getItem(`hide-${w}`) === "1";
+    } catch {
+      /* only a convenience */
+    }
+    togglePanel(w, !hidden);
+  }
+}
+
+function bookInfo() {
+  const st = S.st!;
+  const m = modal("פרטי הספר", { width: 420 });
+  const t = h("input", { class: "field", value: st.title }) as HTMLInputElement;
+  const a = h("input", { class: "field", value: st.author }) as HTMLInputElement;
+  m.body.append(
+    h("label", { class: "lbl", text: "שם הספר" }, t),
+    h("label", { class: "lbl", text: "מחבר" }, a),
+    h("p", { class: "muted small", text: st.path ?? "" }),
+    h("div", { class: "row end" }, h("button", { class: "pill primary", text: "שמור", onclick: async () => { m.close(); await mutate(call("set_book_info", { title: t.value, author: a.value })); } })),
+  );
+}
+
+function fileMenu(anchor: HTMLElement) {
+  menu(anchor, [
+    { label: "ספר חדש…", onClick: () => newBookWizard() },
+    { label: "פתח ספר…", onClick: async () => { await saveNow(); await openBook(undefined); } },
+    { label: "שמור עותק בשם…", onClick: async () => { const p = await call<string | null>("save_copy"); if (p) toast("העותק נשמר"); } },
+    { label: "", sep: true, onClick: () => {} },
+    { label: "חיפוש והחלפה", hint: "Ctrl+H", onClick: () => findDialog() },
+    { label: "פלטת פקודות", hint: "Ctrl+K", onClick: () => runCommandPalette() },
+    { label: "", sep: true, onClick: () => {} },
+    { label: "הגדרות", onClick: () => openSettings() },
+    { label: "אודות", onClick: () => openAbout() },
+    { label: "", sep: true, onClick: () => {} },
+    { label: "סגור ספר", onClick: closeBook },
+  ]);
+}
+
+async function closeBook() {
+  await saveNow();
+  await call("close_book");
+  S.st = null;
+  S.lay = null;
+  goStart();
+}
+
+async function doUndo() {
+  await editor.flushAll();
+  const l = await call<string | null>("undo");
+  if (l) {
+    toast(`בוטל: ${l}`);
+    await afterHistory();
+  }
+}
+async function doRedo() {
+  const l = await call<string | null>("redo");
+  if (l) {
+    toast(`שוחזר: ${l}`);
+    await afterHistory();
+  }
+}
+async function afterHistory() {
+  await refreshStructure();
+  S.busy = true;
+  emit("busy");
+  await reloadEditor();
+}
+
+function wireGlobal() {
+  document.addEventListener("keydown", (e) => {
+    if (!mounted || $("app").hidden) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement;
+    if (e.code === "F6") { e.preventDefault(); cycleMode(); return; }
+    if (e.code === "F7") { e.preventDefault(); openProof(); return; }
+    if (e.code === "F8") { e.preventDefault(); nextError(e.shiftKey ? -1 : 1); return; }
+    if (!mod) return;
+    if (e.altKey && e.code === "KeyF") {
+      e.preventDefault();
+      void insertFootnote();
+      return;
+    }
+    switch (e.code) {
+      case "KeyK": e.preventDefault(); runCommandPalette(); break;
+      case "KeyZ": if (!typing) { e.preventDefault(); void (e.shiftKey ? doRedo() : doUndo()); } break;
+      case "KeyY": if (!typing) { e.preventDefault(); void doRedo(); } break;
+      case "KeyS": e.preventDefault(); void saveNow(); break;
+      case "KeyE": e.preventDefault(); openExport(); break;
+      case "KeyH": case "KeyF": e.preventDefault(); findDialog(); break;
+      case "KeyG": e.preventDefault(); ($("pages").querySelector(".page-input") as HTMLInputElement)?.focus(); break;
+      case "KeyM": e.preventDefault(); S.marks = !S.marks; emit("layout"); toast(S.marks ? "מצב סימונים" : "תצוגה מקדימה"); break;
+      case "BracketLeft": e.preventDefault(); togglePanel("parts"); break;
+      case "BracketRight": e.preventDefault(); togglePanel("design"); break;
+      case "Equal": case "NumpadAdd": if (!typing) { e.preventDefault(); S.fit = false; S.zoom = Math.min(4, S.zoom + 0.1); emit("layout"); } break;
+      case "Minus": case "NumpadSubtract": if (!typing) { e.preventDefault(); S.fit = false; S.zoom = Math.max(0.2, S.zoom - 0.1); emit("layout"); } break;
+      default:
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    const t = e.target as HTMLElement | null;
+    if (!mounted || $("app").hidden || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement || t?.isContentEditable) return;
+    // a dialog, menu or the command palette owns the keyboard while it is open
+    if (document.querySelector(".modal-back, .menu")) return;
+    if (S.mode === "writing") return;
+    if (e.key === "PageDown" || e.key === "ArrowLeft") goTo(S.current + (S.view === "spread" ? 2 : 1));
+    else if (e.key === "PageUp" || e.key === "ArrowRight") goTo(S.current - (S.view === "spread" ? 2 : 1));
+  });
+  window.addEventListener("beforeunload", () => void saveNow());
+  getCurrentWebview().onDragDropEvent((ev) => {
+    if (ev.payload.type !== "drop") return;
+    const f = ev.payload.paths.find((p) => /\.(docx|txt)$/i.test(p));
+    if (f && $("app").hidden) newBookWizard(true, f);
+    else if (f) toast("כדי לייבא קובץ Word לספר חדש, חזור למסך הפתיחה (תפריט ← סגור ספר)");
+  }).catch(() => undefined);
+}
+
+window.addEventListener("error", (e) => {
+  // The browser reports this when a resize handler changes the size again in the same frame. It is harmless.
+  if (/ResizeObserver loop/.test(e.message)) {
+    e.stopImmediatePropagation();
+    return;
+  }
+  toast(`תקלה: ${e.message}`, { error: true });
+});
+window.addEventListener("unhandledrejection", (e) => {
+  const m = (e.reason as Error)?.message ?? String(e.reason);
+  toast(m, { error: true });
+});
+
+void boot();
+export { confirmBox, setTab, setView };

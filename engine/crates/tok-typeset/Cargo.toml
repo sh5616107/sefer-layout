@@ -1,0 +1,23 @@
+[package]
+name = "tok-typeset"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file.workspace = true
+
+[dependencies]
+tok-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+rustybuzz = { workspace = true }
+unicode-bidi = { workspace = true }
+unicode-normalization = { workspace = true }
+rayon = { workspace = true }
+log = { workspace = true }
+ttf-parser = "0.24"
+cassowary = { workspace = true }
+
+[[bench]]
+name = "incremental_benchmark"
+harness = false

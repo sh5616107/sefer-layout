@@ -1,0 +1,327 @@
+import { call, Part } from "./api";
+import { editor } from "./editor";
+import { insertFootnote, notes } from "./notes";
+import { openCharPicker } from "./chars";
+import { pageSvg } from "./pages";
+import { emit, goTo, labelRange, mutate, on, pageOf, S } from "./state";
+import { $, confirmBox, h, kindNames, menu, modal, uniqueSvg } from "./ui";
+import { icon } from "./icons";
+
+let list: HTMLElement;
+let body: HTMLElement;
+let summary: HTMLElement;
+let textWrap: HTMLElement;
+
+/** Drags a part by its handle with pointer events and moves it on release. */
+function startPartDrag(e: PointerEvent, li: HTMLElement, id: string) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  let target: { el: HTMLElement; after: boolean } | null = null;
+  let moved = false;
+  const clear = () => list.querySelectorAll(".drop-before, .drop-after").forEach((x) => x.classList.remove("drop-before", "drop-after"));
+  const move = (ev: PointerEvent) => {
+    if (!moved && Math.abs(ev.clientY - e.clientY) < 4) return;
+    moved = true;
+    li.classList.add("dragging");
+    document.body.style.cursor = "grabbing";
+    clear();
+    target = null;
+    const items = [...list.querySelectorAll<HTMLElement>(":scope > li.part")];
+    for (const it of items) {
+      const r = it.getBoundingClientRect();
+      if (ev.clientY >= r.top && ev.clientY < r.bottom) {
+        const after = ev.clientY >= r.top + r.height / 2;
+        it.classList.add(after ? "drop-after" : "drop-before");
+        target = { el: it, after };
+        break;
+      }
+    }
+    // Past the end of the list: after the last part.
+    const last = items[items.length - 1];
+    if (!target && last && ev.clientY >= last.getBoundingClientRect().bottom) {
+      last.classList.add("drop-after");
+      target = { el: last, after: true };
+    }
+  };
+  const up = async () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    document.body.style.cursor = "";
+    li.classList.remove("dragging");
+    clear();
+    const t = target as { el: HTMLElement; after: boolean } | null;
+    if (!moved || !t) return;
+    const parts = S.st!.parts;
+    const from = parts.findIndex((x) => x.id === id);
+    let to = parts.findIndex((x) => x.id === t.el.dataset.id) + (t.after ? 1 : 0);
+    if (from < to) to -= 1;
+    if (from >= 0 && to >= 0 && from !== to) await mutate(call("move_part", { id, to }));
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+}
+/** Toolbar buttons act on the caret, so a click must not move the focus. */
+const keep = (e: Event) => e.preventDefault();
+
+export function mountParts() {
+  const root = $("parts-panel");
+  summary = h("div", { class: "muted small", id: "page-count" });
+  list = h("ul", { class: "part-list", role: "list" });
+  body = h("div", { class: "tab-body" });
+  textWrap = h("div", { class: "tab-body text-tab", hidden: true });
+  const tabs = h(
+    "div",
+    { class: "tabs", role: "tablist" },
+    h("button", { class: "tab", role: "tab", id: "tab-parts", text: "חלקים", onclick: () => setTab("parts") }),
+    h("button", { class: "tab", role: "tab", id: "tab-text", text: "טקסט", onclick: () => setTab("text") }),
+  );
+  body.append(
+    summary,
+    list,
+    h("button", {
+      class: "link add-part",
+      text: "+ חלק חדש",
+      onclick: (e: Event) =>
+        menu(e.currentTarget as HTMLElement, [
+          ...["dedication", "approvals", "preface", "appendix", "index", "notes", "blank"].map((k) => ({
+            label: kindNames[k],
+            onClick: () => void addPart(k),
+          })),
+          { label: "", sep: true, onClick: () => {} },
+          { label: "חלק מקובץ Word…", hint: "בקרוב", disabled: true, onClick: () => {} },
+        ]),
+    }),
+  );
+  const tools = h(
+    "div",
+    { class: "ed-tools" },
+    h("button", { class: "tool", title: "מודגש (Ctrl+B)", "aria-label": "מודגש", html: "<b>מ</b>", onmousedown: keep, onclick: () => editor.format("bold") }),
+    h("button", { class: "tool", title: "נטוי (Ctrl+I)", "aria-label": "נטוי", html: "<i>נ</i>", onmousedown: keep, onclick: () => editor.format("italic") }),
+    h("button", { class: "tool", title: "סגנון תו ״מקור״", text: "מקור", onmousedown: keep, onclick: () => editor.format("source") }),
+    h("span", { class: "sep" }),
+    h("button", { class: "tool", title: "הוספת הערת שוליים (Ctrl+Alt+F)", text: "הערה", onmousedown: keep, onclick: () => void insertFootnote() }),
+    h("button", { class: "tool", title: "בחירת תו, ניקוד וטעמים", text: "תו", onmousedown: keep, onclick: () => openCharPicker() }),
+    h("button", { class: "tool", title: "חיפוש והחלפה (Ctrl+H)", "aria-label": "חיפוש והחלפה", onclick: () => emit("find") }, icon("search", 16)),
+    h("span", { class: "grow" }),
+    h("span", { class: "muted small", id: "word-count" }),
+  );
+  textWrap.append(tools, editor.el, notes.el);
+  root.replaceChildren(tabs, body, textWrap);
+  on("structure", draw);
+  on("layout", draw);
+  on("structure", () => (document.getElementById("word-count")!.textContent = wordsOfPart()));
+  on("goto", syncCurrent);
+  on("current", syncCurrent);
+  setTab(S.rightTab);
+}
+
+function wordsOfPart(): string {
+  const p = S.st?.parts.find((x) => x.id === S.part);
+  return p ? `${p.words.toLocaleString("he-IL")} מילים` : "";
+}
+
+export function setTab(t: "parts" | "text") {
+  S.rightTab = t;
+  $("tab-parts").classList.toggle("on", t === "parts");
+  $("tab-text").classList.toggle("on", t === "text");
+  $("tab-parts").setAttribute("aria-selected", String(t === "parts"));
+  $("tab-text").setAttribute("aria-selected", String(t === "text"));
+  body.hidden = t !== "parts";
+  textWrap.hidden = t !== "text";
+  if (t === "text") void editor.load(S.part);
+  emit("tab");
+}
+
+export function mountEditorIn(container: HTMLElement, notesHost?: HTMLElement) {
+  container.append(editor.el);
+  notesHost?.append(notes.el);
+}
+export function restoreEditor() {
+  textWrap.append(editor.el, notes.el);
+}
+
+export async function reloadEditor() {
+  await editor.load(S.part);
+}
+
+export function selectPart(id: string, jump = true) {
+  S.part = id;
+  if (jump) goTo(pageOf(id));
+  draw();
+  if (S.rightTab === "text" || S.mode === "writing") void editor.load(id);
+  emit("part");
+}
+
+async function addPart(kind: string) {
+  const id = await mutate(call<string>("add_part", { kind, after: S.part }));
+  S.part = id;
+}
+
+function syncCurrent() {
+  const l = S.lay;
+  if (!l) return;
+  const p = l.pages[S.current];
+  if (p && p.part_id && p.part_id !== S.part && S.rightTab === "parts") {
+    S.part = p.part_id;
+    draw();
+  }
+}
+
+function draw() {
+  const st = S.st;
+  if (!st) return;
+  const pages = S.lay?.pages.length ?? 0;
+  summary.textContent = `${pages ? pages + " עמודים · " : ""}${st.parts.length} חלקים`;
+  list.replaceChildren();
+  for (const p of st.parts) list.append(partItem(p));
+  thumbs();
+}
+
+function partDetail(p: Part): string {
+  const bits: string[] = [];
+  if (p.hidden) bits.push("מוסתר");
+  if (p.kind === "toc") bits.push("נבנה אוטומטית");
+  else if (p.kind === "cover") bits.push("נבנה משדות השער");
+  if (p.numbering === "none" && !p.hidden) bits.push("בלי מספור");
+  if (p.columns > 1 || (p.kind === "body" && S.st!.design.columns > 1)) bits.push(`${p.columns || S.st!.design.columns} טורים`);
+  if (!bits.length && p.words) bits.push(`${p.words.toLocaleString("he-IL")} מילים`);
+  return bits.join(" · ");
+}
+
+function partItem(p: Part): HTMLElement {
+  const sel = p.id === S.part;
+  const li = h(
+    "li",
+    { class: "part" + (sel ? " sel" : "") + (p.hidden ? " hidden-part" : ""), dataset: { id: p.id } },
+    h(
+      "div",
+      { class: "part-row" },
+      h("span", { class: "handle", "aria-hidden": "true", title: "גרור לשינוי סדר" }, icon("grip", 16)),
+      h("div", { class: "thumb-mini", dataset: { part: p.id } }),
+      h(
+        "button",
+        { class: "part-main", onclick: () => selectPart(p.id) },
+        h("span", { class: "strong ellipsis", text: p.name }),
+        h("span", { class: "muted small", text: labelRange(p.id) }),
+        h("span", { class: "muted small ellipsis", text: partDetail(p) }),
+      ),
+      p.hidden ? h("span", { class: "muted", title: "מוסתר זמנית" }, icon("eyeoff", 16)) : null,
+      h("button", { class: "icon part-gear", title: "הגדרות החלק", "aria-label": `הגדרות ${p.name}`, onclick: () => partSettings(p) }, icon("gear", 17)),
+    ),
+  );
+  if (sel && p.headings.length) {
+    const hs = h("ul", { class: "heads" });
+    const shown = p.headings.slice(0, 8);
+    for (const x of shown) {
+      const pg = S.lay?.headings.find((y) => y.id === x.id)?.page;
+      hs.append(
+        h(
+          "li",
+          { style: { paddingInlineStart: `${(x.depth - 1) * 12}px` } },
+          h(
+            "button",
+            {
+              class: "head-link",
+              onclick: async () => {
+                if (pg !== undefined) goTo(pg);
+                if (S.rightTab === "text") await editor.focusPar(x.id);
+              },
+            },
+            h("span", { class: "ellipsis", text: x.text || "(בלי טקסט)" }),
+            h("span", { class: "muted small", text: pg !== undefined ? S.lay?.pages[pg]?.label || String(pg + 1) : "" }),
+          ),
+        ),
+      );
+    }
+    if (p.headings.length > shown.length) hs.append(h("li", { class: "muted small", text: `+ ${p.headings.length - shown.length} נוספים` }));
+    li.append(hs);
+  }
+  // Reorder with the mouse: the window catches HTML drag-and-drop for file drops.
+  li.querySelector<HTMLElement>(".handle")!.addEventListener("pointerdown", (e) => startPartDrag(e, li, p.id));
+  return li;
+}
+
+async function thumbs() {
+  const l = S.lay;
+  if (!l?.ready) return;
+  for (const el of list.querySelectorAll<HTMLElement>(".thumb-mini")) {
+    const id = el.dataset.part!;
+    const idx = l.pages.findIndex((p) => p.part_id === id && !p.blank);
+    if (idx < 0) continue;
+    const pg = l.pages[idx];
+    el.style.aspectRatio = `${pg.width} / ${pg.height}`;
+    try {
+      el.innerHTML = uniqueSvg(await pageSvg(idx));
+    } catch {
+      /* the thumbnail is decoration */
+    }
+  }
+}
+
+function partSettings(p: Part) {
+  const m = modal(`הגדרות: ${p.name}`, { width: 440 });
+  const name = h("input", { class: "field", value: p.name, "aria-label": "שם החלק" }) as HTMLInputElement;
+  const num = h("select", { class: "field", "aria-label": "סגנון מספור" }) as HTMLSelectElement;
+  for (const [v, t] of [["none", "בלי מספור"], ["hebrew", "אותיות עבריות"], ["digits", "ספרות"]]) num.append(h("option", { value: v, text: t, selected: p.numbering === v }));
+  const cols = h("select", { class: "field", "aria-label": "מספר טורים" }) as HTMLSelectElement;
+  for (const [v, t] of [[0, "לפי העיצוב"], [1, "טור אחד"], [2, "שני טורים"], [3, "שלושה טורים"], [4, "ארבעה טורים"]]) cols.append(h("option", { value: String(v), text: String(t), selected: p.columns === v }));
+  const restart = h("select", { class: "field", "aria-label": "מתחיל מחדש או ממשיך" }) as HTMLSelectElement;
+  for (const [v, t] of [["1", "מתחיל מחדש מ-1"], ["0", "ממשיך את החלק הקודם"]]) restart.append(h("option", { value: v, text: t, selected: String(p.restart ? 1 : 0) === v }));
+  const chk = (label: string, v: boolean) => {
+    const c = h("input", { type: "checkbox", checked: v }) as HTMLInputElement;
+    return { c, row: h("label", { class: "chk" }, c, label) };
+  };
+  const odd = chk("מתחיל תמיד בעמוד ימני", p.start_odd);
+  const toc = chk("נכלל בתוכן העניינים", p.in_toc);
+  const hid = chk("הסתר זמנית (לא מעומד ולא מיוצא)", p.hidden);
+  m.body.append(
+    h("label", { class: "lbl", text: "שם" }, name),
+    h("label", { class: "lbl", text: "סגנון מספור עמודים" }, num),
+    h("label", { class: "lbl", text: "מספור" }, restart),
+    h("label", { class: "lbl", text: "טורים" }, cols),
+    odd.row,
+    toc.row,
+    hid.row,
+    h(
+      "div",
+      { class: "row between" },
+      h("button", {
+        class: "pill danger",
+        text: "מחק חלק",
+        onclick: async () => {
+          const words = p.words;
+          const ok = await confirmBox(
+            words ? `החלק ״${p.name}״ כולל ${words.toLocaleString("he-IL")} מילים, והן יימחקו. אפשר לבטל מיד אחרי.` : `למחוק את ״${p.name}״?`,
+            "מחק",
+            "ביטול",
+            true,
+          );
+          if (!ok) return;
+          m.close();
+          await mutate(call("delete_part", { id: p.id }));
+        },
+      }),
+      h("button", {
+        class: "pill primary",
+        text: "שמור",
+        onclick: async () => {
+          m.close();
+          await mutate(
+            call("update_part", {
+              id: p.id,
+              patch: {
+                name: name.value.trim() || p.name,
+                numbering: num.value,
+                restart: restart.value === "1",
+                columns: Number(cols.value),
+                start_odd: odd.c.checked,
+                in_toc: toc.c.checked,
+                hidden: hid.c.checked,
+              },
+            }),
+          );
+        },
+      }),
+    ),
+  );
+}

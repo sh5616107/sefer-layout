@@ -1,0 +1,176 @@
+//! Everything the interface stores in the book file beyond the engine's own
+//! model. It lives under `metadata.document_settings["ui"]`, next to the page
+//! geometry keys the engine reads itself (`pageWidthMm`, `marginTopMm`, ...).
+//! Keeping it inside the document means the book stays one file (spec 9).
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::design::Design;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PartMeta {
+    /// cover, copyright, approvals, preface, toc, body, appendix, index,
+    /// dedication, notes, blank, other
+    pub kind: String,
+    /// "none" | "hebrew" | "digits"
+    pub numbering: String,
+    /// Restart the numbering at 1 in this part (otherwise continue).
+    pub restart: bool,
+    pub start_odd: bool,
+    pub in_toc: bool,
+    pub hidden: bool,
+    /// 0 = use the book's default for this kind of part.
+    pub columns: u8,
+}
+
+impl Default for PartMeta {
+    fn default() -> Self {
+        Self {
+            kind: "body".into(),
+            numbering: "hebrew".into(),
+            restart: false,
+            start_odd: false,
+            in_toc: true,
+            hidden: false,
+            columns: 0,
+        }
+    }
+}
+
+impl PartMeta {
+    pub fn for_kind(kind: &str) -> Self {
+        let mut m = Self { kind: kind.into(), ..Default::default() };
+        match kind {
+            "cover" | "copyright" | "blank" => {
+                m.numbering = "none".into();
+                m.in_toc = false;
+            }
+            "approvals" | "preface" | "dedication" | "toc" => {
+                m.numbering = "none".into();
+                m.in_toc = kind != "toc" && kind != "dedication";
+            }
+            "body" => {
+                m.numbering = "hebrew".into();
+                m.restart = true;
+                m.start_odd = true;
+            }
+            _ => {}
+        }
+        m
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Cover {
+    pub title: String,
+    pub subtitle: String,
+    pub author: String,
+    pub place: String,
+    pub year: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Waiver {
+    pub id: String,
+    pub code: String,
+    /// "page" | "part" | "book"
+    pub scope: String,
+    /// For page scope: the paragraph the page started with. Survives page
+    /// renumbering (spec 6.2).
+    pub anchor_paragraph: Option<String>,
+    /// Hash of the text in the anchored paragraph when the waiver was given.
+    pub anchor_hash: Option<u64>,
+    pub part_id: Option<String>,
+    pub reason: String,
+    pub created: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReplaceRule {
+    pub find: String,
+    pub with: String,
+    pub ignore_niqqud: bool,
+}
+
+/// Stamp of a font the layout depended on (spec 5.10: name, version, hash).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct FontStamp {
+    pub family: String,
+    pub version: String,
+    pub hash: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiMeta {
+    pub template: String,
+    pub design: Design,
+    pub parts: HashMap<String, PartMeta>,
+    pub cover: Cover,
+    pub waivers: Vec<Waiver>,
+    /// Proofreading items the user chose to ignore in this book.
+    pub ignored: Vec<String>,
+    /// Words the user added to this book's dictionary.
+    pub dictionary: Vec<String>,
+    pub replacements: Vec<ReplaceRule>,
+    pub fonts: Vec<FontStamp>,
+    pub engine_version: String,
+    /// Design steps the user finished (spec 5.0).
+    pub steps_done: Vec<String>,
+    /// Pages in the last accepted layout, for the "before and after" notices.
+    pub last_page_count: usize,
+    pub last_page: usize,
+    pub toc_overrides: HashMap<String, String>,
+}
+
+impl Default for UiMeta {
+    fn default() -> Self {
+        Self {
+            template: "iyun".into(),
+            design: Design::preset("iyun"),
+            parts: HashMap::new(),
+            cover: Cover::default(),
+            waivers: Vec::new(),
+            ignored: Vec::new(),
+            dictionary: Vec::new(),
+            replacements: Vec::new(),
+            fonts: Vec::new(),
+            engine_version: String::new(),
+            steps_done: Vec::new(),
+            last_page_count: 0,
+            last_page: 0,
+            toc_overrides: HashMap::new(),
+        }
+    }
+}
+
+pub fn load(settings: &Option<serde_json::Value>) -> UiMeta {
+    settings
+        .as_ref()
+        .and_then(|v| v.get("ui"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default()
+}
+
+pub fn store(settings: &mut Option<serde_json::Value>, meta: &UiMeta) {
+    let mut obj = match settings.take() {
+        Some(serde_json::Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    obj.insert("ui".into(), serde_json::to_value(meta).unwrap_or_default());
+    *settings = Some(serde_json::Value::Object(obj));
+}
+
+/// Cheap, stable hash used to detect that the text under a waiver changed.
+pub fn text_hash(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}

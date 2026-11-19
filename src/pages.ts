@@ -1,0 +1,324 @@
+import { call, PageInfo } from "./api";
+import { emit, goTo, on, S, View } from "./state";
+import { insertFootnote } from "./notes";
+import { openCharPicker } from "./chars";
+import { editor } from "./editor";
+import { icon } from "./icons";
+import { toast } from "./ui";
+import { $, h, uniqueSvg } from "./ui";
+
+const PT_TO_PX = 96 / 72;
+const cache = new Map<string, string>();
+let cacheGen = -1;
+
+export async function pageSvg(index: number): Promise<string> {
+  const gen = S.lay?.gen ?? 0;
+  if (gen !== cacheGen) {
+    cache.clear();
+    cacheGen = gen;
+  }
+  const key = `${gen}:${index}`;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const svg = await call<string>("page_svg", { index });
+  if (cache.size > 80) cache.delete(cache.keys().next().value as string);
+  cache.set(key, svg);
+  return svg;
+}
+
+let host: HTMLElement;
+let stage: HTMLElement;
+let badge: HTMLElement;
+let previewLayer: HTMLElement;
+let pageInput: HTMLInputElement;
+let zoomLabel: HTMLElement;
+let pageTotal: HTMLElement;
+let io: IntersectionObserver | null = null;
+
+export function mountPages() {
+  host = $("pages");
+  stage = h("div", { class: "stage", id: "stage" });
+  badge = h("div", { class: "layout-badge", hidden: true, text: "מעמד…" });
+  previewLayer = h("div", { class: "preview-layer", hidden: true });
+  pageInput = h("input", { class: "page-input", "aria-label": "מעבר לעמוד", title: "מספר מודפס (למשל קכ״ג) או מספר עמוד בקובץ" }) as HTMLInputElement;
+  zoomLabel = h("span", { class: "zoom-label", text: "100%" });
+  pageTotal = h("span", { class: "muted", text: "0" });
+
+  const seg = (v: View, label: string, tip: string) =>
+    h("button", { dataset: { view: v }, class: "seg-btn", text: label, title: tip, onclick: () => setView(v) });
+
+  host.replaceChildren(
+    h(
+      "div",
+      { class: "float-top", id: "float-top" },
+      h("button", { class: "pill small", id: "ft-note", text: "הערה", title: "הוספת הערת שוליים במקום הסמן (Ctrl+Alt+F)" }),
+      h("button", { class: "pill small", id: "ft-char", text: "תו", title: "בחירת תו, ניקוד וטעמים" }),
+      h("button", { class: "pill small", id: "ft-style", text: "סגנון ▾", title: "סגנון הפסקה שבה הסמן", "aria-haspopup": "menu" }),
+    ),
+    stage,
+    previewLayer,
+    badge,
+    h(
+      "div",
+      { class: "float-bottom" },
+      h("button", { class: "icon", "aria-label": "עמוד קודם", title: "עמוד קודם (PageUp)", onclick: () => step(-1) }, icon("prev")),
+      h("span", { class: "nowrap" }, "עמוד ", pageInput, " מתוך ", pageTotal),
+      h("button", { class: "icon", "aria-label": "עמוד הבא", title: "עמוד הבא (PageDown)", onclick: () => step(1) }, icon("next")),
+      h("span", { class: "sep" }),
+      h("button", { class: "icon", "aria-label": "הקטן", title: "הקטן (Ctrl+−)", onclick: () => zoomBy(-0.1) }, icon("minus")),
+      zoomLabel,
+      h("button", { class: "icon", "aria-label": "הגדל", title: "הגדל (Ctrl++)", onclick: () => zoomBy(0.1) }, icon("plus")),
+      h("button", { class: "icon", id: "fit-btn", "aria-label": "התאם לחלון", title: "התאם לחלון", onclick: () => { S.fit = true; render(); } }, icon("fit")),
+      h("span", { class: "sep" }),
+      h("div", { class: "seg small", role: "group", "aria-label": "תצוגת עמודים" }, seg("single", "עמוד", "עמוד בודד"), seg("spread", "פריסה", "פריסה כפולה"), seg("grid", "רשת", "רשת עמודים"), seg("continuous", "רציף", "גלילה רציפה")),
+    ),
+  );
+  pageInput.addEventListener("change", () => goToText(pageInput.value));
+  // These act on the caret in the text editor, so they must not take the focus from it.
+  for (const id of ["ft-note", "ft-char", "ft-style"]) $(id).addEventListener("mousedown", (e) => e.preventDefault());
+  $("ft-note").addEventListener("click", () => void insertFootnote());
+  $("ft-char").addEventListener("click", () => openCharPicker());
+  $("ft-style").addEventListener("click", (e) => {
+    if (S.st?.readonly) return;
+    if (!editor.styleMenuForCurrent(e.currentTarget as HTMLElement)) toast("מקם את הסמן בפסקה שאת הסגנון שלה רוצים לשנות");
+  });
+  pageInput.addEventListener("keydown", (e) => e.stopPropagation());
+  host.addEventListener("wheel", (e) => {
+    if (e.ctrlKey) {
+      e.preventDefault();
+      zoomBy(e.deltaY < 0 ? 0.1 : -0.1);
+    }
+  }, { passive: false });
+  on("layout", render);
+  on("goto", () => {
+    render();
+    scrollToCurrent();
+  });
+  on("busy", syncBadge);
+  on("structure", syncBadge);
+  let raf = 0;
+  new ResizeObserver(() => {
+    if (!S.fit) return;
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(() => render());
+  }).observe(host);
+  syncSeg();
+}
+
+function syncSeg() {
+  document.querySelectorAll<HTMLButtonElement>("[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === S.view));
+}
+
+function syncBadge() {
+  const stale = S.busy || (S.lay && S.st ? S.lay.gen !== S.st.gen : false);
+  badge.hidden = !stale;
+  stage.classList.toggle("stale", !!stale);
+  const ls = $("layout-state");
+  if (ls) {
+    ls.classList.toggle("bad", !!S.layoutError);
+    ls.classList.toggle("busy", !S.layoutError && !!stale);
+    if (S.layoutError) ls.textContent = "העימוד נעצר";
+    else if (stale) ls.textContent = `מעמד…${S.lay?.pages.length ? ` ${S.lay.pages.length} עמודים` : ""}`;
+    else ls.textContent = S.lay?.ready ? "העימוד עדכני" : "מעמד…";
+  }
+}
+
+export function setView(v: View) {
+  S.view = v;
+  S.fit = v !== "grid";
+  syncSeg();
+  render();
+}
+
+function step(delta: number) {
+  const n = S.lay?.pages.length ?? 0;
+  if (!n) return;
+  let next: number;
+  if (S.view === "spread") {
+    next = delta > 0 ? (S.current === 0 ? 1 : (S.current % 2 === 0 ? S.current : S.current + 1) + 1) : S.current <= 2 ? 0 : (S.current % 2 === 0 ? S.current : S.current + 1) - 3;
+    if (delta < 0 && S.current <= 2) next = 0;
+  } else next = S.current + delta;
+  goTo(Math.max(0, Math.min(n - 1, next)));
+}
+
+function zoomBy(d: number) {
+  S.fit = false;
+  S.zoom = Math.max(0.2, Math.min(4, Math.round((S.zoom + d) * 10) / 10));
+  render();
+}
+
+function goToText(text: string) {
+  const l = S.lay;
+  if (!l) return;
+  const t = text.trim().replace(/["״']/g, "");
+  let idx = l.pages.findIndex((p) => p.label.replace(/["״׳']/g, "") === t && t !== "");
+  if (idx < 0 && /^\d+$/.test(t)) idx = Number(t) - 1;
+  if (idx >= 0 && idx < l.pages.length) goTo(idx);
+  else render();
+}
+
+/** Pages shown together in the spread view: the first page stands alone on the
+ * right; after it the even-indexed (right-hand) page pairs with the page before. */
+export function visibleIndices(): number[] {
+  const n = S.lay?.pages.length ?? 0;
+  if (!n) return [];
+  if (S.view === "single") return [S.current];
+  if (S.current === 0) return [0];
+  const right = S.current % 2 === 0 ? S.current : S.current + 1;
+  return [right, right - 1].filter((i) => i < n);
+}
+
+function computeFit(): number {
+  const l = S.lay;
+  if (!l || !l.pages.length) return 1;
+  const w = host.clientWidth - 48;
+  const hh = host.clientHeight - 150;
+  const p = l.pages[Math.min(S.current, l.pages.length - 1)];
+  if (S.view === "continuous") return Math.max(0.3, Math.min(2, w / (p.width * PT_TO_PX)));
+  const perRow = S.view === "spread" ? 2 : 1;
+  const zw = w / (p.width * PT_TO_PX * perRow + 8);
+  const zh = hh / (p.height * PT_TO_PX);
+  return Math.max(0.25, Math.min(2, Math.floor(Math.min(zw, zh) * 20) / 20));
+}
+
+function pageEl(info: PageInfo, scale: number, opts: { lazy?: boolean; label?: boolean } = {}) {
+  const el = h("div", {
+    class: "page" + (info.blank ? " blank" : "") + (info.errors ? " has-error" : "") + (S.marks && info.warnings ? " has-warn" : "") + (info.index === S.current ? " cur" : ""),
+    style: { width: `${info.width * PT_TO_PX * scale}px`, height: `${info.height * PT_TO_PX * scale}px` },
+    dataset: { index: String(info.index) },
+    title: `עמוד ${info.label || info.index + 1}`,
+  });
+  if (info.blank) {
+    el.append(h("div", { class: "blank-note", text: "עמוד ריק שנוסף אוטומטית" }));
+  } else if (opts.lazy) {
+    io?.observe(el);
+  } else {
+    void fill(el, info.index);
+  }
+  if (info.errors) el.append(h("div", { class: "mark-tick", title: `${info.errors} שגיאות בעמוד`, text: "!" }));
+  el.addEventListener("click", () => {
+    if (S.view === "grid") {
+      S.view = "spread";
+      S.fit = true;
+      syncSeg();
+    }
+    goTo(info.index);
+  });
+  return el;
+}
+
+async function fill(el: HTMLElement, index: number) {
+  if (el.dataset.filled === String(S.lay?.gen)) return;
+  try {
+    const svg = await pageSvg(index);
+    if (!el.isConnected) return;
+    const keep = el.querySelector(".blank-note, .mark-tick");
+    el.innerHTML = uniqueSvg(svg);
+    if (keep) el.append(keep);
+    const info = S.lay?.pages[index];
+    if (info?.errors) el.append(h("div", { class: "mark-tick", text: "!", title: `${info.errors} שגיאות בעמוד` }));
+    el.dataset.filled = String(S.lay?.gen);
+    emit("page-drawn", { el, index });
+  } catch (e) {
+    el.textContent = String((e as Error).message);
+  }
+}
+
+export function render() {
+  const l = S.lay;
+  syncBadge();
+  io?.disconnect();
+  io = null;
+  if (!l || !l.ready) {
+    stage.replaceChildren(h("div", { class: "empty-note", text: S.busy ? "מעמד את הספר…" : "אין עמודים להצגה" }));
+    return;
+  }
+  if (S.fit) S.zoom = computeFit();
+  zoomLabel.textContent = `${Math.round(S.zoom * 100)}%`;
+  document.getElementById("fit-btn")?.classList.toggle("on", S.fit);
+  pageTotal.textContent = String(l.pages.length);
+  const cur = l.pages[S.current];
+  if (document.activeElement !== pageInput) pageInput.value = cur ? (cur.label ? `${cur.label}` : String(S.current + 1)) : "";
+  pageInput.title = cur ? `מספר מודפס: ${cur.label || "ללא"} · עמוד ${S.current + 1} בקובץ` : "";
+  stage.className = "stage view-" + S.view + (S.busy ? " stale" : "");
+  const scale = S.zoom;
+
+  if (S.view === "single" || S.view === "spread") {
+    const row = h("div", { class: "spread" });
+    for (const i of visibleIndices()) row.append(pageEl(l.pages[i], scale));
+    stage.replaceChildren(row);
+    host.scrollTop = 0;
+  } else if (S.view === "grid") {
+    const gridScale = Math.max(0.15, Math.min(0.5, S.zoom || 0.3));
+    const g = h("div", { class: "grid" });
+    io = new IntersectionObserver(onIntersect, { root: host, rootMargin: "400px" });
+    for (const p of l.pages) {
+      g.append(h("figure", { class: "thumb" }, pageEl(p, gridScale, { lazy: true }), h("figcaption", { text: p.label || String(p.index + 1) })));
+    }
+    stage.replaceChildren(g);
+  } else {
+    const col = h("div", { class: "continuous" });
+    io = new IntersectionObserver(onIntersect, { root: host, rootMargin: "800px" });
+    for (const p of l.pages) col.append(pageEl(p, scale, { lazy: true }));
+    stage.replaceChildren(col);
+    host.onscroll = onScroll;
+    scrollToCurrent();
+  }
+}
+
+function onIntersect(entries: IntersectionObserverEntry[]) {
+  for (const e of entries) {
+    if (e.isIntersecting) {
+      const el = e.target as HTMLElement;
+      void fill(el, Number(el.dataset.index));
+    }
+  }
+}
+
+let scrollTimer: number | undefined;
+function onScroll() {
+  if (S.view !== "continuous") return;
+  clearTimeout(scrollTimer);
+  scrollTimer = window.setTimeout(() => {
+    const mid = host.getBoundingClientRect().top + host.clientHeight * 0.35;
+    let best = S.current;
+    stage.querySelectorAll<HTMLElement>(".page").forEach((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.top <= mid && r.bottom >= mid) best = Number(el.dataset.index);
+    });
+    if (best !== S.current) {
+      S.current = best;
+      const cur = S.lay?.pages[best];
+      if (cur && document.activeElement !== pageInput) pageInput.value = cur.label || String(best + 1);
+      emit("current");
+    }
+  }, 80);
+}
+
+function scrollToCurrent() {
+  if (S.view !== "continuous" && S.view !== "grid") return;
+  const el = stage.querySelector<HTMLElement>(`.page[data-index="${S.current}"]`);
+  el?.scrollIntoView({ block: "center" });
+}
+
+// ----- hover preview of a template or a candidate design (spec 5.0)
+export function showPreview(pages: [number, number, string][], label: string) {
+  previewLayer.replaceChildren(
+    h("div", { class: "preview-label", text: label }),
+    h(
+      "div",
+      { class: "spread" },
+      ...pages.slice(0, 2).map(([w, hh, svg]) => {
+        const scale = Math.min(1, (host.clientHeight - 140) / (hh * PT_TO_PX), (host.clientWidth - 80) / (2 * w * PT_TO_PX));
+        const el = h("div", { class: "page", style: { width: `${w * PT_TO_PX * scale}px`, height: `${hh * PT_TO_PX * scale}px` } });
+        el.innerHTML = uniqueSvg(svg);
+        return el;
+      }),
+    ),
+  );
+  previewLayer.hidden = false;
+}
+export function hidePreview() {
+  previewLayer.hidden = true;
+  previewLayer.replaceChildren();
+}

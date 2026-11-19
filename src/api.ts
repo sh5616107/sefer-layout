@@ -1,0 +1,68 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export interface Recent { path: string; title: string; author: string; pages: number; edited: string; exists: boolean }
+export interface Settings {
+  recents: unknown[]; last_book: string | null; mode: string; parts_width: number; design_width: number;
+  unit: string; reading_size: number; personal_dictionary: string[]; proof_spelling: boolean;
+  proof_divine_name: boolean; recent_reasons: string[]; shortcuts: Record<string, string>;
+}
+export interface InitInfo { settings: Settings; recents: Recent[]; engine_version: string; fonts_ready: number }
+
+export interface Heading { id: string; depth: number; text: string }
+export interface PartMeta {
+  kind: string; numbering: string; restart: boolean; start_odd: boolean; in_toc: boolean; hidden: boolean; columns: number;
+}
+export interface Part extends PartMeta { id: string; name: string; words: number; paragraphs: number; headings: Heading[] }
+export interface Cover { title: string; subtitle: string; author: string; place: string; year: string }
+export interface Notice { kind: string; text: string }
+export interface StyleInfo { id: string; name: string; base: boolean; size: number; font: string }
+export interface Waiver { id: string; code: string; scope: string; reason: string; created: string; anchor_paragraph: string | null; part_id: string | null }
+
+export interface Design {
+  page_w: number; page_h: number; margin_top: number; margin_bottom: number; margin_inner: number; margin_outer: number;
+  body_font: string; body_size: number; leading: number; indent: number; para_space: number; align: string;
+  head_font: string; head_sizes: number[]; head_space_before: number[]; head_space_after: number[]; head_align: string;
+  chapter_new_page: boolean; columns: number; gutter_mm: number; column_rule: boolean;
+  opening: string; opening_scope: string; opening_size: number; last_line_center: boolean; dropcap_lines: number; dropcap_words: number;
+  note_size: number; note_leading: number; note_marker: string; note_restart: string; note_rule_ratio: number; note_allow_split: boolean; note_marker_inline: boolean;
+  paren_size: number; bracket_size: number; brace_size: number; folio_marks: boolean; note_gap: number;
+  header_on: boolean; header_recto: string; header_verso: string; header_rule: boolean; folio: string; folio_bottom: boolean;
+  toc_depth: number; toc_leader: string; toc_columns: number; profile: string;
+}
+
+export interface Structure {
+  title: string; author: string; path: string | null; dirty: boolean; readonly: boolean; save_error: string | null;
+  can_undo: boolean; can_redo: boolean; undo_label: string | null; redo_label: string | null; undo_list: string[];
+  gen: number; parts: Part[]; cover: Cover; notices: Notice[]; steps_done: string[]; template: string;
+  styles: StyleInfo[]; design: Design; waivers: Waiver[]; templates: [string, string, string][];
+}
+
+export interface PageInfo { index: number; label: string; part_id: string; width: number; height: number; blank: boolean; errors: number; warnings: number }
+export interface HeadingRef { id: string; part_id: string; depth: number; text: string; page: number }
+export interface Diag {
+  id: string; code: string; severity: "error" | "warning" | "info"; page: number; title: string; message: string;
+  suggestion: string; anchor: string | null; anchor_hash: number | null; part_id: string | null; part_name: string;
+  status: "open" | "waived" | "recheck"; waiver_reason: string | null; waiver_scope: string | null; fix: string;
+}
+export interface LayoutInfo {
+  ready: boolean; gen: number; current_gen: number; pages: PageInfo[]; headings: HeadingRef[]; diags: Diag[]; stable: boolean; ms: number; note_labels: Record<string, string>;
+}
+export interface Span { start: number; end: number; bold: boolean; italic: boolean; underline: boolean; cstyle?: string | null }
+export interface Para { id: string; style: string; text: string; spans: Span[] }
+export interface ParaIn { id?: string | null; style: string; text: string; spans: Span[] }
+export interface FontInfo { family: string; hebrew: boolean; niqqud: boolean; taamim: boolean; builtin: boolean }
+export interface Match { part_id: string; par_id: string; start: number; end: number; context: string }
+export interface DocxPreview {
+  chapters: { title: string; kind: string; paragraphs: number; words: number }[];
+  report: { kind: string; text: string }[]; footnotes: number; words: number;
+}
+
+export async function call<T = void>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (e) {
+    throw new Error(typeof e === "string" ? e : (e as Error)?.message ?? String(e));
+  }
+}
+
+export interface FootnoteInfo { id: string; text: string; spans: Span[]; par_id: string }

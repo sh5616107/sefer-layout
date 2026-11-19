@@ -1,0 +1,414 @@
+//! The design of a book as a handful of plain numbers, and how it becomes
+//! engine settings: paragraph styles, page geometry in `document_settings`.
+//! A template (spec 5.2) is just a preset of these numbers.
+
+use serde::{Deserialize, Serialize};
+use tok_core::model::DocumentRoot;
+use tok_core::overrides::PageBreakMode;
+use tok_core::styles::{
+    Color, ParagraphStyle, TextAlignment, FONT_WEIGHT_BOLD, FONT_WEIGHT_REGULAR,
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Design {
+    // Page (mm)
+    pub page_w: f32,
+    pub page_h: f32,
+    pub margin_top: f32,
+    pub margin_bottom: f32,
+    pub margin_inner: f32,
+    pub margin_outer: f32,
+    // Body text
+    pub body_font: String,
+    pub body_size: f32,
+    pub leading: f32,
+    pub indent: f32,
+    pub para_space: f32,
+    pub align: String,
+    // Headings: size pt per level, font weight bold, alignment
+    pub head_font: String,
+    pub head_sizes: [f32; 4],
+    pub head_space_before: [f32; 4],
+    pub head_space_after: [f32; 4],
+    pub head_align: String,
+    pub chapter_new_page: bool,
+    // Columns for body parts
+    pub columns: u8,
+    /// Space between columns, in millimetres.
+    pub gutter_mm: f32,
+    pub column_rule: bool,
+    /// Opening of a section: "off" | "bold" (first words bold) | "window"
+    /// (first word large, with the lines beside it indented).
+    pub opening: String,
+    /// Which paragraphs open that way: "all" or "heading" (only after a heading).
+    pub opening_scope: String,
+    /// Size of the first word in points; 0 = automatic (window height / same as text).
+    pub opening_size: f32,
+    /// Centre the last line of every paragraph.
+    pub last_line_center: bool,
+    pub dropcap_lines: u8,
+    pub dropcap_words: u8,
+    // Footnotes
+    pub note_size: f32,
+    pub note_leading: f32,
+    /// "digits" | "hebrew"
+    pub note_marker: String,
+    /// "book" | "chapter" | "page"
+    pub note_restart: String,
+    pub note_rule_ratio: f32,
+    pub note_allow_split: bool,
+    /// Space between the body text and the footnote rule, in points.
+    pub note_gap: f32,
+    /// The number at the start of each footnote: same size as the note text,
+    /// bold, with a dot right after it ("א."), instead of a small raised number.
+    pub note_marker_inline: bool,
+    /// Size in points of the text inside each kind of bracket, brackets
+    /// included (0 = same as the text): ( ), [ ], { }. Footnotes get the same
+    /// ratio to their own size.
+    pub paren_size: f32,
+    pub bracket_size: f32,
+    pub brace_size: f32,
+    // Running header
+    pub header_on: bool,
+    /// "chapter" | "book" | "part" | "none"
+    pub header_recto: String,
+    pub header_verso: String,
+    pub header_rule: bool,
+    /// "outer" | "center" | "inner" | "none"
+    pub folio: String,
+    pub folio_bottom: bool,
+    /// Geresh / gershayim in Hebrew page numbers (י״ב). Off: plain letters (יב).
+    pub folio_marks: bool,
+    // Table of contents
+    pub toc_depth: u8,
+    /// "dots" | "line" | "none"
+    pub toc_leader: String,
+    pub toc_columns: u8,
+    // Layout profile: "strict" | "balanced" | "loose"
+    pub profile: String,
+}
+
+impl Default for Design {
+    fn default() -> Self {
+        Self::preset("iyun")
+    }
+}
+
+impl Design {
+    pub fn preset(id: &str) -> Self {
+        let mut d = Self {
+            page_w: 170.0,
+            page_h: 240.0,
+            margin_top: 20.0,
+            margin_bottom: 22.0,
+            margin_inner: 22.0,
+            margin_outer: 16.0,
+            body_font: "Frank Ruhl Libre".into(),
+            body_size: 11.0,
+            leading: 15.0,
+            indent: 0.0,
+            para_space: 4.0,
+            align: "justify".into(),
+            head_font: "Frank Ruhl Libre".into(),
+            head_sizes: [20.0, 15.0, 12.5, 11.0],
+            head_space_before: [30.0, 18.0, 12.0, 8.0],
+            head_space_after: [14.0, 8.0, 5.0, 3.0],
+            head_align: "center".into(),
+            chapter_new_page: true,
+            columns: 1,
+            gutter_mm: 5.0,
+            column_rule: false,
+            opening: "off".into(),
+            opening_scope: "all".into(),
+            opening_size: 0.0,
+            last_line_center: false,
+            dropcap_lines: 2,
+            dropcap_words: 1,
+            note_size: 9.0,
+            note_leading: 11.5,
+            note_marker: "digits".into(),
+            note_restart: "page".into(),
+            note_rule_ratio: 0.25,
+            note_allow_split: true,
+            note_gap: 6.0,
+            note_marker_inline: true,
+            paren_size: 0.0,
+            bracket_size: 0.0,
+            brace_size: 0.0,
+            header_on: true,
+            header_recto: "chapter".into(),
+            header_verso: "book".into(),
+            header_rule: true,
+            folio: "outer".into(),
+            folio_bottom: false,
+            folio_marks: false,
+            toc_depth: 2,
+            toc_leader: "dots".into(),
+            toc_columns: 1,
+            profile: "balanced".into(),
+        };
+        match id {
+            "shut" => {
+                d.page_w = 150.0;
+                d.page_h = 210.0;
+                d.margin_inner = 20.0;
+                d.margin_outer = 15.0;
+                d.head_align = "right".into();
+                d.head_sizes = [17.0, 13.5, 12.0, 11.0];
+                d.head_space_before = [20.0, 14.0, 10.0, 8.0];
+                d.opening = "window".into();
+                d.dropcap_lines = 2;
+                d.chapter_new_page = false;
+                d.header_recto = "chapter".into();
+            }
+            "perush" => {
+                d.page_w = 170.0;
+                d.page_h = 240.0;
+                d.columns = 2;
+                d.gutter_mm = 4.5;
+                d.body_size = 10.0;
+                d.leading = 13.0;
+                d.head_sizes = [18.0, 13.0, 11.5, 10.0];
+                d.note_size = 8.5;
+            }
+            "kuntres" => {
+                d.page_w = 148.0;
+                d.page_h = 210.0;
+                d.margin_top = 15.0;
+                d.margin_bottom = 17.0;
+                d.margin_inner = 17.0;
+                d.margin_outer = 12.0;
+                d.body_size = 10.0;
+                d.leading = 13.0;
+                d.head_sizes = [16.0, 12.5, 11.0, 10.0];
+                d.head_space_before = [18.0, 12.0, 9.0, 6.0];
+                d.chapter_new_page = false;
+                d.note_size = 8.5;
+                d.note_leading = 10.5;
+            }
+            "kis" => {
+                d.page_w = 120.0;
+                d.page_h = 170.0;
+                d.margin_top = 12.0;
+                d.margin_bottom = 14.0;
+                d.margin_inner = 14.0;
+                d.margin_outer = 10.0;
+                d.body_size = 9.5;
+                d.leading = 12.0;
+                d.head_sizes = [14.0, 11.5, 10.0, 9.5];
+                d.head_space_before = [14.0, 10.0, 8.0, 6.0];
+                d.head_space_after = [8.0, 5.0, 3.0, 2.0];
+                d.chapter_new_page = false;
+                d.note_size = 8.0;
+                d.note_leading = 10.0;
+            }
+            _ => {}
+        }
+        d
+    }
+
+    fn weight(bold: bool) -> u16 {
+        if bold {
+            FONT_WEIGHT_BOLD
+        } else {
+            FONT_WEIGHT_REGULAR
+        }
+    }
+
+    fn align(s: &str) -> TextAlignment {
+        match s {
+            "center" => TextAlignment::Center,
+            "right" => TextAlignment::Right,
+            "left" => TextAlignment::Left,
+            _ => TextAlignment::Justified,
+        }
+    }
+
+    /// Orphan/widow control and heading keeping follow the layout profile
+    /// (spec 5.8): strict keeps two lines and never ends a page on a heading,
+    /// flexible allows a single line.
+    fn lines_control(&self) -> u8 {
+        match self.profile.as_str() {
+            "loose" => 1,
+            _ => 2,
+        }
+    }
+
+    /// The fixed set of styles every book has (spec 5.9, "base group").
+    pub fn base_styles(&self) -> Vec<ParagraphStyle> {
+        let ctl = self.lines_control();
+        let mut body = ParagraphStyle {
+            id: "body".into(),
+            name: "גוף הטקסט".into(),
+            font_family: self.body_font.clone(),
+            font_size_pt: self.body_size,
+            line_height_pt: self.leading,
+            space_after_pt: self.para_space,
+            first_line_indent_pt: self.indent,
+            alignment: Self::align(&self.align),
+            orphan_control: ctl,
+            widow_control: ctl,
+            ..Default::default()
+        };
+        body.keep_with_next = false;
+        body.center_last_line = self.last_line_center;
+
+        let mut opening = body.clone();
+        opening.id = "opening".into();
+        opening.name = "פסקה פותחת".into();
+        // The first paragraph after a heading is not indented; when every
+        // paragraph opens this way, they keep the indent like any other.
+        if self.opening_scope != "all" {
+            opening.first_line_indent_pt = 0.0;
+        }
+        opening.center_last_line = self.last_line_center;
+        if self.opening == "window" {
+            let n = self.dropcap_lines.clamp(2, 5);
+            opening.hang_first_word_lines = n;
+            // The first line and its window never part: a column or page may not
+            // end after the first line, and may not begin inside the window.
+            opening.orphan_control = n;
+            opening.widow_control = 2;
+        }
+
+        let mut styles = vec![body, opening];
+        let names = ["כותרת 1", "כותרת 2", "כותרת 3", "כותרת 4"];
+        for i in 0..4 {
+            let mut h = ParagraphStyle {
+                id: format!("h{}", i + 1),
+                name: names[i].into(),
+                font_family: self.head_font.clone(),
+                font_weight: Self::weight(true),
+                font_size_pt: self.head_sizes[i],
+                line_height_pt: (self.head_sizes[i] * 1.3).round(),
+                space_before_pt: self.head_space_before[i],
+                space_after_pt: self.head_space_after[i],
+                alignment: Self::align(&self.head_align),
+                keep_with_next: true,
+                orphan_control: ctl,
+                widow_control: ctl,
+                ..Default::default()
+            };
+            if i == 0 && self.chapter_new_page {
+                h.break_before = PageBreakMode::Page;
+            }
+            styles.push(h);
+        }
+
+        styles.push(ParagraphStyle {
+            id: "quote".into(),
+            name: "ציטוט".into(),
+            font_family: self.body_font.clone(),
+            font_size_pt: self.body_size - 0.5,
+            line_height_pt: self.leading - 1.0,
+            space_before_pt: 2.0,
+            space_after_pt: 6.0,
+            indent_start_pt: 18.0,
+            indent_end_pt: 18.0,
+            alignment: Self::align(&self.align),
+            orphan_control: ctl,
+            widow_control: ctl,
+            ..Default::default()
+        });
+        styles.push(ParagraphStyle {
+            id: "note".into(),
+            name: "הערה".into(),
+            font_family: self.body_font.clone(),
+            font_size_pt: self.note_size,
+            line_height_pt: self.note_leading,
+            space_after_pt: 1.0,
+            alignment: Self::align(&self.align),
+            orphan_control: 1,
+            widow_control: 1,
+            ..Default::default()
+        });
+
+        // Generated pages: cover and table of contents.
+        let centered = |id: &str, name: &str, size: f32, bold: bool, before: f32, after: f32| {
+            ParagraphStyle {
+                id: id.into(),
+                name: name.into(),
+                font_family: self.head_font.clone(),
+                font_weight: Self::weight(bold),
+                font_size_pt: size,
+                line_height_pt: (size * 1.3).round(),
+                space_before_pt: before,
+                space_after_pt: after,
+                alignment: TextAlignment::Center,
+                ..Default::default()
+            }
+        };
+        styles.push(centered("cover-title", "שער: שם הספר", 34.0, true, 90.0, 14.0));
+        styles.push(centered("cover-sub", "שער: כותרת משנה", 17.0, false, 0.0, 14.0));
+        styles.push(centered("cover-author", "שער: מחבר", 18.0, true, 60.0, 6.0));
+        styles.push(centered("cover-place", "שער: מקום ושנה", 12.0, false, 100.0, 4.0));
+        styles.push(centered("part-title", "כותרת חלק", 20.0, true, 20.0, 18.0));
+        for (i, (indent, bold)) in [(0.0f32, true), (14.0, false), (28.0, false)].iter().enumerate() {
+            styles.push(ParagraphStyle {
+                id: format!("toc-{}", i + 1),
+                name: format!("תוכן עניינים {}", i + 1),
+                font_family: self.body_font.clone(),
+                font_weight: Self::weight(*bold),
+                font_size_pt: self.body_size,
+                line_height_pt: self.leading,
+                space_before_pt: if i == 0 { 4.0 } else { 0.0 },
+                indent_start_pt: *indent,
+                alignment: TextAlignment::Right,
+                color: Color::default(),
+                ..Default::default()
+            });
+        }
+        styles.push(ParagraphStyle {
+            id: "header".into(),
+            name: "כותרת עליונה".into(),
+            font_family: self.body_font.clone(),
+            font_size_pt: (self.body_size - 1.5).max(7.0),
+            line_height_pt: self.leading,
+            alignment: TextAlignment::Center,
+            ..Default::default()
+        });
+        styles
+    }
+
+    /// Writes the design into the document: base styles (user styles are
+    /// kept) and the page geometry the engine reads.
+    pub fn apply(&self, root: &mut DocumentRoot) {
+        let base = self.base_styles();
+        let base_ids: Vec<String> = base.iter().map(|s| s.id.clone()).collect();
+        let mut styles = base;
+        for s in root.paragraph_styles.drain(..) {
+            if !base_ids.contains(&s.id) && s.id != "default-body" {
+                styles.push(s);
+            }
+        }
+        root.paragraph_styles = styles;
+
+        let mut settings = match root.metadata.document_settings.take() {
+            Some(serde_json::Value::Object(m)) => m,
+            _ => serde_json::Map::new(),
+        };
+        let mut put = |k: &str, v: f32| {
+            settings.insert(k.into(), serde_json::json!(f64::from(v)));
+        };
+        put("pageWidthMm", self.page_w);
+        put("pageHeightMm", self.page_h);
+        put("marginTopMm", self.margin_top);
+        put("marginBottomMm", self.margin_bottom);
+        put("marginInsideMm", self.margin_inner);
+        put("marginOutsideMm", self.margin_outer);
+        root.metadata.document_settings = Some(serde_json::Value::Object(settings));
+    }
+}
+
+pub const TEMPLATES: &[(&str, &str, &str)] = &[
+    ("iyun", "ספר עיון", "טור אחד, הערות בתחתית"),
+    ("shut", "שו״ת", "כותרות שאלה ותשובה, פתיח מודגש"),
+    ("perush", "פירוש בשני טורים", "שני טורים, גופן קטן"),
+    ("kuntres", "קונטרס", "A5, צפוף"),
+    ("kis", "ספר כיס", "קטן ונוח"),
+];
+
+pub fn mm_to_pt(mm: f32) -> f32 {
+    mm * 72.0 / 25.4
+}

@@ -1,0 +1,349 @@
+import { call, DocxPreview, Recent } from "./api";
+import { S } from "./state";
+import { $, fmtDate, h, kindNames, modal, toast, confirmBox, uniqueSvg } from "./ui";
+
+export interface StartHooks {
+  onOpened: () => Promise<void>;
+  openSettings: () => void;
+  openAbout: () => void;
+}
+
+let hooks: StartHooks;
+
+export function showStart(hk: StartHooks) {
+  hooks = hk;
+  const root = $("start");
+  root.hidden = false;
+  $("app").hidden = true;
+  render(root);
+}
+
+export function hideStart() {
+  $("start").hidden = true;
+  $("app").hidden = false;
+}
+
+function render(root: HTMLElement) {
+  const init = S.init!;
+  root.replaceChildren();
+  const search = h("input", { class: "search", placeholder: "חיפוש בספרים שלי", "aria-label": "חיפוש בספרים" }) as HTMLInputElement;
+  const shelf = h("div", { class: "shelf" });
+  const drawShelf = () => {
+    shelf.replaceChildren();
+    const q = search.value.trim();
+    const list = init.recents.filter((r) => !q || r.title.includes(q) || r.author.includes(q));
+    if (!list.length) {
+      shelf.append(h("div", { class: "muted pad", text: init.recents.length ? "לא נמצא ספר כזה" : "עדיין אין ספרים. התחל בספר חדש." }));
+    }
+    for (const r of list) shelf.append(bookCard(r, drawShelf));
+    shelf.append(
+      h("button", { class: "book more", onclick: () => openBook(undefined) }, h("div", { class: "more-label", text: "ספרים נוספים…" })),
+    );
+  };
+  search.addEventListener("input", drawShelf);
+
+  root.append(
+    h(
+      "div",
+      { class: "start-corner" },
+      h("button", { class: "link", text: "הגדרות", onclick: () => hooks.openSettings() }),
+      h("button", { class: "link", text: "אודות", onclick: () => hooks.openAbout() }),
+    ),
+    h(
+      "div",
+      { class: "start-inner" },
+      h("h1", { class: "start-title", text: "עימוד ספרים" }),
+      h("p", { class: "muted center", text: "עימוד ספרי קודש, בלי חשבון ובלי חיבור לרשת" }),
+      h(
+        "div",
+        { class: "start-actions" },
+        h("button", { class: "big primary", text: "ספר חדש", onclick: () => newBookWizard() }),
+        h("button", { class: "big", text: "ספר מקובץ Word", onclick: () => newBookWizard(true) }),
+        h("button", { class: "big", text: "פתח ספר", onclick: () => openBook(undefined) }),
+      ),
+      h("div", { class: "row between" }, h("h2", { class: "shelf-title", text: "ספרים אחרונים" }), search),
+      shelf,
+    ),
+  );
+  drawShelf();
+}
+
+function bookCard(r: Recent, redraw: () => void) {
+  const missing = !r.exists;
+  const hue = [...r.title].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 20);
+  const card = h(
+    "button",
+    {
+      class: "book" + (missing ? " missing" : ""),
+      title: r.path,
+      onclick: () => {
+        if (missing) return missingDialog(r, redraw);
+        void openBook(r.path);
+      },
+    },
+    h(
+      "div",
+      { class: "cover", style: { background: `hsl(${hue} 28% 36%)` } },
+      h("div", { class: "cover-rule" }),
+      h("div", { class: "cover-title", text: r.title }),
+      h("div", { class: "cover-author", text: r.author || "\u00A0" }),
+    ),
+    h("div", { class: "strong ellipsis", text: r.title }),
+    h("div", { class: "muted small", text: missing ? "הקובץ הוזז" : `${r.pages || "?"} עמודים · ${fmtDate(r.edited)}` }),
+  );
+  return card;
+}
+
+function missingDialog(r: Recent, redraw: () => void) {
+  const m = modal("הקובץ הוזז או נמחק", { width: 420 });
+  m.body.append(
+    h("p", { class: "para", text: `לא נמצא הקובץ של ״${r.title}״.` }),
+    h("div", { class: "muted small", text: r.path }),
+    h(
+      "div",
+      { class: "row end" },
+      h("button", {
+        class: "pill",
+        text: "הסר מהמדף",
+        onclick: async () => {
+          await call("forget_recent", { path: r.path });
+          S.init!.recents = S.init!.recents.filter((x) => x.path !== r.path);
+          m.close();
+          redraw();
+        },
+      }),
+      h("button", {
+        class: "pill primary",
+        text: "אתר את הקובץ",
+        onclick: async () => {
+          m.close();
+          await call("forget_recent", { path: r.path });
+          await openBook(undefined);
+        },
+      }),
+    ),
+  );
+}
+
+export async function openBook(path: string | undefined) {
+  try {
+    const p = await call<string | null>("open_book", { path: path ?? null });
+    if (p) await hooks.onOpened();
+  } catch (e) {
+    toast((e as Error).message, { error: true });
+  }
+}
+
+const KINDS: [string, string][] = [
+  ["kuntres", "קונטרס"],
+  ["shut", "שו״ת"],
+  ["iyun", "ספר עיון"],
+  ["perush", "פירוש"],
+  ["other", "אחר"],
+];
+const SIZES: [string, string][] = [
+  ["17x24", "17×24"],
+  ["15x21", "15×21"],
+  ["12x17", "12×17"],
+  ["a5", "A5"],
+  ["a4", "A4"],
+  ["custom", "מותאם"],
+];
+
+export function newBookWizard(wordFirst = false, droppedPath?: string) {
+  const m = modal("ספר חדש", { width: 920 });
+  const st = {
+    title: "",
+    author: "",
+    kind: "iyun",
+    size: "17x24",
+    w: 170,
+    h: 240,
+    source: (wordFirst || droppedPath ? "word" : "paste") as "word" | "paste",
+    text: "",
+    docx: droppedPath ?? "",
+    map: [] as string[],
+    preview: null as DocxPreview | null,
+  };
+  const title = h("input", { class: "field", placeholder: "שם הספר", "aria-label": "שם הספר" }) as HTMLInputElement;
+  const author = h("input", { class: "field", placeholder: "שם המחבר", "aria-label": "שם המחבר" }) as HTMLInputElement;
+  const kindBox = h("div", { class: "chips" });
+  const sizeBox = h("div", { class: "chips" });
+  const custom = h("div", { class: "row", hidden: true });
+  const wIn = h("input", { class: "field num", type: "number", value: "170", min: "60" }) as HTMLInputElement;
+  const hIn = h("input", { class: "field num", type: "number", value: "240", min: "60" }) as HTMLInputElement;
+  custom.append(wIn, "×", hIn, h("span", { class: "muted", text: "מ״מ" }));
+  const srcBox = h("div", { class: "chips" });
+  const srcBody = h("div", { class: "src-body" });
+  const prev = h("div", { class: "wiz-preview" });
+  const create = h("button", { class: "pill primary big-pill", text: "צור ספר" });
+  const empty = h("button", { class: "pill", text: "ספר ריק" });
+
+  let previewTimer: number | undefined;
+  const refreshPreview = () => {
+    clearTimeout(previewTimer);
+    previewTimer = window.setTimeout(async () => {
+      try {
+        const pages = await call<[number, number, string][]>("wizard_preview", { inp: payload(false) });
+        prev.replaceChildren(
+          ...pages.map(([w, hh, svg]) => {
+            const box = h("div", { class: "wp-page", style: { aspectRatio: `${w} / ${hh}` } });
+            box.innerHTML = uniqueSvg(svg);
+            return box;
+          }),
+        );
+      } catch {
+        /* the preview is a convenience */
+      }
+    }, 250);
+  };
+
+  const drawChips = () => {
+    kindBox.replaceChildren(
+      ...KINDS.map(([k, n]) =>
+        h("button", { class: "chip" + (st.kind === k ? " on" : ""), "aria-pressed": String(st.kind === k), text: n, onclick: () => { st.kind = k; drawChips(); refreshPreview(); } }),
+      ),
+    );
+    sizeBox.replaceChildren(
+      ...SIZES.map(([k, n]) =>
+        h("button", { class: "chip" + (st.size === k ? " on" : ""), dir: "auto", "aria-pressed": String(st.size === k), text: n, onclick: () => { st.size = k; drawChips(); refreshPreview(); } }),
+      ),
+    );
+    custom.hidden = st.size !== "custom";
+    srcBox.replaceChildren(
+      h("button", { class: "chip" + (st.source === "word" ? " on" : ""), text: "קובץ Word", onclick: () => { st.source = "word"; drawChips(); } }),
+      h("button", { class: "chip" + (st.source === "paste" ? " on" : ""), text: "הדבקה והקלדה", onclick: () => { st.source = "paste"; drawChips(); } }),
+    );
+    drawSource();
+  };
+
+  const drawSource = () => {
+    srcBody.replaceChildren();
+    if (st.source === "paste") {
+      const ta = h("textarea", { class: "field area", placeholder: "הדבק כאן את הטקסט, או השאר ריק", rows: 5, value: st.text }) as HTMLTextAreaElement;
+      ta.addEventListener("input", () => { st.text = ta.value; refreshPreview(); });
+      srcBody.append(ta);
+      return;
+    }
+    srcBody.append(
+      h(
+        "div",
+        { class: "row" },
+        h("button", { class: "pill", text: st.docx ? "בחר קובץ אחר…" : "בחר קובץ Word…", onclick: pickWord }),
+        h("span", { class: "muted ellipsis", text: st.docx ? st.docx.split("\\").pop() : "אפשר גם לגרור קובץ לחלון" }),
+      ),
+    );
+    if (st.preview) {
+      const p = st.preview;
+      const tbl = h("div", { class: "map" });
+      tbl.append(h("div", { class: "muted small", text: `${p.words.toLocaleString("he-IL")} מילים, ${p.chapters.length} קטעים. לכל קטע בחר לאיזה חלק בספר ישויך:` }));
+      p.chapters.forEach((c, i) => {
+        const sel = h("select", { class: "field sel", "aria-label": `חלק עבור ${c.title}` }) as HTMLSelectElement;
+        for (const k of ["body", "preface", "approvals", "dedication", "appendix", "index"]) sel.append(h("option", { value: k, text: kindNames[k], selected: st.map[i] === k }));
+        sel.addEventListener("change", () => (st.map[i] = sel.value));
+        tbl.append(
+          h("div", { class: "map-row" }, h("span", { class: "ellipsis", text: c.title }), h("span", { class: "muted small", text: `${c.words} מילים` }), sel),
+        );
+      });
+      const rep = h("div", { class: "report" });
+      for (const r of p.report) rep.append(h("div", { class: "rep " + r.kind }, h("span", { class: "dot" }), r.text));
+      srcBody.append(tbl, h("div", { class: "strong small", text: "מה נשמר" }), rep);
+    }
+  };
+
+  const pickWord = async () => {
+    const p = await call<string | null>("pick_file", { title: "בחר קובץ Word", exts: ["docx", "txt"] });
+    if (p) await setDocx(p);
+  };
+  const setDocx = async (p: string) => {
+    st.docx = p;
+    try {
+      st.preview = await call<DocxPreview>("docx_preview", { path: p });
+      st.map = st.preview.chapters.map((c) => c.kind);
+      if (!title.value) title.value = p.split("\\").pop()!.replace(/\.[^.]+$/, "");
+      st.title = title.value;
+    } catch (e) {
+      st.preview = null;
+      st.docx = "";
+      toast((e as Error).message, { error: true });
+    }
+    drawSource();
+    refreshPreview();
+  };
+
+  const payload = (real: boolean) => ({
+    title: title.value.trim() || "ספר חדש",
+    author: author.value.trim(),
+    kind: st.kind,
+    size: st.size === "custom" ? "custom" : st.size,
+    custom_w: Number(wIn.value) || 170,
+    custom_h: Number(hIn.value) || 240,
+    text: st.source === "paste" && real ? st.text : st.source === "paste" ? st.text || SAMPLE : null,
+    docx: st.source === "word" && st.docx ? st.docx : null,
+    docx_map: st.source === "word" && st.docx ? st.map : null,
+    empty: false,
+  });
+
+  const go = async (emptyBook: boolean) => {
+    if (!title.value.trim()) {
+      title.focus();
+      title.classList.add("bad");
+      return;
+    }
+    const p = payload(true);
+    if (emptyBook) {
+      p.text = null;
+      p.docx = null;
+      p.docx_map = null;
+    }
+    create.disabled = true;
+    try {
+      const path = await call<string | null>("new_book", { inp: p });
+      if (path !== null) {
+        m.close();
+        await hooks.onOpened();
+      }
+    } catch (e) {
+      toast((e as Error).message, { error: true });
+    } finally {
+      create.disabled = false;
+    }
+  };
+  create.addEventListener("click", () => go(false));
+  empty.addEventListener("click", () => go(true));
+  for (const i of [title, author, wIn, hIn]) i.addEventListener("input", () => { i.classList.remove("bad"); refreshPreview(); });
+
+  drawChips();
+  m.body.append(
+    h(
+      "div",
+      { class: "wizard" },
+      h(
+        "div",
+        { class: "wiz-form" },
+        h("label", { class: "lbl", text: "שם הספר" }, title),
+        h("label", { class: "lbl", text: "שם המחבר" }, author),
+        h("div", { class: "lbl", text: "סוג הספר" }),
+        kindBox,
+        h("div", { class: "lbl", text: "גודל (ס״מ)" }),
+        sizeBox,
+        custom,
+        h("div", { class: "lbl", text: "מקור הטקסט" }),
+        srcBox,
+        srcBody,
+        h("div", { class: "row end" }, empty, create),
+      ),
+      prev,
+    ),
+  );
+  if (droppedPath) void setDocx(droppedPath);
+  refreshPreview();
+  title.focus();
+}
+
+const SAMPLE =
+  "זהו טקסט לדוגמה שמראה איך ייראה הספר בעמוד. כאן יופיעו הפסקאות של הספר שלך, בגופן, בגודל ובמרווחים של התבנית שבחרת.\nפסקה שנייה, כדי שיהיה אפשר לראות את המרווח בין פסקאות ואת היישור של השורות.";
+
+export async function confirmClose(): Promise<boolean> {
+  return confirmBox("לסגור את הספר ולחזור למסך הפתיחה?", "סגור", "ביטול");
+}

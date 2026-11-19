@@ -20,6 +20,13 @@ ttf-parser = "0.24"
 # The engine, pinned to the upstream commit the 516 tests were run against.
 tok-core = { git = "https://github.com/TypesetOK/typesetok", rev = "7f00164231957bc4cbc947b75e4da5a7d1325953" }
 tok-typeset = { git = "https://github.com/TypesetOK/typesetok", rev = "7f00164231957bc4cbc947b75e4da5a7d1325953" }
+tok-storage = { git = "https://github.com/TypesetOK/typesetok", rev = "7f00164231957bc4cbc947b75e4da5a7d1325953" }
+tok-pdf = { git = "https://github.com/TypesetOK/typesetok", rev = "7f00164231957bc4cbc947b75e4da5a7d1325953" }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+quick-xml = "0.37"
+regex = "1"
+
 
 [profile.dev]
 # Full debug info made the build tens of GB on a nearly full disk.
@@ -27,3 +34,10 @@ debug = 0
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# The engine, with the small changes listed in engine/ENGINE_PATCHES.md.
+[patch."https://github.com/TypesetOK/typesetok"]
+tok-core = { path = "../engine/crates/tok-core" }
+tok-typeset = { path = "../engine/crates/tok-typeset" }
+tok-storage = { path = "../engine/crates/tok-storage" }
+tok-pdf = { path = "../engine/crates/tok-pdf" }

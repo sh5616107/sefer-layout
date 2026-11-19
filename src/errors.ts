@@ -1,0 +1,185 @@
+import { call, Diag } from "./api";
+import { emit, goTo, mutate, on, S } from "./state";
+import { $, h, modal, toast } from "./ui";
+
+/** The list of everything the engine could not settle (spec 6.0). */
+
+let group: "type" | "page" | "open" = "type";
+let current = -1;
+
+export function mountErrors() {
+  on("layout", () => {
+    if (S.leftPanel === "errors") draw();
+  });
+  on("panel", () => {
+    if (S.leftPanel === "errors") draw();
+  });
+}
+
+export function counts() {
+  const d = S.lay?.diags ?? [];
+  return {
+    blocking: d.filter((x) => x.severity === "error" && x.status !== "waived").length,
+    warnings: d.filter((x) => x.severity !== "error" && x.status !== "waived").length,
+    waived: d.filter((x) => x.status === "waived").length,
+    recheck: d.filter((x) => x.status === "recheck").length,
+  };
+}
+
+export function nextError(dir: 1 | -1) {
+  const list = (S.lay?.diags ?? []).filter((d) => d.status !== "waived").sort((a, b) => a.page - b.page);
+  if (!list.length) return toast("אין שגיאות פתוחות");
+  current = (current + dir + list.length) % list.length;
+  goTo(list[current].page);
+  toast(`${list[current].title} · עמוד ${S.lay!.pages[list[current].page]?.label || list[current].page + 1}`);
+}
+
+function draw() {
+  const panel = $("design-panel");
+  const c = counts();
+  const all = S.lay?.diags ?? [];
+  let list = all.filter((d) => (group === "open" ? d.status !== "waived" : true));
+  const root = h("div", { class: "errors-view" });
+  root.append(
+    h("div", { class: "row between" }, h("span", { class: "strong", text: "שגיאות והתראות" }), h("button", { class: "link", text: "חזרה לעיצוב", onclick: () => { S.leftPanel = "design"; emit("panel"); } })),
+    h(
+      "div",
+      { class: "counters" },
+      h("div", { class: "cnt red" }, h("b", { text: String(c.blocking) }), "חוסמות דפוס"),
+      h("div", { class: "cnt amber" }, h("b", { text: String(c.warnings) }), "אזהרות"),
+      h("div", { class: "cnt" }, h("b", { text: String(c.waived) }), "אושרו"),
+    ),
+    h(
+      "div",
+      { class: "seg wide" },
+      ...([["type", "לפי סוג"], ["page", "לפי עמוד"], ["open", "רק פתוחות"]] as const).map(([v, t]) =>
+        h("button", { class: group === v ? "on" : "", text: t, onclick: () => { group = v; draw(); } }),
+      ),
+    ),
+  );
+  const rechecks = list.filter((d) => d.status === "recheck");
+  if (rechecks.length) {
+    root.append(h("div", { class: "lbl", text: "אישורים לבדיקה מחדש" }));
+    for (const d of rechecks) root.append(item(d));
+    list = list.filter((d) => d.status !== "recheck");
+  }
+  if (!list.length && !rechecks.length) {
+    root.append(h("div", { class: "empty-state" }, h("p", { class: "strong", text: "אין שגיאות" }), h("p", { class: "muted", text: "העימוד עומד בכל הכללים." })));
+  }
+  if (group === "type") {
+    const by = new Map<string, Diag[]>();
+    for (const d of list) by.set(d.code, [...(by.get(d.code) ?? []), d]);
+    for (const [, items] of by) {
+      root.append(
+        h(
+          "div",
+          { class: "grp-head" },
+          h("span", { class: "strong", text: `${items[0].title} (${items.length})` }),
+          items.some((d) => d.status === "open") && items.length > 1
+            ? h("button", { class: "link", text: "אשר את כולן", onclick: () => waiveDialog(items.filter((d) => d.status !== "waived")) })
+            : null,
+        ),
+        ...items.map(item),
+      );
+    }
+  } else {
+    for (const d of [...list].sort((a, b) => a.page - b.page)) root.append(item(d));
+  }
+  root.append(
+    h(
+      "div",
+      { class: "errors-foot" },
+      h("button", { class: "pill primary wide", disabled: c.blocking > 0, text: (c.blocking > 0 ? "🔒 " : "") + "ייצוא לדפוס", onclick: () => emit("open-export") }),
+      c.blocking > 0 ? h("div", { class: "muted small", text: "ייצוא לדפוס נעול עד שכל השגיאות החוסמות יתוקנו או יאושרו." }) : null,
+    ),
+  );
+  panel.replaceChildren(root);
+}
+
+function item(d: Diag): HTMLElement {
+  const pg = S.lay?.pages[d.page]?.label || String(d.page + 1);
+  const el = h(
+    "div",
+    { class: `diag ${d.severity} ${d.status}` },
+    h(
+      "button",
+      { class: "diag-main", onclick: () => goTo(d.page) },
+      h("span", { class: "sev-dot" }),
+      h("span", { class: "strong", text: d.title }),
+      h("span", { class: "muted small", text: `עמוד ${pg}${d.part_name ? " · " + d.part_name : ""}` }),
+    ),
+    h("div", { class: "muted small", text: d.message }),
+    d.suggestion ? h("div", { class: "small", text: "הצעה: " + d.suggestion }) : null,
+    d.status === "waived" ? h("div", { class: "small ok", text: `אושר: ${d.waiver_reason}` }) : null,
+    d.status === "recheck" ? h("div", { class: "small amber-t", text: `הטקסט השתנה מאז האישור. הסיבה הקודמת: ${d.waiver_reason}` }) : null,
+    h(
+      "div",
+      { class: "row" },
+      d.fix === "page_break" && d.status !== "waived"
+        ? h("button", { class: "pill small primary", text: "החל הצעה", onclick: () => void applyFix(d) })
+        : null,
+      d.status !== "waived"
+        ? h("button", { class: "pill small", text: "אשר כמו שזה", onclick: () => waiveDialog([d]) })
+        : h("button", { class: "pill small", text: "בטל אישור", onclick: async () => { await mutate(call("unwaive", { id: d.id })); } }),
+      h("button", { class: "link small", text: "פרטים", title: d.code, onclick: () => toast(`קוד במנוע: ${d.code}`) }),
+    ),
+  );
+  return el;
+}
+
+async function applyFix(d: Diag) {
+  if (d.fix === "page_break" && d.anchor && d.part_id) {
+    // Start a new page before the heading left alone at the bottom.
+    await mutate(call("set_page_break", { partId: d.part_id, parId: d.anchor, on: true }));
+    toast("הוחל: העמוד יתחיל לפני הכותרת", { action: "בטל", onAction: () => emit("undo-request") });
+  }
+}
+
+export function waiveDialog(items: Diag[]) {
+  if (!items.length) return;
+  const m = modal(items.length > 1 ? `אישור ${items.length} שגיאות` : "אישור שגיאה", { width: 460 });
+  const reason = h("input", { class: "field", placeholder: "למה זה בסדר?", "aria-label": "סיבה" }) as HTMLInputElement;
+  let scope = "page";
+  const scopes = h("div", { class: "seg wide" });
+  const drawScopes = () =>
+    scopes.replaceChildren(
+      ...([["page", "העמוד הזה"], ["part", "כל החלק"], ["book", "כל הספר"]] as const).map(([v, t]) =>
+        h("button", { class: scope === v ? "on" : "", text: t, onclick: () => { scope = v; drawScopes(); } }),
+      ),
+    );
+  drawScopes();
+  const quick = h("div", { class: "chips" });
+  for (const r of ["בכוונה", "מוכר, כך נדפס במקור", ...(S.init?.settings.recent_reasons ?? [])].slice(0, 6)) {
+    quick.append(h("button", { class: "chip", text: r, onclick: () => { reason.value = r; reason.focus(); } }));
+  }
+  const err = h("div", { class: "small bad-t" });
+  m.body.append(
+    items.length > 1 ? h("p", { class: "muted small", text: `הסיבה תישמר לכל ${items.length} השגיאות.` }) : h("p", { class: "para", text: items[0].title }),
+    h("label", { class: "lbl", text: "למה זה בסדר?" }, reason),
+    quick,
+    h("div", { class: "lbl", text: "היקף" }),
+    scopes,
+    h("p", { class: "muted small", text: "אם הטקסט בעמוד ישתנה, האישור יחזור לבדיקה." }),
+    err,
+    h(
+      "div",
+      { class: "row end" },
+      h("button", { class: "pill", text: "ביטול", onclick: () => m.close() }),
+      h("button", {
+        class: "pill primary",
+        text: "אשר",
+        onclick: async () => {
+          try {
+            await mutate(call("waive", { ids: items.map((d) => d.id), reason: reason.value, scope }));
+            const s = S.init!.settings;
+            s.recent_reasons = [reason.value, ...s.recent_reasons.filter((x) => x !== reason.value)].slice(0, 8);
+            m.close();
+          } catch (e) {
+            err.textContent = (e as Error).message;
+          }
+        },
+      }),
+    ),
+  );
+  reason.focus();
+}

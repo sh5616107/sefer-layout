@@ -98,18 +98,24 @@ pub fn page_svg(page: &PageLayoutBox, fm: &FontManager, cache: &mut GlyphCache) 
                         continue;
                     };
                     let id = format!("g{}", used.len());
-                    let _ = write!(defs, r#"<path id="{id}" d="{path}"/>"#);
+                    let _ = write!(defs, r#"<path id="{id}" class="gp" d="{path}"/>"#);
                     used.insert(key.clone(), Glyph { id, units_per_em: upem });
                 }
                 let glyph = &used[&key];
                 let s = size / glyph.units_per_em;
                 let x = frame.rect.x + g.x;
                 let y = base_y - g.y;
-                let _ = write!(
-                    body,
-                    r##"<use href="#{}" transform="translate({x:.3} {y:.3}) scale({s:.6} {:.6})"/>"##,
-                    glyph.id, -s
-                );
+                // Bold asked for in a font without a bold face: strike the glyph
+                // twice, a little apart, as a thickened outline (the PDF strokes it).
+                let offsets: &[f32] = if g.fake_bold { &[-0.015, 0.015] } else { &[0.0] };
+                for off in offsets {
+                    let xx = x + off * size;
+                    let _ = write!(
+                        body,
+                        r##"<use href="#{}" transform="translate({xx:.3} {y:.3}) scale({s:.6} {:.6})"/>"##,
+                        glyph.id, -s
+                    );
+                }
             }
         }
     }

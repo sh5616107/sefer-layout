@@ -1,0 +1,1575 @@
+//! Commands the interface calls. Each one is a thin wrapper over the book.
+
+use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, State};
+use tok_core::id::NodeId;
+use tok_core::model::{DocumentRoot, ParagraphNode, SectionNode};
+use tok_core::normalizer::HebrewNormalizer;
+use tok_core::spans::TextSpan;
+use tok_core::styles::CharacterFormat;
+use tok_storage::package::TokPackage;
+use tok_typeset::font::FontManager;
+
+use crate::book::{heading_depth, heading_level_of_style, next_index, Book};
+use crate::design::{Design, TEMPLATES};
+use crate::files::{self, Settings};
+use crate::layout::{compute_layout, DiagItem, HeadingRef};
+use crate::meta::{text_hash, Cover, PartMeta, UiMeta, Waiver};
+use crate::{AppState, Inner};
+
+type Res<T> = Result<T, String>;
+
+fn with_book<T>(st: &State<'_, AppState>, f: impl FnOnce(&mut Book) -> Res<T>) -> Res<T> {
+    let mut g = st.0.book.lock().map_err(|e| e.to_string())?;
+    let b = g.as_mut().ok_or("אין ספר פתוח")?;
+    f(b)
+}
+
+/// Starts a layout pass in the background. Edits made while it runs make it
+/// start over; the interface hears about the final result (spec 13).
+pub fn schedule(app: &AppHandle, inner: &Arc<Inner>) {
+    if inner.layout_running.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    let inner = inner.clone();
+    std::thread::spawn(move || {
+        let _ = app.emit("layout-start", ());
+        loop {
+            let snap = {
+                let g = inner.book.lock().unwrap();
+                g.as_ref().map(|b| (b.root.clone(), b.meta.clone(), b.engine.clone(), b.gen))
+            };
+            let Some((root, meta, engine, gen)) = snap else {
+                inner.layout_running.store(false, Ordering::SeqCst);
+                return;
+            };
+            let res = std::panic::catch_unwind(AssertUnwindSafe(|| compute_layout(&root, &meta, &engine, gen)));
+            let mut g = inner.book.lock().unwrap();
+            match (res, g.as_mut()) {
+                (Ok(lay), Some(b)) => {
+                    if b.gen == gen {
+                        let ms = lay.total_ms;
+                        b.layout = Some(Arc::new(lay));
+                        inner.layout_running.store(false, Ordering::SeqCst);
+                        drop(g);
+                        let _ = app.emit("layout-done", serde_json::json!({ "gen": gen, "ms": ms }));
+                        return;
+                    }
+                }
+                (Err(_), _) => {
+                    inner.layout_running.store(false, Ordering::SeqCst);
+                    drop(g);
+                    let _ = app.emit(
+                        "layout-error",
+                        "העימוד נעצר בגלל תקלה. העבודה האחרונה נשמרה. אפשר לנסות שוב.",
+                    );
+                    return;
+                }
+                (Ok(_), None) => {
+                    inner.layout_running.store(false, Ordering::SeqCst);
+                    return;
+                }
+            }
+        }
+    });
+}
+
+#[derive(Serialize)]
+pub struct InitInfo {
+    settings: Settings,
+    recents: Vec<RecentInfo>,
+    engine_version: &'static str,
+    fonts_ready: usize,
+}
+
+#[derive(Serialize)]
+pub struct RecentInfo {
+    path: String,
+    title: String,
+    author: String,
+    pages: usize,
+    edited: String,
+    exists: bool,
+}
+
+#[tauri::command]
+pub fn app_init(st: State<'_, AppState>) -> InitInfo {
+    let s = st.0.settings.lock().unwrap().clone();
+    let recents = s
+        .recents
+        .iter()
+        .map(|r| RecentInfo {
+            path: r.path.clone(),
+            title: r.title.clone(),
+            author: r.author.clone(),
+            pages: r.pages,
+            edited: r.edited.clone(),
+            exists: std::path::Path::new(&r.path).exists(),
+        })
+        .collect();
+    InitInfo {
+        settings: s,
+        recents,
+        engine_version: crate::ENGINE_VERSION,
+        fonts_ready: st.0.catalog.lock().unwrap().len(),
+    }
+}
+
+#[tauri::command]
+pub fn save_settings(settings: Settings, st: State<'_, AppState>) -> Res<()> {
+    // The interface owns its preferences; the shelf and the last book are
+    // maintained here and must not be overwritten by a stale copy.
+    let mut cur = st.0.settings.lock().unwrap();
+    let recents = cur.recents.clone();
+    let last = cur.last_book.clone();
+    *cur = settings;
+    cur.recents = recents;
+    cur.last_book = last;
+    files::save_settings(&st.0.data_dir, &cur);
+    Ok(())
+}
+
+fn size_mm(size: &str) -> Option<(f32, f32)> {
+    match size {
+        "17x24" => Some((170.0, 240.0)),
+        "15x21" => Some((150.0, 210.0)),
+        "12x17" => Some((120.0, 170.0)),
+        "a5" => Some((148.0, 210.0)),
+        "a4" => Some((210.0, 297.0)),
+        "b5" => Some((176.0, 250.0)),
+        _ => None,
+    }
+}
+
+fn template_for_kind(kind: &str) -> &'static str {
+    match kind {
+        "shut" => "shut",
+        "perush" => "perush",
+        "kuntres" => "kuntres",
+        _ => "iyun",
+    }
+}
+
+#[derive(Deserialize)]
+pub struct NewBookIn {
+    title: String,
+    author: String,
+    kind: String,
+    size: String,
+    custom_w: Option<f32>,
+    custom_h: Option<f32>,
+    text: Option<String>,
+    docx: Option<String>,
+    docx_map: Option<Vec<String>>,
+    #[serde(default)]
+    empty: bool,
+}
+
+fn make_section(name: &str, kind: &str, meta: &mut UiMeta) -> SectionNode {
+    let sec = SectionNode::new(name, "page");
+    meta.parts.insert(sec.id.to_string(), PartMeta::for_kind(kind));
+    sec
+}
+
+fn fill_body(sec: &mut SectionNode, text: &str) {
+    let flow = sec.main_flow_mut().unwrap();
+    flow.paragraphs.clear();
+    let mut prev = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let idx = next_index(prev.as_ref(), None);
+        prev = Some(idx.clone());
+        flow.paragraphs.push(ParagraphNode::new(idx, "body", t));
+    }
+}
+
+pub fn build_new_book(inp: &NewBookIn, fonts: FontManager, docx: Option<crate::docx::Imported>) -> Book {
+    let mut root = DocumentRoot::new(&inp.title);
+    root.metadata.author = inp.author.clone();
+    root.sections.clear();
+    let mut meta = UiMeta::default();
+    let tpl = template_for_kind(&inp.kind);
+    meta.template = tpl.into();
+    meta.design = Design::preset(tpl);
+    if let Some((w, h)) = size_mm(&inp.size) {
+        meta.design.page_w = w;
+        meta.design.page_h = h;
+    } else if let (Some(w), Some(h)) = (inp.custom_w, inp.custom_h) {
+        meta.design.page_w = w.clamp(60.0, 500.0);
+        meta.design.page_h = h.clamp(60.0, 700.0);
+    }
+    meta.cover = Cover {
+        title: inp.title.clone(),
+        author: inp.author.clone(),
+        ..Default::default()
+    };
+    meta.design.apply(&mut root);
+    root.sections.push(make_section("שער", "cover", &mut meta));
+    root.sections.push(make_section("גב השער", "copyright", &mut meta));
+    root.sections.push(make_section("תוכן עניינים", "toc", &mut meta));
+    let mut body = make_section("גוף הספר", "body", &mut meta);
+    if let Some(d) = docx {
+        crate::docx::apply_import(&mut root, &mut meta, &mut body, d, inp.docx_map.as_deref());
+    } else {
+        if let Some(t) = &inp.text {
+            fill_body(&mut body, t);
+        }
+        root.sections.push(body);
+    }
+    let pkg = TokPackage::new();
+    let mut b = Book::new(root, meta, pkg, fonts);
+    b.dirty = true;
+    b
+}
+
+fn used_families(root: &DocumentRoot, m: &UiMeta) -> Vec<String> {
+    let mut v: Vec<String> = root.paragraph_styles.iter().map(|s| s.font_family.clone()).collect();
+    v.push(m.design.body_font.clone());
+    v.push(m.design.head_font.clone());
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Returns the chosen path, or None when the user cancelled the dialog.
+#[tauri::command]
+pub async fn new_book(inp: NewBookIn, app: AppHandle, st: State<'_, AppState>) -> Res<Option<String>> {
+    let suggested = format!("{}.tok", inp.title.trim());
+    let Some(path) = rfd::FileDialog::new()
+        .set_title("איפה לשמור את הספר?")
+        .set_file_name(suggested)
+        .add_filter("ספר", &["tok"])
+        .save_file()
+    else {
+        return Ok(None);
+    };
+    let imported = match &inp.docx {
+        Some(p) => Some(crate::docx::import(std::path::Path::new(p))?),
+        None => None,
+    };
+    let mut fonts = FontManager::default();
+    let catalog = st.0.catalog.lock().unwrap().clone();
+    let mut book = build_new_book(&inp, fonts.clone(), imported);
+    let fams = used_families(&book.root, &book.meta);
+    let (stamps, _) = crate::fonts::ensure(&mut fonts, &catalog, &fams);
+    book.fonts = fonts.clone();
+    book.engine = Arc::new(tok_typeset::engine::TypesettingEngine::with_font_manager(
+        crate::book::engine_config_for(&book.meta.design),
+        fonts,
+    ));
+    book.meta.fonts = stamps;
+    book.meta.engine_version = crate::ENGINE_VERSION.to_string();
+    book.sync_meta();
+    let path: PathBuf = if path.extension().is_none() { path.with_extension("tok") } else { path };
+    install_book(&app, &st, book, path, true)?;
+    Ok(Some(st.0.settings.lock().unwrap().last_book.clone().unwrap_or_default()))
+}
+
+fn install_book(app: &AppHandle, st: &State<'_, AppState>, mut book: Book, path: PathBuf, save_now: bool) -> Res<()> {
+    close_current(st);
+    let lock = files::take_lock(&path);
+    book.readonly = lock.is_none();
+    book.path = Some(path.clone());
+    if save_now && !book.readonly {
+        files::save_to(&mut book, &path)?;
+        book.dirty = false;
+    }
+    {
+        let mut s = st.0.settings.lock().unwrap();
+        files::record_recent(&mut s, &book);
+        s.last_book = Some(path.to_string_lossy().to_string());
+        files::save_settings(&st.0.data_dir, &s);
+    }
+    *st.0.lock.lock().unwrap() = lock;
+    *st.0.book.lock().unwrap() = Some(book);
+    schedule(app, &st.0);
+    Ok(())
+}
+
+fn close_current(st: &State<'_, AppState>) {
+    let prev = st.0.book.lock().unwrap().take();
+    if let Some(b) = prev {
+        if let Some(p) = &b.path {
+            let _ = std::fs::remove_file(files::lock_path(p));
+        }
+    }
+    *st.0.lock.lock().unwrap() = None;
+}
+
+#[tauri::command]
+pub async fn open_book(path: Option<String>, app: AppHandle, st: State<'_, AppState>) -> Res<Option<String>> {
+    let path = match path {
+        Some(p) => PathBuf::from(p),
+        None => {
+            let Some(p) = rfd::FileDialog::new()
+                .set_title("פתיחת ספר")
+                .add_filter("ספר", &["tok"])
+                .pick_file()
+            else {
+                return Ok(None);
+            };
+            p
+        }
+    };
+    if !path.exists() {
+        return Err("הקובץ לא נמצא. ייתכן שהוזז או נמחק.".into());
+    }
+    close_current(&st);
+    let catalog = st.0.catalog.lock().unwrap().clone();
+    let opened = files::open_path(&path, &catalog)?;
+    *st.0.lock.lock().unwrap() = opened.lock;
+    {
+        let mut s = st.0.settings.lock().unwrap();
+        s.last_book = Some(path.to_string_lossy().to_string());
+        files::record_recent(&mut s, &opened.book);
+        files::save_settings(&st.0.data_dir, &s);
+    }
+    *st.0.book.lock().unwrap() = Some(opened.book);
+    schedule(&app, &st.0);
+    Ok(Some(path.to_string_lossy().to_string()))
+}
+
+#[tauri::command]
+pub async fn save_book(app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    let r = {
+        let mut g = st.0.book.lock().unwrap();
+        let Some(b) = g.as_mut() else { return Ok(()) };
+        if b.readonly {
+            return Err("הספר פתוח לקריאה בלבד.".into());
+        }
+        let Some(p) = b.path.clone() else { return Err("אין נתיב לשמירה".into()) };
+        let before = b.gen;
+        match files::save_to(b, &p) {
+            Ok(()) => {
+                if b.gen == before {
+                    b.dirty = false;
+                }
+                b.save_error = None;
+                let mut s = st.0.settings.lock().unwrap();
+                files::record_recent(&mut s, b);
+                files::save_settings(&st.0.data_dir, &s);
+                Ok(())
+            }
+            Err(e) => {
+                let msg = save_error_text(&e, &p);
+                b.save_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    };
+    let _ = app.emit("saved", ());
+    r
+}
+
+fn save_error_text(e: &str, p: &std::path::Path) -> String {
+    let _ = p;
+    format!("לא ניתן לשמור. בדוק שהקובץ לא פתוח בתוכנה אחרת ושיש מקום בדיסק, או שמור בשם אחר. ({e})")
+}
+
+/// "Save a copy as": the open book stays the original.
+#[tauri::command]
+pub async fn save_copy(st: State<'_, AppState>) -> Res<Option<String>> {
+    let (title, ) = with_book(&st, |b| Ok((b.root.metadata.title.clone(),)))?;
+    let Some(path) = rfd::FileDialog::new()
+        .set_title("שמירת עותק בשם")
+        .set_file_name(format!("{title} - עותק.tok"))
+        .add_filter("ספר", &["tok"])
+        .save_file()
+    else {
+        return Ok(None);
+    };
+    with_book(&st, |b| {
+        files::save_to(b, &path)?;
+        Ok(())
+    })?;
+    Ok(Some(path.to_string_lossy().to_string()))
+}
+
+#[tauri::command]
+pub fn close_book(st: State<'_, AppState>) -> Res<()> {
+    close_current(&st);
+    let mut s = st.0.settings.lock().unwrap();
+    s.last_book = None;
+    files::save_settings(&st.0.data_dir, &s);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn forget_recent(path: String, st: State<'_, AppState>) {
+    let mut s = st.0.settings.lock().unwrap();
+    s.recents.retain(|r| r.path != path);
+    if s.last_book.as_deref() == Some(path.as_str()) {
+        s.last_book = None;
+    }
+    files::save_settings(&st.0.data_dir, &s);
+}
+
+#[tauri::command]
+pub async fn docx_preview(path: String) -> Res<crate::docx::DocxPreview> {
+    crate::docx::preview(std::path::Path::new(&path))
+}
+
+#[tauri::command]
+pub async fn pick_file(title: String, exts: Vec<String>) -> Option<String> {
+    let e: Vec<&str> = exts.iter().map(String::as_str).collect();
+    rfd::FileDialog::new()
+        .set_title(title)
+        .add_filter("קובץ", &e)
+        .pick_file()
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn reveal(path: String) {
+    let _ = std::process::Command::new("explorer").arg(format!("/select,{path}")).spawn();
+}
+
+// ---------------------------------------------------------------- structure
+
+#[derive(Serialize)]
+pub struct HeadingBrief {
+    id: String,
+    depth: u8,
+    text: String,
+}
+
+#[derive(Serialize)]
+pub struct PartInfo {
+    id: String,
+    name: String,
+    #[serde(flatten)]
+    meta: PartMeta,
+    words: usize,
+    paragraphs: usize,
+    headings: Vec<HeadingBrief>,
+}
+
+#[derive(Serialize)]
+pub struct StyleInfo {
+    id: String,
+    name: String,
+    base: bool,
+    size: f32,
+    font: String,
+}
+
+#[derive(Serialize)]
+pub struct Structure {
+    title: String,
+    author: String,
+    path: Option<String>,
+    dirty: bool,
+    readonly: bool,
+    save_error: Option<String>,
+    can_undo: bool,
+    can_redo: bool,
+    undo_label: Option<String>,
+    redo_label: Option<String>,
+    undo_list: Vec<String>,
+    gen: u64,
+    parts: Vec<PartInfo>,
+    cover: Cover,
+    notices: Vec<crate::book::Notice>,
+    steps_done: Vec<String>,
+    template: String,
+    styles: Vec<StyleInfo>,
+    design: Design,
+    waivers: Vec<Waiver>,
+    templates: Vec<(String, String, String)>,
+}
+
+const BASE_STYLES: &[&str] = &["body", "opening", "h1", "h2", "h3", "h4", "quote", "note"];
+
+#[tauri::command]
+pub fn structure(st: State<'_, AppState>) -> Res<Structure> {
+    with_book(&st, |b| {
+        let parts = b
+            .root
+            .sections
+            .iter()
+            .map(|s| {
+                let pm = b.part_meta(s);
+                let flow = s.main_flow();
+                let (words, paragraphs) = flow
+                    .map(|f| {
+                        (
+                            f.paragraphs.iter().map(|p| p.text.split_whitespace().count()).sum(),
+                            f.paragraphs.len(),
+                        )
+                    })
+                    .unwrap_or((0, 0));
+                let headings = flow
+                    .map(|f| {
+                        f.paragraphs
+                            .iter()
+                            .filter_map(|p| {
+                                heading_depth(&p.style_id).map(|d| HeadingBrief {
+                                    id: p.id.to_string(),
+                                    depth: d,
+                                    text: p.text.trim().to_string(),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                PartInfo { id: s.id.to_string(), name: s.name.clone(), meta: pm, words, paragraphs, headings }
+            })
+            .collect();
+        Ok(Structure {
+            title: b.root.metadata.title.clone(),
+            author: b.root.metadata.author.clone(),
+            path: b.path.as_ref().map(|p| p.to_string_lossy().to_string()),
+            dirty: b.dirty,
+            readonly: b.readonly,
+            save_error: b.save_error.clone(),
+            can_undo: !b.undo.is_empty(),
+            can_redo: !b.redo.is_empty(),
+            undo_label: b.undo.last().map(|s| s.label.clone()),
+            redo_label: b.redo.last().map(|s| s.label.clone()),
+            undo_list: b.undo.iter().rev().take(8).map(|s| s.label.clone()).collect(),
+            gen: b.gen,
+            parts,
+            cover: b.meta.cover.clone(),
+            notices: b.notices.clone(),
+            steps_done: b.meta.steps_done.clone(),
+            template: b.meta.template.clone(),
+            styles: b
+                .root
+                .paragraph_styles
+                .iter()
+                .filter(|s| s.id != "header" && !s.id.starts_with("cover-") && !s.id.starts_with("toc-") && s.id != "part-title")
+                .map(|s| StyleInfo {
+                    id: s.id.clone(),
+                    name: s.name.clone(),
+                    base: BASE_STYLES.contains(&s.id.as_str()),
+                    size: s.font_size_pt,
+                    font: s.font_family.clone(),
+                })
+                .collect(),
+            design: b.meta.design.clone(),
+            waivers: b.meta.waivers.clone(),
+            templates: TEMPLATES.iter().map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())).collect(),
+        })
+    })
+}
+
+#[derive(Serialize)]
+pub struct PageInfo {
+    index: usize,
+    label: String,
+    part_id: String,
+    width: f32,
+    height: f32,
+    blank: bool,
+    errors: usize,
+    warnings: usize,
+}
+
+#[derive(Serialize)]
+pub struct LayoutInfo {
+    ready: bool,
+    gen: u64,
+    current_gen: u64,
+    pages: Vec<PageInfo>,
+    headings: Vec<HeadingRef>,
+    diags: Vec<DiagItem>,
+    stable: bool,
+    ms: u128,
+    /// Printed marker of each footnote (by footnote id).
+    note_labels: HashMap<String, String>,
+}
+
+#[tauri::command]
+pub fn layout_info(st: State<'_, AppState>) -> Res<LayoutInfo> {
+    with_book(&st, |b| {
+        let Some(l) = &b.layout else {
+            return Ok(LayoutInfo {
+                ready: false,
+                gen: 0,
+                current_gen: b.gen,
+                pages: vec![],
+                headings: vec![],
+                diags: vec![],
+                stable: true,
+                ms: 0,
+                note_labels: HashMap::new(),
+            });
+        };
+        let pages = l
+            .pages
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let on = |sev: &str| {
+                    l.diags
+                        .iter()
+                        .filter(|d| d.page == i && d.severity == sev && d.status != "waived")
+                        .count()
+                };
+                PageInfo {
+                    index: i,
+                    label: l.labels.get(i).cloned().unwrap_or_default(),
+                    part_id: l.page_part.get(i).cloned().unwrap_or_default(),
+                    width: p.dimensions.width,
+                    height: p.dimensions.height,
+                    blank: p.is_blank,
+                    errors: on("error"),
+                    warnings: on("warning"),
+                }
+            })
+            .collect();
+        Ok(LayoutInfo {
+            ready: true,
+            gen: l.gen,
+            current_gen: b.gen,
+            pages,
+            headings: l.headings.clone(),
+            diags: l.diags.clone(),
+            stable: l.stable,
+            ms: l.total_ms,
+            note_labels: l
+                .fn_numbers
+                .iter()
+                .map(|(id, n)| (id.clone(), crate::layout::fn_marker_label(&b.meta.design, *n)))
+                .collect(),
+        })
+    })
+}
+
+#[tauri::command]
+pub fn page_svg(index: usize, st: State<'_, AppState>) -> Res<String> {
+    let (lay, engine) = with_book(&st, |b| {
+        let l = b.layout.clone().ok_or("העימוד עדיין לא מוכן")?;
+        Ok((l, b.engine.clone()))
+    })?;
+    let page = lay.pages.get(index).ok_or("אין עמוד כזה")?;
+    let mut cache = st.0.glyphs.lock().unwrap();
+    Ok(crate::svg::page_svg(page, &engine.font_manager, &mut cache))
+}
+
+// ------------------------------------------------------------------- text
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct SpanIo {
+    start: usize,
+    end: usize,
+    #[serde(default)]
+    bold: bool,
+    #[serde(default)]
+    italic: bool,
+    #[serde(default)]
+    underline: bool,
+    #[serde(default)]
+    cstyle: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct ParaInfo {
+    id: String,
+    style: String,
+    text: String,
+    spans: Vec<SpanIo>,
+}
+
+fn spans_out(p: &ParagraphNode) -> Vec<SpanIo> {
+    p.spans
+        .iter()
+        .map(|s| SpanIo {
+            start: s.start,
+            end: s.end,
+            bold: s.format.font_weight.is_some_and(|w| w >= 600),
+            italic: s.format.italic == Some(true),
+            underline: s.format.underline == Some(true),
+            cstyle: s.format.character_style_id.clone(),
+        })
+        .collect()
+}
+
+fn spans_in(spans: &[SpanIo]) -> Vec<TextSpan> {
+    spans
+        .iter()
+        .filter(|s| s.end > s.start)
+        .map(|s| {
+            TextSpan::new(
+                s.start,
+                s.end,
+                CharacterFormat {
+                    font_weight: if s.bold { Some(700) } else { None },
+                    italic: if s.italic { Some(true) } else { None },
+                    underline: if s.underline { Some(true) } else { None },
+                    character_style_id: s.cstyle.clone(),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub fn part_paragraphs(part_id: String, st: State<'_, AppState>) -> Res<Vec<ParaInfo>> {
+    with_book(&st, |b| {
+        Ok(b.main_paragraphs(&part_id)
+            .into_iter()
+            .map(|p| ParaInfo { id: p.id.to_string(), style: p.style_id.clone(), text: p.text.clone(), spans: spans_out(p) })
+            .collect())
+    })
+}
+
+#[derive(Deserialize)]
+pub struct ParaIn {
+    id: Option<String>,
+    style: String,
+    text: String,
+    #[serde(default)]
+    spans: Vec<SpanIo>,
+}
+
+fn set_para(p: &mut ParagraphNode, inp: &ParaIn) {
+    p.text = HebrewNormalizer::normalize(&inp.text);
+    p.style_id = inp.style.clone();
+    p.heading_level = heading_level_of_style(&inp.style);
+    let n = p.text.chars().count();
+    p.spans = tok_core::spans::normalize_spans(
+        spans_in(&inp.spans).into_iter().map(|mut s| {
+            s.start = s.start.min(n);
+            s.end = s.end.min(n);
+            s
+        }).collect(),
+        n,
+    );
+}
+
+/// The one text-editing primitive: update or insert the given paragraphs
+/// after `after`, and delete `remove`. Typing, splitting, merging and pasting
+/// are all expressed with it.
+#[tauri::command]
+pub fn replace_paragraphs(
+    part_id: String,
+    remove: Vec<String>,
+    after: Option<String>,
+    new: Vec<ParaIn>,
+    label: Option<String>,
+    app: AppHandle,
+    st: State<'_, AppState>,
+) -> Res<Vec<String>> {
+    let ids = with_book(&st, |b| {
+        if b.readonly {
+            return Err("הספר פתוח לקריאה בלבד.".into());
+        }
+        let label = label.unwrap_or_else(|| "עריכת טקסט".into());
+        b.edit(&label, |root, _| {
+            let sec = root
+                .sections
+                .iter_mut()
+                .find(|s| s.id.to_string() == part_id)
+                .ok_or("אין חלק כזה")?;
+            let refs_before = footnote_refs(sec);
+            let flow = sec.main_flow_mut().ok_or("אין טקסט בחלק")?;
+            let mut cursor: Option<usize> = after
+                .as_ref()
+                .and_then(|a| flow.paragraphs.iter().position(|p| p.id.to_string() == *a));
+            let mut out = Vec::new();
+            for inp in &new {
+                let existing = inp
+                    .id
+                    .as_ref()
+                    .and_then(|id| flow.paragraphs.iter().position(|p| p.id.to_string() == *id));
+                if let Some(i) = existing {
+                    set_para(&mut flow.paragraphs[i], inp);
+                    cursor = Some(i);
+                    out.push(flow.paragraphs[i].id.to_string());
+                } else {
+                    let at = cursor.map_or(0, |c| c + 1);
+                    let prev = at.checked_sub(1).and_then(|i| flow.paragraphs.get(i)).map(|p| p.index.clone());
+                    let next = flow.paragraphs.get(at).map(|p| p.index.clone());
+                    let mut node = ParagraphNode::new(next_index(prev.as_ref(), next.as_ref()), &inp.style, "");
+                    if let Some(id) = inp.id.as_ref().and_then(|s| NodeId::from_string(s).ok()) {
+                        node.id = id;
+                    }
+                    set_para(&mut node, inp);
+                    out.push(node.id.to_string());
+                    flow.paragraphs.insert(at, node);
+                    cursor = Some(at);
+                }
+            }
+            flow.paragraphs.retain(|p| !remove.contains(&p.id.to_string()) || out.contains(&p.id.to_string()));
+            // A footnote whose reference was deleted goes with it.
+            let refs_after = footnote_refs(sec);
+            for gone in refs_before.difference(&refs_after) {
+                for f in sec.flows.iter_mut().filter(|f| f.flow_type == tok_core::model::FlowType::Footnote) {
+                    f.paragraphs.retain(|p| p.id.to_string() != *gone);
+                }
+            }
+            Ok::<_, String>(out)
+        })
+    })?;
+    schedule(&app, &st.0);
+    Ok(ids)
+}
+
+#[tauri::command]
+pub fn set_paragraph_style(
+    part_id: String,
+    ids: Vec<String>,
+    style: String,
+    app: AppHandle,
+    st: State<'_, AppState>,
+) -> Res<()> {
+    with_book(&st, |b| {
+        b.edit("שינוי סגנון", |root, _| {
+            if let Some(sec) = root.sections.iter_mut().find(|s| s.id.to_string() == part_id) {
+                if let Some(f) = sec.main_flow_mut() {
+                    for p in f.paragraphs.iter_mut().filter(|p| ids.contains(&p.id.to_string())) {
+                        p.style_id = style.clone();
+                        p.heading_level = heading_level_of_style(&style);
+                    }
+                }
+            }
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+// ------------------------------------------------------------------ parts
+
+fn default_part_name(kind: &str) -> &'static str {
+    match kind {
+        "cover" => "שער",
+        "copyright" => "גב השער",
+        "approvals" => "הסכמות ומכתבי ברכה",
+        "preface" => "הקדמה",
+        "toc" => "תוכן עניינים",
+        "body" => "גוף הספר",
+        "appendix" => "נספח",
+        "index" => "מפתח",
+        "dedication" => "הקדשה ולעילוי נשמת",
+        "notes" => "הערות ותיקונים",
+        "blank" => "עמוד ריק",
+        _ => "חלק חדש",
+    }
+}
+
+#[tauri::command]
+pub fn add_part(kind: String, after: Option<String>, app: AppHandle, st: State<'_, AppState>) -> Res<String> {
+    let id = with_book(&st, |b| {
+        b.edit("הוספת חלק", |root, meta| {
+            let mut sec = SectionNode::new(default_part_name(&kind), "page");
+            meta.parts.insert(sec.id.to_string(), PartMeta::for_kind(&kind));
+            if kind == "blank" {
+                // A page that is empty on purpose, for hand control of recto and verso.
+                sec.main_flow_mut().unwrap().paragraphs.clear();
+            }
+            let id = sec.id.to_string();
+            let pos = match kind.as_str() {
+                "cover" => 0,
+                "appendix" | "index" | "notes" => root.sections.len(),
+                _ => after
+                    .as_ref()
+                    .and_then(|a| root.sections.iter().position(|s| s.id.to_string() == *a))
+                    .map_or(root.sections.len(), |i| i + 1),
+            };
+            root.sections.insert(pos, sec);
+            id
+        });
+        Ok(b.root.sections.iter().find(|s| s.name == default_part_name(&kind)).map(|s| s.id.to_string()).unwrap_or_default())
+    })?;
+    schedule(&app, &st.0);
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn delete_part(id: String, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        if b.root.sections.len() <= 1 {
+            return Err("אי אפשר למחוק את החלק האחרון.".into());
+        }
+        b.edit("מחיקת חלק", |root, meta| {
+            root.sections.retain(|s| s.id.to_string() != id);
+            meta.parts.remove(&id);
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn move_part(id: String, to: usize, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        b.edit("שינוי סדר חלקים", |root, _| {
+            if let Some(from) = root.sections.iter().position(|s| s.id.to_string() == id) {
+                let s = root.sections.remove(from);
+                let to = to.min(root.sections.len());
+                root.sections.insert(to, s);
+            }
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct PartPatch {
+    name: Option<String>,
+    kind: Option<String>,
+    numbering: Option<String>,
+    restart: Option<bool>,
+    start_odd: Option<bool>,
+    in_toc: Option<bool>,
+    hidden: Option<bool>,
+    columns: Option<u8>,
+}
+
+#[tauri::command]
+pub fn update_part(id: String, patch: PartPatch, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        b.edit("הגדרות חלק", |root, meta| {
+            if let Some(sec) = root.sections.iter_mut().find(|s| s.id.to_string() == id) {
+                if let Some(n) = &patch.name {
+                    sec.name = n.clone();
+                }
+                let m = meta.parts.entry(id.clone()).or_default();
+                if let Some(k) = &patch.kind {
+                    m.kind = k.clone();
+                }
+                if let Some(v) = &patch.numbering {
+                    m.numbering = v.clone();
+                }
+                if let Some(v) = patch.restart {
+                    m.restart = v;
+                }
+                if let Some(v) = patch.start_odd {
+                    m.start_odd = v;
+                }
+                if let Some(v) = patch.in_toc {
+                    m.in_toc = v;
+                }
+                if let Some(v) = patch.hidden {
+                    m.hidden = v;
+                }
+                if let Some(v) = patch.columns {
+                    m.columns = v;
+                }
+            }
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+// ----------------------------------------------------------------- design
+
+#[tauri::command]
+pub fn get_design(st: State<'_, AppState>) -> Res<Design> {
+    with_book(&st, |b| Ok(b.meta.design.clone()))
+}
+
+fn refresh_fonts(b: &mut Book, catalog: &[crate::fonts::FontEntry]) {
+    let fams = used_families(&b.root, &b.meta);
+    let mut fm = b.fonts.clone();
+    let (stamps, _missing) = crate::fonts::ensure(&mut fm, catalog, &fams);
+    b.fonts = fm.clone();
+    b.engine = Arc::new(tok_typeset::engine::TypesettingEngine::with_font_manager(
+        crate::book::engine_config_for(&b.meta.design),
+        fm,
+    ));
+    b.meta.fonts = stamps;
+}
+
+#[tauri::command]
+pub fn set_design(design: Design, label: Option<String>, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    let catalog = st.0.catalog.lock().unwrap().clone();
+    with_book(&st, |b| {
+        let fonts_changed = b.meta.design.body_font != design.body_font || b.meta.design.head_font != design.head_font;
+        let l = label.unwrap_or_else(|| "שינוי עיצוב".into());
+        b.edit(&l, |_, meta| {
+            meta.design = design;
+        });
+        if fonts_changed {
+            refresh_fonts(b, &catalog);
+            b.sync_meta();
+        }
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn apply_template(id: String, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    let catalog = st.0.catalog.lock().unwrap().clone();
+    with_book(&st, |b| {
+        b.edit("החלפת תבנית", |_, meta| {
+            let keep_size = (meta.design.page_w, meta.design.page_h);
+            meta.design = Design::preset(&id);
+            meta.template = id.clone();
+            // The template sets the style; a size the user chose stays.
+            if id == "iyun" || id == "shut" || id == "perush" {
+                meta.design.page_w = keep_size.0;
+                meta.design.page_h = keep_size.1;
+            }
+        });
+        refresh_fonts(b, &catalog);
+        b.sync_meta();
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn mark_step(step: String, done: bool, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        b.meta.steps_done.retain(|s| s != &step);
+        if done {
+            b.meta.steps_done.push(step);
+        }
+        b.sync_meta();
+        b.dirty = true;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub fn set_cover(cover: Cover, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        b.edit("עריכת שער", |_, meta| {
+            meta.cover = cover;
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_book_info(title: String, author: String, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        b.edit("פרטי הספר", |root, meta| {
+            root.metadata.title = title.clone();
+            root.metadata.author = author.clone();
+            meta.cover.title = title;
+            meta.cover.author = author;
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub struct FontInfo {
+    family: String,
+    hebrew: bool,
+    niqqud: bool,
+    taamim: bool,
+    builtin: bool,
+}
+
+#[tauri::command]
+pub fn list_fonts(st: State<'_, AppState>) -> Vec<FontInfo> {
+    let mut v: Vec<FontInfo> = crate::fonts::builtin_entries()
+        .into_iter()
+        .chain(st.0.catalog.lock().unwrap().iter().cloned())
+        .map(|e| FontInfo { family: e.family, hebrew: e.hebrew, niqqud: e.niqqud, taamim: e.taamim, builtin: e.builtin })
+        .collect();
+    v.sort_by(|a, b| b.builtin.cmp(&a.builtin).then(a.family.cmp(&b.family)));
+    v.dedup_by(|a, b| a.family == b.family);
+    v
+}
+
+/// Renders up to `pages` pages of the user's own text in another template,
+/// without applying it (spec 5.0 hover preview, 5.1 live cards).
+#[tauri::command]
+pub fn template_preview(id: String, pages: usize, st: State<'_, AppState>) -> Res<Vec<(f32, f32, String)>> {
+    let (root, mut meta, fm) = with_book(&st, |b| Ok((b.root.clone(), b.meta.clone(), b.fonts.clone())))?;
+    let keep = (meta.design.page_w, meta.design.page_h);
+    let _ = keep;
+    meta.design = Design::preset(&id);
+    // Only the opening of the first body part is typeset: fast enough to run on hover.
+    let mut doc = root.clone();
+    let body_id = doc
+        .sections
+        .iter()
+        .find(|s| meta.parts.get(&s.id.to_string()).is_some_and(|m| m.kind == "body"))
+        .map(|s| s.id);
+    doc.sections.retain(|s| Some(s.id) == body_id);
+    for s in doc.sections.iter_mut() {
+        if let Some(f) = s.main_flow_mut() {
+            f.paragraphs.truncate(40);
+            if f.paragraphs.is_empty() {
+                let idx = tok_core::id::FractionalIndex::initial();
+                f.paragraphs.push(ParagraphNode::new(idx.clone(), "h1", "פרק א׳"));
+                let n = tok_core::id::FractionalIndex::between(Some(&idx), None).unwrap_or(idx);
+                f.paragraphs.push(ParagraphNode::new(
+                    n,
+                    "body",
+                    "טקסט לדוגמה. כך ייראה הספר שלך בתבנית הזאת, עם הפסקאות, הכותרות וההערות כפי שיעמדו בעמוד.",
+                ));
+            }
+        }
+    }
+    meta.design.apply(&mut doc);
+    let mut m2 = meta.clone();
+    m2.parts.clear();
+    for s in &doc.sections {
+        m2.parts.insert(s.id.to_string(), PartMeta::for_kind("body"));
+    }
+    let engine = tok_typeset::engine::TypesettingEngine::with_font_manager(
+        crate::book::engine_config_for(&meta.design),
+        fm,
+    );
+    let mut prep = doc.clone();
+    for s in prep.sections.iter_mut() {
+        s.column_count = Some(usize::from(meta.design.columns.clamp(1, 4)));
+        s.column_gutter_pt = Some(crate::design::mm_to_pt(meta.design.gutter_mm));
+    }
+    let pages_out = engine.typeset_document(&prep);
+    let mut cache = st.0.glyphs.lock().unwrap();
+    Ok(pages_out
+        .iter()
+        .take(pages.max(1))
+        .map(|p| (p.dimensions.width, p.dimensions.height, crate::svg::page_svg(p, &engine.font_manager, &mut cache)))
+        .collect())
+}
+
+// ------------------------------------------------------------ undo / redo
+
+#[tauri::command]
+pub fn undo(app: AppHandle, st: State<'_, AppState>) -> Res<Option<String>> {
+    let l = with_book(&st, |b| Ok(b.undo()))?;
+    schedule(&app, &st.0);
+    Ok(l)
+}
+
+#[tauri::command]
+pub fn redo(app: AppHandle, st: State<'_, AppState>) -> Res<Option<String>> {
+    let l = with_book(&st, |b| Ok(b.redo()))?;
+    schedule(&app, &st.0);
+    Ok(l)
+}
+
+#[tauri::command]
+pub fn dismiss_notice(kind: String, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        b.notices.retain(|n| n.kind != kind);
+        Ok(())
+    })
+}
+
+// --------------------------------------------------------------- waivers
+
+#[tauri::command]
+pub fn waive(ids: Vec<String>, reason: String, scope: String, app: AppHandle, st: State<'_, AppState>) -> Res<usize> {
+    let reason = reason.trim().to_string();
+    if reason.chars().count() < 2 || reason.chars().all(|c| !c.is_alphanumeric()) {
+        return Err("צריך לכתוב סיבה קצרה.".into());
+    }
+    let n = with_book(&st, |b| {
+        let diags: Vec<DiagItem> = b
+            .layout
+            .as_ref()
+            .map(|l| l.diags.iter().filter(|d| ids.contains(&d.id)).cloned().collect())
+            .unwrap_or_default();
+        let n = diags.len();
+        b.edit("אישור שגיאה", |_, meta| {
+            let stamp = files::now_string();
+            for d in diags {
+                meta.waivers.retain(|w| !(w.code == d.code && w.anchor_paragraph == d.anchor && w.scope == "page"));
+                meta.waivers.push(Waiver {
+                    id: format!("{}-{}", d.id, stamp),
+                    code: d.code.clone(),
+                    scope: scope.clone(),
+                    anchor_paragraph: d.anchor.clone(),
+                    anchor_hash: d.anchor_hash,
+                    part_id: d.part_id.clone(),
+                    reason: reason.clone(),
+                    created: stamp.clone(),
+                });
+            }
+        });
+        Ok(n)
+    })?;
+    {
+        let mut s = st.0.settings.lock().unwrap();
+        s.recent_reasons.retain(|r| r != &reason);
+        s.recent_reasons.insert(0, reason);
+        s.recent_reasons.truncate(8);
+        files::save_settings(&st.0.data_dir, &s);
+    }
+    schedule(&app, &st.0);
+    Ok(n)
+}
+
+#[tauri::command]
+pub fn unwaive(id: String, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        let d = b.layout.as_ref().and_then(|l| l.diags.iter().find(|d| d.id == id).cloned());
+        b.edit("ביטול אישור", |_, meta| {
+            if let Some(d) = d {
+                meta.waivers.retain(|w| {
+                    !(w.code == d.code
+                        && match w.scope.as_str() {
+                            "book" => true,
+                            "part" => w.part_id == d.part_id,
+                            _ => w.anchor_paragraph == d.anchor,
+                        })
+                });
+            }
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+// --------------------------------------------------------------- search
+
+#[derive(Deserialize, Clone)]
+pub struct FindOpts {
+    #[serde(default)]
+    match_niqqud: bool,
+    part_id: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Match {
+    part_id: String,
+    par_id: String,
+    start: usize,
+    end: usize,
+    context: String,
+}
+
+fn is_mark(c: char) -> bool {
+    ('\u{0591}'..='\u{05C7}').contains(&c)
+}
+
+/// (stripped string, map from stripped char index to original char index)
+fn stripped(s: &str, keep_marks: bool) -> (Vec<char>, Vec<usize>) {
+    let mut out = Vec::new();
+    let mut map = Vec::new();
+    for (i, c) in s.chars().enumerate() {
+        if keep_marks || !is_mark(c) {
+            out.push(c);
+            map.push(i);
+        }
+    }
+    map.push(s.chars().count());
+    (out, map)
+}
+
+fn find_in(text: &str, q: &[char], keep: bool) -> Vec<(usize, usize)> {
+    let (hay, map) = stripped(text, keep);
+    let mut out = Vec::new();
+    if q.is_empty() || hay.len() < q.len() {
+        return out;
+    }
+    let mut i = 0;
+    while i + q.len() <= hay.len() {
+        if hay[i..i + q.len()] == *q {
+            let start = map[i];
+            // Include marks that follow the last matched letter.
+            let mut end = map[i + q.len()];
+            if !keep {
+                let chars: Vec<char> = text.chars().collect();
+                while end < chars.len() && is_mark(chars[end]) {
+                    end += 1;
+                }
+            }
+            out.push((start, end));
+            i += q.len();
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub fn find_text(query: String, opts: FindOpts, st: State<'_, AppState>) -> Res<Vec<Match>> {
+    with_book(&st, |b| {
+        let (q, _) = stripped(&query, opts.match_niqqud);
+        let mut out = Vec::new();
+        for s in &b.root.sections {
+            let sid = s.id.to_string();
+            if opts.part_id.as_ref().is_some_and(|p| *p != sid) {
+                continue;
+            }
+            if let Some(f) = s.main_flow() {
+                for p in &f.paragraphs {
+                    for (a, e) in find_in(&p.text, &q, opts.match_niqqud) {
+                        let chars: Vec<char> = p.text.chars().collect();
+                        let from = a.saturating_sub(18);
+                        let to = (e + 18).min(chars.len());
+                        out.push(Match {
+                            part_id: sid.clone(),
+                            par_id: p.id.to_string(),
+                            start: a,
+                            end: e,
+                            context: chars[from..to].iter().collect(),
+                        });
+                        if out.len() >= 1000 {
+                            return Ok(out);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    })
+}
+
+#[tauri::command]
+pub fn replace_text(
+    query: String,
+    with: String,
+    opts: FindOpts,
+    only: Option<Vec<String>>,
+    app: AppHandle,
+    st: State<'_, AppState>,
+) -> Res<usize> {
+    let n = with_book(&st, |b| {
+        let (q, _) = stripped(&query, opts.match_niqqud);
+        let mut total = 0usize;
+        b.edit("החלפת טקסט", |root, _| {
+            for s in root.sections.iter_mut() {
+                let sid = s.id.to_string();
+                if opts.part_id.as_ref().is_some_and(|p| *p != sid) {
+                    continue;
+                }
+                if let Some(f) = s.main_flow_mut() {
+                    for p in f.paragraphs.iter_mut() {
+                        if only.as_ref().is_some_and(|o| !o.contains(&p.id.to_string())) {
+                            continue;
+                        }
+                        let hits = find_in(&p.text, &q, opts.match_niqqud);
+                        if hits.is_empty() {
+                            continue;
+                        }
+                        let chars: Vec<char> = p.text.chars().collect();
+                        let mut res = String::new();
+                        let mut last = 0;
+                        for (a, e) in &hits {
+                            res.extend(&chars[last..*a]);
+                            res.push_str(&with);
+                            last = *e;
+                        }
+                        res.extend(&chars[last..]);
+                        p.text = HebrewNormalizer::normalize(&res);
+                        p.spans.clear();
+                        total += hits.len();
+                    }
+                }
+            }
+        });
+        Ok(total)
+    })?;
+    schedule(&app, &st.0);
+    Ok(n)
+}
+
+pub fn hash(s: &str) -> u64 {
+    text_hash(s)
+}
+
+pub fn unused(_: HashMap<String, String>) {}
+
+const SAMPLE_TEXT: &str = "זהו טקסט לדוגמה שמראה איך ייראה הספר בעמוד. כאן יופיעו הפסקאות של הספר שלך, בגופן, בגודל ובמרווחים של התבנית שבחרת.\nפסקה שנייה, כדי שיהיה אפשר לראות את המרווח בין פסקאות ואת היישור של השורות.";
+
+/// Cover and first page of a book that does not exist yet, for the wizard.
+#[tauri::command]
+pub async fn wizard_preview(inp: NewBookIn, st: State<'_, AppState>) -> Res<Vec<(f32, f32, String)>> {
+    let mut inp = inp;
+    inp.docx = None;
+    inp.docx_map = None;
+    if inp.text.as_deref().unwrap_or("").trim().is_empty() {
+        inp.text = Some(SAMPLE_TEXT.to_string());
+    }
+    let mut b = build_new_book(&inp, FontManager::default(), None);
+    let lay = b.relayout_now();
+    let mut out = Vec::new();
+    let mut cache = st.0.glyphs.lock().unwrap();
+    let body_page = lay
+        .page_part
+        .iter()
+        .position(|pid| b.meta.parts.get(pid).is_some_and(|m| m.kind == "body"));
+    for idx in [Some(0usize), body_page].into_iter().flatten() {
+        if let Some(p) = lay.pages.get(idx) {
+            out.push((p.dimensions.width, p.dimensions.height, crate::svg::page_svg(p, &b.engine.font_manager, &mut cache)));
+        }
+    }
+    Ok(out)
+}
+
+/// The page a paragraph starts on.
+#[tauri::command]
+pub fn locate(par_id: String, st: State<'_, AppState>) -> Res<Option<usize>> {
+    with_book(&st, |b| {
+        let Some(l) = &b.layout else { return Ok(None) };
+        for p in &l.pages {
+            for f in &p.frames {
+                for ln in &f.lines {
+                    if ln.paragraph_id.is_some_and(|i| i.to_string() == par_id) {
+                        return Ok(Some(p.page_index));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    })
+}
+
+#[tauri::command]
+pub fn set_page_break(part_id: String, par_id: String, on: bool, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        b.edit("מעבר עמוד", |root, _| {
+            if let Some(sec) = root.sections.iter_mut().find(|s| s.id.to_string() == part_id) {
+                for f in sec.flows.iter_mut() {
+                    for p in f.paragraphs.iter_mut().filter(|p| p.id.to_string() == par_id) {
+                        let mut o = p.overrides.clone().unwrap_or_default();
+                        o.page_break_mode = if on { tok_core::overrides::PageBreakMode::Page } else { tok_core::overrides::PageBreakMode::Auto };
+                        p.overrides = if o == Default::default() { None } else { Some(o) };
+                    }
+                }
+            }
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+
+// ----------------------------------------------------------------- footnotes
+
+/// Ids of the footnotes the section's text refers to.
+fn footnote_refs(sec: &SectionNode) -> std::collections::HashSet<String> {
+    let mut set = std::collections::HashSet::new();
+    if let Some(f) = sec.main_flow() {
+        for p in &f.paragraphs {
+            for sp in &p.spans {
+                if let Some(id) = sp.format.character_style_id.as_deref().and_then(|c| c.strip_prefix("fn:")) {
+                    set.insert(id.to_string());
+                }
+            }
+        }
+    }
+    set
+}
+
+#[derive(Serialize)]
+pub struct FootnoteInfo {
+    id: String,
+    text: String,
+    spans: Vec<SpanIo>,
+    /// Paragraph holding the reference.
+    par_id: String,
+}
+
+/// The footnotes of a part in the order of their references in the text.
+#[tauri::command]
+pub fn part_footnotes(part_id: String, st: State<'_, AppState>) -> Res<Vec<FootnoteInfo>> {
+    with_book(&st, |b| {
+        let Some(sec) = b.root.sections.iter().find(|s| s.id.to_string() == part_id) else {
+            return Ok(vec![]);
+        };
+        let mut out = Vec::new();
+        let notes: Vec<&ParagraphNode> = sec
+            .flows
+            .iter()
+            .filter(|f| f.flow_type == tok_core::model::FlowType::Footnote)
+            .flat_map(|f| f.paragraphs.iter())
+            .collect();
+        if let Some(main) = sec.main_flow() {
+            for p in &main.paragraphs {
+                for sp in &p.spans {
+                    let Some(id) = sp.format.character_style_id.as_deref().and_then(|c| c.strip_prefix("fn:")) else { continue };
+                    if let Some(n) = notes.iter().find(|n| n.id.to_string() == id) {
+                        if !out.iter().any(|o: &FootnoteInfo| o.id == id) {
+                            out.push(FootnoteInfo { id: id.to_string(), text: n.text.clone(), spans: spans_out(n), par_id: p.id.to_string() });
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    })
+}
+
+/// Creates an empty footnote; the caller puts its reference in the text.
+#[tauri::command]
+pub fn add_footnote(part_id: String, app: AppHandle, st: State<'_, AppState>) -> Res<String> {
+    let id = with_book(&st, |b| {
+        if b.readonly {
+            return Err("הספר פתוח לקריאה בלבד.".into());
+        }
+        b.edit("הוספת הערה", |root, _| {
+            let sec = root.sections.iter_mut().find(|s| s.id.to_string() == part_id).ok_or("אין חלק כזה")?;
+            // Notes that were created but never got a reference in the text go.
+            let refs = footnote_refs(sec);
+            for f in sec.flows.iter_mut().filter(|f| f.flow_type == tok_core::model::FlowType::Footnote) {
+                f.paragraphs.retain(|p| refs.contains(&p.id.to_string()));
+            }
+            if !sec.flows.iter().any(|f| f.flow_type == tok_core::model::FlowType::Footnote) {
+                sec.flows.push(tok_core::model::Flow::new(tok_core::model::FlowId::new("notes"), tok_core::model::FlowType::Footnote));
+            }
+            let flow = sec.flows.iter_mut().find(|f| f.flow_type == tok_core::model::FlowType::Footnote).unwrap();
+            let prev = flow.paragraphs.last().map(|p| p.index.clone());
+            let node = ParagraphNode::new(next_index(prev.as_ref(), None), "note", "");
+            let id = node.id.to_string();
+            flow.paragraphs.push(node);
+            Ok::<_, String>(id)
+        })
+    })?;
+    schedule(&app, &st.0);
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn set_footnote(
+    part_id: String,
+    id: String,
+    text: String,
+    spans: Vec<SpanIo>,
+    app: AppHandle,
+    st: State<'_, AppState>,
+) -> Res<()> {
+    with_book(&st, |b| {
+        b.edit("עריכת הערה", |root, _| {
+            if let Some(sec) = root.sections.iter_mut().find(|s| s.id.to_string() == part_id) {
+                for f in sec.flows.iter_mut().filter(|f| f.flow_type == tok_core::model::FlowType::Footnote) {
+                    for p in f.paragraphs.iter_mut().filter(|p| p.id.to_string() == id) {
+                        p.text = HebrewNormalizer::normalize(&text);
+                        let n = p.text.chars().count();
+                        p.spans = tok_core::spans::normalize_spans(
+                            spans_in(&spans).into_iter().map(|mut s| {
+                                s.start = s.start.min(n);
+                                s.end = s.end.min(n);
+                                s
+                            }).collect(),
+                            n,
+                        );
+                    }
+                }
+            }
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
