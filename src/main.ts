@@ -11,7 +11,7 @@ import { insertFootnote, mountNotes } from "./notes";
 import { mountEditorIn, mountParts, reloadEditor, restoreEditor, setTab } from "./parts";
 import { openProof } from "./proof";
 import { openSettings, openAbout } from "./settings";
-import { hideStart, newBookWizard, openBook, showStart } from "./start";
+import { hideStart, newBookWizard, openBook, setStartHooks, showStart } from "./start";
 import { emit, goTo, Mode, on, refreshLayout, refreshStructure, S, saveNow, wireBackendEvents, mutate } from "./state";
 import { $, confirmBox, h, menu, modal, toast } from "./ui";
 import { setIcon } from "./icons";
@@ -20,6 +20,7 @@ let mounted = false;
 
 async function boot() {
   S.init = await call<InitInfo>("app_init");
+  setStartHooks({ onOpened: enter, openSettings, openAbout });
   await wireBackendEvents();
   S.mode = (S.init.settings.mode as Mode) || "normal";
   wireGlobal();

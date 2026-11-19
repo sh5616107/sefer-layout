@@ -10,6 +10,12 @@ export interface StartHooks {
 
 let hooks: StartHooks;
 
+/** What opening or creating a book does next. Set at startup, since a book
+ *  can be opened from the book menu without the start screen ever showing. */
+export function setStartHooks(hk: StartHooks) {
+  hooks = hk;
+}
+
 export function showStart(hk: StartHooks) {
   hooks = hk;
   const root = $("start");
