@@ -76,6 +76,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, [contenteditabl
 
 /* app shell */
 .app { display: grid; grid-template-rows: auto auto 1fr auto; height: 100vh; }
+/* Each part keeps its own row even when the notices bar is hidden. */
+.app > .topbar { grid-row: 1; } .app > .notices { grid-row: 2; } .app > .workspace { grid-row: 3; } .app > .statusbar { grid-row: 4; }
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 12px; background: var(--paper-2); border-bottom: 1px solid var(--line); }
 .tb-side, .tb-center { display: flex; align-items: center; gap: 8px; }
 .book-title { font-family: "Frank Ruhl Libre", serif; font-weight: 700; font-size: 15px; border: 0; background: none; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: var(--radius); padding: 2px 6px; }
