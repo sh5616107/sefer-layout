@@ -1573,3 +1573,127 @@ pub fn set_footnote(
     schedule(&app, &st.0);
     Ok(())
 }
+
+// ------------------------------------------------------------ local fitting
+
+/// The layout of the book as it is now (recomputed if an edit is pending).
+fn current_layout(b: &mut Book) -> Arc<crate::layout::Layout> {
+    match &b.layout {
+        Some(l) if l.gen == b.gen => l.clone(),
+        _ => b.relayout_now(),
+    }
+}
+
+#[derive(Serialize)]
+pub struct FitResult {
+    /// Tightness now set on the paragraph (0 = normal).
+    level: i8,
+    message: String,
+}
+
+/// Tightens (`dir` = -1) or loosens (`dir` = 1) one paragraph by the least
+/// amount that takes a line out of it or adds one.
+#[tauri::command]
+pub async fn fit_paragraph(par_id: String, dir: i8, app: AppHandle, st: State<'_, AppState>) -> Res<FitResult> {
+    let r = with_book(&st, |b| {
+        let lay = current_layout(b);
+        let level = crate::layout::fit_level(&b.root, &b.meta, &b.engine, &lay, &par_id, dir)?;
+        let label = if dir < 0 { "הורדת שורה" } else { "הוספת שורה" };
+        b.edit(label, |_, meta| {
+            if level == 0 {
+                meta.par_tight.remove(&par_id);
+            } else {
+                meta.par_tight.insert(par_id.clone(), level);
+            }
+        });
+        let how = match level {
+            0 => "הפסקה חזרה לריווח הרגיל".to_string(),
+            l if l < 0 => format!("הפסקה צומצמה ב-{} דרגות", -l),
+            l => format!("הפסקה רווחה ב-{l} דרגות"),
+        };
+        Ok(FitResult { level, message: format!("{label}: {how}.") })
+    })?;
+    schedule(&app, &st.0);
+    Ok(r)
+}
+
+/// Puts a paragraph back to normal spacing.
+#[tauri::command]
+pub fn reset_paragraph_fit(par_id: String, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        b.edit("ריווח רגיל לפסקה", |_, meta| {
+            meta.par_tight.remove(&par_id);
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+/// Tightness of the paragraphs that have one, by id.
+#[tauri::command]
+pub fn paragraph_fits(st: State<'_, AppState>) -> Res<HashMap<String, i8>> {
+    with_book(&st, |b| Ok(b.meta.par_tight.clone()))
+}
+
+#[derive(Serialize)]
+pub struct BalanceResult {
+    fixed: bool,
+    message: String,
+}
+
+/// Makes the columns of a page end together: first by tightening or
+/// loosening one paragraph on it, and if none works, by spreading the
+/// missing height over the page's spaces (`fill`).
+#[tauri::command]
+pub async fn fix_columns(page: usize, fill: bool, app: AppHandle, st: State<'_, AppState>) -> Res<BalanceResult> {
+    let r = with_book(&st, |b| {
+        let lay = current_layout(b);
+        let anchor = lay.page_first_par.get(page).cloned().flatten().ok_or("העמוד לא נמצא.")?;
+        if fill {
+            b.edit("מילוי עמוד", |_, meta| {
+                if !meta.page_fill.contains(&anchor) {
+                    meta.page_fill.push(anchor.clone());
+                }
+            });
+            return Ok(BalanceResult {
+                fixed: true,
+                message: "הרווח החסר חולק בין הפסקאות והשורות בעמוד הזה בלבד.".into(),
+            });
+        }
+        match crate::layout::solve_balance(&b.root, &b.meta, &b.engine, &lay, page) {
+            Some(fix) => {
+                b.edit("איזון טורים", |_, meta| {
+                    for (id, level, _) in &fix.changes {
+                        meta.par_tight.insert(id.clone(), *level);
+                    }
+                });
+                let list = fix
+                    .changes
+                    .iter()
+                    .map(|(_, level, text)| {
+                        let what = if *level < 0 { "צומצמה" } else { "רווחה" };
+                        format!("הפסקה \"{}…\" {what}", text.trim())
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                let message = if fix.remaining <= 2.0 {
+                    format!("{list}. העמוד תוקן.")
+                } else if fix.remaining >= 100.0 {
+                    format!("{list}. השורה הבודדת עדיין לא נפתרה לגמרי.")
+                } else {
+                    format!("{list}. נשאר הפרש של {:.0} נקודות; אפשר למלא את העמוד ברווח.", fix.remaining)
+                };
+                Ok(BalanceResult { fixed: true, message })
+            }
+            None => Ok(BalanceResult {
+                fixed: false,
+                message: "לא נמצאה פסקה שצמצום או ריווח קל שלה פותר את הבעיה בעמוד.".into(),
+            }),
+        }
+    })?;
+    if r.fixed {
+        schedule(&app, &st.0);
+    }
+    Ok(r)
+}

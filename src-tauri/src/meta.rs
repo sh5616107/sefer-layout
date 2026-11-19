@@ -125,6 +125,12 @@ pub struct UiMeta {
     pub last_page_count: usize,
     pub last_page: usize,
     pub toc_overrides: HashMap<String, String>,
+    /// Paragraph tightness, by paragraph id: negative tightens (to lose a
+    /// line), positive loosens (to gain one). One step = `layout::TIGHT_STEP`.
+    pub par_tight: HashMap<String, i8>,
+    /// Pages (by their first paragraph) whose short columns may take as much
+    /// extra space between lines and paragraphs as needed to end evenly.
+    pub page_fill: Vec<String>,
 }
 
 impl Default for UiMeta {
@@ -144,6 +150,8 @@ impl Default for UiMeta {
             last_page_count: 0,
             last_page: 0,
             toc_overrides: HashMap::new(),
+            par_tight: HashMap::new(),
+            page_fill: Vec::new(),
         }
     }
 }

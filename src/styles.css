@@ -340,3 +340,6 @@ body.readonly .float-top { display: none; }
 .char-btn:hover { border-color: var(--accent); background: var(--accent-soft); }
 .slider-num { width: 72px; }
 .bracket-rows { display: grid; gap: 6px; } .bracket-rows .chip { min-width: 52px; }
+.cards.four { grid-template-columns: repeat(4, 1fr); }
+.mg-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; margin-top: 8px; }
+.mg-field { display: flex; flex-direction: column; gap: 2px; } .mg-field .field.num { width: 80px; }

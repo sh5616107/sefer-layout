@@ -4,7 +4,7 @@ import { insertFootnote, notes } from "./notes";
 import { openCharPicker } from "./chars";
 import { pageSvg } from "./pages";
 import { emit, goTo, labelRange, mutate, on, pageOf, S } from "./state";
-import { $, confirmBox, h, kindNames, menu, modal, uniqueSvg } from "./ui";
+import { $, confirmBox, h, kindNames, menu, modal, toast, uniqueSvg } from "./ui";
 import { icon } from "./icons";
 
 let list: HTMLElement;
@@ -102,6 +102,10 @@ export function mountParts() {
     h("button", { class: "tool", title: "הוספת הערת שוליים (Ctrl+Alt+F)", text: "הערה", onmousedown: keep, onclick: () => void insertFootnote() }),
     h("button", { class: "tool", title: "בחירת תו, ניקוד וטעמים", text: "תו", onmousedown: keep, onclick: () => openCharPicker() }),
     h("button", { class: "tool", title: "חיפוש והחלפה (Ctrl+H)", "aria-label": "חיפוש והחלפה", onclick: () => emit("find") }, icon("search", 16)),
+    h("span", { class: "sep" }),
+    h("button", { class: "tool", title: "הורד שורה מהפסקה: צמצום קל של הריווח בפסקה הזאת בלבד", text: "−שורה", onmousedown: keep, onclick: () => void fitPar(-1) }),
+    h("button", { class: "tool", title: "הוסף שורה לפסקה: ריווח קל של הפסקה הזאת בלבד", text: "+שורה", onmousedown: keep, onclick: () => void fitPar(1) }),
+    h("button", { class: "tool", title: "החזר את הפסקה לריווח הרגיל", text: "ריווח רגיל", onmousedown: keep, onclick: () => void resetPar() }),
     h("span", { class: "grow" }),
     h("span", { class: "muted small", id: "word-count" }),
   );
@@ -113,6 +117,22 @@ export function mountParts() {
   on("goto", syncCurrent);
   on("current", syncCurrent);
   setTab(S.rightTab);
+}
+
+/** Takes a line out of (or adds one to) the paragraph at the caret. */
+async function fitPar(dir: -1 | 1) {
+  await editor.flushAll();
+  const id = editor.currentParId;
+  if (!id) return void toast("הצב את הסמן בתוך הפסקה");
+  const r = await mutate(call<{ level: number; message: string }>("fit_paragraph", { parId: id, dir }));
+  toast(r.message, { action: "בטל", onAction: () => emit("undo-request") });
+}
+
+async function resetPar() {
+  const id = editor.currentParId;
+  if (!id) return void toast("הצב את הסמן בתוך הפסקה");
+  await mutate(call("reset_paragraph_fit", { parId: id }));
+  toast("הפסקה חזרה לריווח הרגיל", { action: "בטל", onAction: () => emit("undo-request") });
 }
 
 function wordsOfPart(): string {

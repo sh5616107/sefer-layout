@@ -118,6 +118,12 @@ function item(d: Diag): HTMLElement {
       d.fix === "page_break" && d.status !== "waived"
         ? h("button", { class: "pill small primary", text: "החל הצעה", onclick: () => void applyFix(d) })
         : null,
+      d.fix === "balance" && d.status !== "waived"
+        ? h("button", { class: "pill small primary", text: "תקן", title: "חפש פסקה בעמוד לצמצום או לריווח קל", onclick: (e: Event) => void balance(d, e.currentTarget as HTMLButtonElement) })
+        : null,
+      d.fix === "balance" && d.code === "COLUMN_BALANCE_DELTA_EXCEEDED" && d.status !== "waived"
+        ? h("button", { class: "pill small", text: "מלא ברווח", title: "חלק את ההפרש בין השורות והפסקאות בעמוד הזה בלבד", onclick: () => void fillPage(d) })
+        : null,
       d.status !== "waived"
         ? h("button", { class: "pill small", text: "אשר כמו שזה", onclick: () => waiveDialog([d]) })
         : h("button", { class: "pill small", text: "בטל אישור", onclick: async () => { await mutate(call("unwaive", { id: d.id })); } }),
@@ -133,6 +139,26 @@ async function applyFix(d: Diag) {
     await mutate(call("set_page_break", { partId: d.part_id, parId: d.anchor, on: true }));
     toast("הוחל: העמוד יתחיל לפני הכותרת", { action: "בטל", onAction: () => emit("undo-request") });
   }
+}
+
+/** Lets the program find paragraphs on the page to tighten or loosen. */
+async function balance(d: Diag, btn: HTMLButtonElement) {
+  btn.disabled = true;
+  btn.textContent = "מחפש…";
+  try {
+    const r = await mutate(call<{ fixed: boolean; message: string }>("fix_columns", { page: d.page, fill: false }));
+    if (r.fixed) toast(r.message, { action: "בטל", onAction: () => emit("undo-request"), ms: 9000 });
+    else if (d.code === "COLUMN_BALANCE_DELTA_EXCEEDED") toast(r.message, { action: "מלא ברווח", onAction: () => void fillPage(d), ms: 9000 });
+    else toast(r.message, { ms: 9000 });
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "תקן";
+  }
+}
+
+async function fillPage(d: Diag) {
+  const r = await mutate(call<{ fixed: boolean; message: string }>("fix_columns", { page: d.page, fill: true }));
+  toast(r.message, { action: "בטל", onAction: () => emit("undo-request") });
 }
 
 export function waiveDialog(items: Diag[]) {

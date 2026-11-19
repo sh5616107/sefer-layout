@@ -142,6 +142,9 @@ impl ParagraphLayoutCache {
             if let Some(fi) = patch.first_line_indent_pt {
                 fi.to_bits().hash(&mut hasher);
             }
+            if let Some(t) = patch.tracking_em {
+                t.to_bits().hash(&mut hasher);
+            }
             if let Some(is) = patch.indent_start_pt {
                 is.to_bits().hash(&mut hasher);
             }

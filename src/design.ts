@@ -231,14 +231,33 @@ function stepPage(b: HTMLElement) {
     ["רחבים", [26, 28, 28, 22]],
   ];
   const k = d.page_w / 170;
-  const mg = h("div", { class: "cards three" });
+  const mg = h("div", { class: "cards four" });
+  let preset = false;
   for (const [n, [t, bt, i, o]] of margins) {
-    const sel = Math.abs(d.margin_top - t * k) < 1.5 && Math.abs(d.margin_inner - i * k) < 1.5;
+    const sel =
+      Math.abs(d.margin_top - t * k) < 0.05 && Math.abs(d.margin_bottom - bt * k) < 0.05 &&
+      Math.abs(d.margin_inner - i * k) < 0.05 && Math.abs(d.margin_outer - o * k) < 0.05;
+    preset ||= sel;
     mg.append(
       card(n, "", sel, () => setD({ margin_top: round1(t * k), margin_bottom: round1(bt * k), margin_inner: round1(i * k), margin_outer: round1(o * k) }, "שוליים", true), marginVis(t / 30, i / 30, o / 30, bt / 30)),
     );
   }
-  b.append(h("div", { class: "lbl", text: "שוליים" }), mg);
+  // Custom: any four values, typed exactly.
+  const fields = h("div", { class: "mg-fields" });
+  const fieldsOf: [keyof Design, string][] = [["margin_top", "עליון"], ["margin_bottom", "תחתון"], ["margin_inner", "פנימי (כריכה)"], ["margin_outer", "חיצוני"]];
+  for (const [key, label] of fieldsOf) {
+    const v = d[key] as number;
+    const inp = h("input", { class: "field num", type: "number", step: "any", min: "0", value: String(round2(v)), "aria-label": `שוליים ${label}` }) as HTMLInputElement;
+    inp.addEventListener("change", () => {
+      const n = Number(inp.value.replace(",", "."));
+      const max = (key === "margin_top" || key === "margin_bottom" ? D().page_h : D().page_w) / 3;
+      if (!inp.value.trim() || isNaN(n) || n < 0 || n > max) return void (inp.value = String(round2(D()[key] as number)));
+      setD({ [key]: round2(n) } as Partial<Design>, "שוליים", true);
+    });
+    fields.append(h("label", { class: "mg-field" }, h("span", { class: "small", text: label }), h("span", { class: "row" }, inp, h("span", { class: "muted small", text: "מ״מ" }))));
+  }
+  mg.append(card("מותאם אישית", "", !preset, () => (fields.querySelector("input") as HTMLInputElement | null)?.focus(), marginVis(d.margin_top / d.page_h * 4, d.margin_inner / d.page_w * 4, d.margin_outer / d.page_w * 4, d.margin_bottom / d.page_h * 4)));
+  b.append(h("div", { class: "lbl", text: "שוליים" }), mg, fields);
   const cols = h("div", { class: "cards three" });
   for (const n of [1, 2, 3]) cols.append(card(n === 1 ? "טור אחד" : n === 2 ? "שני טורים" : "שלושה טורים", "", d.columns === n, () => setD({ columns: n }, "מספר טורים", true), colsVis(n)));
   b.append(h("div", { class: "lbl", text: "טורים בגוף הספר" }), cols);

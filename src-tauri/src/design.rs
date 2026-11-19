@@ -266,9 +266,9 @@ impl Design {
         if self.opening == "window" {
             let n = self.dropcap_lines.clamp(2, 5);
             opening.hang_first_word_lines = n;
-            // The first line and its window never part: a column or page may not
-            // end after the first line, and may not begin inside the window.
-            opening.orphan_control = n;
+            // A column never ends on the opening or inside its window: the
+            // first line, the window and at least one full line stay together.
+            opening.orphan_control = n + 1;
             opening.widow_control = 2;
         }
 

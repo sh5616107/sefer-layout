@@ -728,7 +728,16 @@ impl TypesettingEngine {
         let mut fonts: Vec<String> = Vec::new();
         let space_font = font_slot(&mut fonts, session.family_of(session.space_choice()));
         let space_gid = session.space_glyph_id().unwrap_or(3);
-        let base_space = font_size * SPACE_EM;
+        // Paragraph tightness (to gain or lose a line): letter spacing in em,
+        // with the word space scaled ten times as much (-0.01em = 10% less).
+        let tracking_em = paragraph
+            .style_patches
+            .iter()
+            .filter_map(|p| p.tracking_em)
+            .next_back()
+            .unwrap_or(0.0)
+            .clamp(-0.05, 0.05);
+        let base_space = font_size * SPACE_EM * (1.0 + tracking_em * 10.0).clamp(0.5, 1.5);
 
         // Map byte offsets to active span index (if paragraph.spans is non-empty)
         let span_at_byte: Vec<Option<usize>> = if paragraph.spans.is_empty() {
@@ -869,6 +878,15 @@ impl TypesettingEngine {
                 for g in &mut run.glyphs {
                     g.cluster += run_start as u32;
                     g.y_offset += baseline_shift;
+                }
+                if tracking_em != 0.0 {
+                    let t = tracking_em * run_font_size;
+                    for g in &mut run.glyphs {
+                        if g.x_advance > 0.0 {
+                            g.x_advance += t;
+                            run.total_width_pt += t;
+                        }
+                    }
                 }
                 let resolved_family_owned: Option<String> = if let Some(sp) = span_opt {
                     let is_bold_span = sp.format.font_weight.is_some_and(|w| w >= 600);

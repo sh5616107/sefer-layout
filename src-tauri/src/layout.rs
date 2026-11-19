@@ -311,6 +311,19 @@ fn prepare(doc: &mut DocumentRoot, meta: &UiMeta) {
             }
         }
     }
+    if !meta.par_tight.is_empty() {
+        for sec in doc.sections.iter_mut() {
+            for flow in sec.flows.iter_mut() {
+                for p in flow.paragraphs.iter_mut() {
+                    if let Some(&k) = meta.par_tight.get(&p.id.to_string()) {
+                        if k != 0 {
+                            p.style_patches.push(StylePatch { tracking_em: Some(f32::from(k) * TIGHT_STEP), ..Default::default() });
+                        }
+                    }
+                }
+            }
+        }
+    }
     for (i, sec) in doc.sections.iter_mut().enumerate() {
         let pm: PartMeta = meta.parts.get(&sec.id.to_string()).cloned().unwrap_or_default();
         let cols = if pm.columns > 0 {
@@ -493,7 +506,7 @@ fn layout_once(
     align_window_lines(&mut pages, &doc);
     add_note_rules(&mut pages, meta, engine);
     settle_drop_caps(&mut pages, usize::from(meta.design.dropcap_lines.clamp(2, 5)));
-    balance_columns(&mut pages);
+    balance_columns(&mut pages, &meta.page_fill);
 
     let page_first_par: Vec<Option<String>> = pages
         .iter()
@@ -834,15 +847,16 @@ fn add_note_rules(pages: &mut [PageLayoutBox], meta: &UiMeta, engine: &Typesetti
 /// height as a little extra space between paragraphs, then between lines, and
 /// every change is capped so the page does not look stretched. What cannot be
 /// absorbed stays reported as a warning.
-fn balance_columns(pages: &mut [PageLayoutBox]) {
+fn balance_columns(pages: &mut [PageLayoutBox], fill: &[String]) {
     use std::collections::BTreeMap;
-    const PARA_GAP_CAP: f32 = 6.0;
-    const LINE_GAP_CAP: f32 = 1.0;
     let bottom_of = |f: &TextFrameBox| f.lines.last().map(|l| f.rect.y + l.baseline_y);
     for p in pages.iter_mut() {
         if !p.diagnostics.iter().any(|d| d.code == "COLUMN_BALANCE_DELTA_EXCEEDED") {
             continue;
         }
+        // A page the user asked to fill takes as much space as it needs.
+        let filled = page_pars(p).first().is_some_and(|id| fill.contains(&id.to_string()));
+        let (para_gap_cap, line_gap_cap) = if filled { (60.0f32, 6.0f32) } else { (6.0, 1.0) };
         let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (i, f) in p.frames.iter().enumerate() {
             if let Some(pos) = f.frame_id.find("_col_") {
@@ -868,14 +882,14 @@ fn balance_columns(pages: &mut [PageLayoutBox]) {
                 let mut left = delta;
                 let para_gaps: Vec<usize> = (1..n).filter(|&j| lines[j].paragraph_id != lines[j - 1].paragraph_id).collect();
                 if !para_gaps.is_empty() {
-                    let per = (left / para_gaps.len() as f32).min(PARA_GAP_CAP);
+                    let per = (left / para_gaps.len() as f32).min(para_gap_cap);
                     for &j in &para_gaps {
                         extra[j] += per;
                     }
                     left -= per * para_gaps.len() as f32;
                 }
                 if left > 0.01 && n > 1 {
-                    let per = (left / (n - 1) as f32).min(LINE_GAP_CAP);
+                    let per = (left / (n - 1) as f32).min(line_gap_cap);
                     for e in extra.iter_mut().skip(1) {
                         *e += per;
                     }
@@ -1197,13 +1211,13 @@ fn diagnose(
             let (title, suggestion, fix) = match d.code.as_str() {
                 "COLUMN_BALANCE_DELTA_EXCEEDED" => (
                     "הטורים לא מסתיימים באותו גובה",
-                    "אפשר להתיר מרווח מילים גדול יותר בעמוד, או להעביר שורה לעמוד הקודם.",
-                    "none",
+                    "התוכנה תחפש פסקה בעמוד שאפשר לצמצם או לרווח מעט כדי שהטורים יסתיימו יחד.",
+                    "balance",
                 ),
                 "COLUMN_WIDOW_ORPHAN_RELAXED" => (
                     "שורה בודדת בראש או בסוף טור",
-                    "המנוע התיר שורה בודדת כדי לאזן את הטורים. אפשר לאשר, או לערוך את הטקסט.",
-                    "none",
+                    "התוכנה תחפש פסקה בעמוד או בעמוד שלפניו שאפשר לצמצם או לרווח מעט כדי שהשורה לא תישאר לבד.",
+                    "balance",
                 ),
                 _ => ("בעיית עימוד", "בדוק את העמוד.", "none"),
             };
@@ -1423,4 +1437,258 @@ fn apply_waivers(diags: &mut [DiagItem], meta: &UiMeta, doc: &DocumentRoot) {
 
 pub fn count_flow_type(doc: &DocumentRoot, t: FlowType) -> usize {
     doc.sections.iter().flat_map(|s| s.flows.iter()).filter(|f| f.flow_type == t).count()
+}
+
+// ------------------------------------------------------------ local fitting
+
+/// One step of paragraph tightness, in em of letter spacing; word spaces
+/// change ten times as much (see the engine's `tracking_em`).
+pub const TIGHT_STEP: f32 = 0.004;
+/// Furthest a paragraph may be tightened or loosened, in steps.
+pub const TIGHT_MAX: i8 = 5;
+
+/// The document as the engine sees it, to measure single paragraphs.
+fn prepared(root: &DocumentRoot, meta: &UiMeta) -> DocumentRoot {
+    let mut doc = root.clone();
+    prepare(&mut doc, meta);
+    let _ = prepare_footnotes(&mut doc, meta, None);
+    doc
+}
+
+fn find_par<'a>(doc: &'a DocumentRoot, id: &str) -> Option<&'a ParagraphNode> {
+    doc.sections
+        .iter()
+        .flat_map(|s| s.flows.iter())
+        .flat_map(|f| f.paragraphs.iter())
+        .find(|p| p.id.to_string() == id)
+}
+
+/// Width of the column a paragraph is set in.
+fn par_width(lay: &Layout, id: &str) -> Option<f32> {
+    lay.pages.iter().flat_map(|p| p.frames.iter()).find_map(|f| {
+        f.lines
+            .iter()
+            .any(|l| l.paragraph_id.is_some_and(|p| p.to_string() == id))
+            .then_some(f.rect.width)
+    })
+}
+
+/// Lines the paragraph takes at `width` with tightness `k`.
+fn par_lines(engine: &TypesettingEngine, doc: &DocumentRoot, id: &str, width: f32, k: i8) -> Option<usize> {
+    let mut p = find_par(doc, id)?.clone();
+    p.style_patches.retain(|sp| sp.tracking_em.is_none());
+    if k != 0 {
+        p.style_patches.push(StylePatch { tracking_em: Some(f32::from(k) * TIGHT_STEP), ..Default::default() });
+    }
+    let style = p.effective_style(&doc.paragraph_styles);
+    let family = engine.font_manager.face_for(&style.font_family, style.font_weight);
+    let lines = engine.typeset_paragraph_shaped_with_style(
+        &p,
+        Some(&style),
+        &family,
+        &tok_typeset::knuth_plass::MeasureProfile::uniform(width),
+        style.font_size_pt,
+        style.line_height_pt,
+    );
+    Some(lines.len())
+}
+
+/// The smallest change of tightness, in the direction of `dir`, that makes
+/// the paragraph one line shorter (`dir` < 0) or longer (`dir` > 0).
+fn fit_level_in(engine: &TypesettingEngine, doc: &DocumentRoot, meta: &UiMeta, width: f32, id: &str, dir: i8) -> Option<i8> {
+    let cur = meta.par_tight.get(id).copied().unwrap_or(0);
+    let base = par_lines(engine, doc, id, width, cur)?;
+    let mut k = cur;
+    loop {
+        k += dir.signum();
+        if k.abs() > TIGHT_MAX {
+            return None;
+        }
+        let n = par_lines(engine, doc, id, width, k)?;
+        if (dir < 0 && n < base) || (dir > 0 && n > base) {
+            return Some(k);
+        }
+    }
+}
+
+/// Tightness level that takes one line out of (or adds one to) a paragraph.
+pub fn fit_level(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine, lay: &Layout, id: &str, dir: i8) -> Result<i8, String> {
+    if dir < 0 && find_par(root, id).is_some_and(|p| heading_depth(&p.style_id).is_some()) {
+        return Err("אי אפשר לצמצם כותרת.".into());
+    }
+    let width = par_width(lay, id).ok_or("הפסקה לא נמצאה בעימוד.")?;
+    let doc = prepared(root, meta);
+    fit_level_in(engine, &doc, meta, width, id, dir).ok_or_else(|| {
+        if dir < 0 {
+            "אי אפשר להוריד שורה מהפסקה הזאת בלי לצופף אותה יותר מדי.".to_string()
+        } else {
+            "אי אפשר להוסיף שורה לפסקה הזאת בלי לרווח אותה יותר מדי.".to_string()
+        }
+    })
+}
+
+pub struct BalanceFix {
+    /// Paragraph id, new tightness, start of its text.
+    pub changes: Vec<(String, i8, String)>,
+    /// Difference left between the column bottoms, in points.
+    pub remaining: f32,
+}
+
+/// Largest difference between column bottoms on a page, in points.
+fn page_delta(lay: &Layout, page: usize) -> f32 {
+    use std::collections::BTreeMap;
+    let Some(p) = lay.pages.get(page) else { return 0.0 };
+    let mut groups: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+    for f in &p.frames {
+        if let (Some(pos), Some(l)) = (f.frame_id.find("_col_"), f.lines.last()) {
+            groups.entry(f.frame_id[..pos].to_string()).or_default().push(f.rect.y + l.baseline_y);
+        }
+    }
+    groups
+        .values()
+        .filter(|v| v.len() > 1)
+        .map(|v| v.iter().cloned().fold(f32::MIN, f32::max) - v.iter().cloned().fold(f32::MAX, f32::min))
+        .fold(0.0, f32::max)
+}
+
+const LONE_LINE: &str = "COLUMN_WIDOW_ORPHAN_RELAXED";
+
+/// Open problems other than the one being fixed (`code` on `page`).
+fn other_problems(lay: &Layout, page: usize, code: &str) -> usize {
+    lay.diags
+        .iter()
+        .filter(|d| d.status != "waived" && (d.severity == "error" || d.severity == "warning" || d.code == LONE_LINE))
+        .filter(|d| !(d.page == page && d.code == code))
+        .count()
+}
+
+/// Open problems on pages other than `page`.
+fn problems_off_page(lay: &Layout, page: usize) -> usize {
+    lay.diags
+        .iter()
+        .filter(|d| d.status != "waived" && (d.severity == "error" || d.severity == "warning" || d.code == LONE_LINE))
+        .filter(|d| d.page != page)
+        .count()
+}
+
+/// How far a page is from fixed (0 = fixed). For uneven columns, the gap
+/// between their bottoms. For a lone line, 100 while it is there, plus the
+/// lines left on the page when it is the last one (fewer is better: it can
+/// disappear altogether).
+fn page_score(lay: &Layout, page: usize, lone: bool) -> f32 {
+    if !lone {
+        return page_delta(lay, page);
+    }
+    let Some(p) = lay.pages.get(page) else { return 0.0 };
+    let present = lay.diags.iter().any(|d| d.page == page && d.code == LONE_LINE && d.status != "waived");
+    let last = page + 1 == lay.pages.len();
+    let lines: usize = if last { p.frames.iter().filter(|f| f.frame_id.contains("_col_")).map(|f| f.lines.len()).sum() } else { 0 };
+    // Once the line is no longer alone, the columns must still end together.
+    if present { 100.0 + lines as f32 } else { page_delta(lay, page) }
+}
+
+/// Makes a page's columns end together by tightening or loosening a few
+/// paragraphs on it (up to three), each by the least amount that changes its
+/// line count. Each round keeps the change that narrows the gap most without
+/// new problems or new pages. Paragraphs whose last line is short are tried
+/// for tightening first, nearly full ones for loosening.
+pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine, lay: &Layout, page: usize) -> Option<BalanceFix> {
+    const ROUNDS: usize = 4;
+    const TRIALS: usize = 12;
+    lay.pages.get(page)?;
+    // A lone line is fixed from this page and the one before it.
+    let lone = lay.diags.iter().any(|d| d.page == page && d.code == LONE_LINE && d.status != "waived")
+        && !lay.diags.iter().any(|d| d.page == page && d.code == "COLUMN_BALANCE_DELTA_EXCEEDED" && d.status != "waived");
+    let first_page = if lone { page.saturating_sub(1) } else { page };
+    let code = if lone { LONE_LINE } else { "COLUMN_BALANCE_DELTA_EXCEEDED" };
+    let base_problems = other_problems(lay, page, code);
+    let base_off = problems_off_page(lay, page);
+    // Best state so far that is clean apart from what is left of the problem.
+    let mut best_valid: Option<(Vec<(String, i8, String)>, f32)> = None;
+    let mut cur_meta = meta.clone();
+    let mut cur_lay: Option<Layout> = None;
+    let mut delta = page_score(lay, page, lone);
+    let mut changes: Vec<(String, i8, String)> = Vec::new();
+    for _ in 0..ROUNDS {
+        if delta <= 2.0 {
+            break;
+        }
+        let l = cur_lay.as_ref().unwrap_or(lay);
+        // Each paragraph with a line on this page, with how full its last line is.
+        let mut order: Vec<NodeId> = Vec::new();
+        let mut fill_of: HashMap<NodeId, f32> = HashMap::new();
+        let mut on_page: HashSet<NodeId> = HashSet::new();
+        for (pi, p) in l.pages.iter().enumerate().skip(first_page).take(page - first_page + 2) {
+            for f in p.frames.iter().filter(|f| f.frame_id.contains("_col_")) {
+                for ln in &f.lines {
+                    let Some(pid) = ln.paragraph_id else { continue };
+                    if pi >= first_page && pi <= page {
+                        on_page.insert(pid);
+                    }
+                    if !order.contains(&pid) {
+                        order.push(pid);
+                    }
+                    let (a, b) = ln
+                        .glyphs
+                        .iter()
+                        .filter(|g| g.character != Some(' '))
+                        .fold((f32::MAX, f32::MIN), |(a, b), g| (a.min(g.x), b.max(g.x + g.width)));
+                    fill_of.insert(pid, if b > a { (b - a) / f.rect.width.max(1.0) } else { 0.0 });
+                }
+            }
+        }
+        let cands: Vec<(String, f32)> = order
+            .iter()
+            .filter(|id| on_page.contains(id))
+            .map(|id| (id.to_string(), fill_of.get(id).copied().unwrap_or(0.5)))
+            .filter(|(id, _)| find_par(root, id).is_some_and(|p| heading_depth(&p.style_id).is_none()))
+            .collect();
+        let mut tighten = cands.clone();
+        tighten.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut loosen = cands;
+        loosen.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut trials: Vec<(String, i8)> = Vec::new();
+        for i in 0..tighten.len() {
+            trials.push((tighten[i].0.clone(), -1));
+            trials.push((loosen[i].0.clone(), 1));
+        }
+        let doc = prepared(root, &cur_meta);
+        let mut best: Option<(f32, String, i8, Layout)> = None;
+        let mut tried = 0;
+        for (id, dir) in trials {
+            if tried >= TRIALS {
+                break;
+            }
+            let Some(width) = par_width(l, &id) else { continue };
+            let Some(level) = fit_level_in(engine, &doc, &cur_meta, width, &id, dir) else { continue };
+            tried += 1;
+            let mut m2 = cur_meta.clone();
+            m2.par_tight.insert(id.clone(), level);
+            let lay2 = compute_layout(root, &m2, engine, 0);
+            if lay2.pages.len() > lay.pages.len() || problems_off_page(&lay2, page) > base_off {
+                continue;
+            }
+            let d2 = page_score(&lay2, page, lone);
+            if d2 + 0.5 < delta && best.as_ref().is_none_or(|b| d2 < b.0) {
+                let done = d2 <= 2.0;
+                best = Some((d2, id, level, lay2));
+                if done {
+                    break;
+                }
+            }
+        }
+        let Some((d2, id, level, lay2)) = best else { break };
+        cur_meta.par_tight.insert(id.clone(), level);
+        let text = find_par(root, &id).map(|p| p.text.chars().take(30).collect()).unwrap_or_default();
+        changes.retain(|c| c.0 != id);
+        changes.push((id, level, text));
+        delta = d2;
+        // On the way, the page itself may get worse in another way (one line
+        // left after pulling one back); only a clean state is offered.
+        if other_problems(&lay2, page, code) <= base_problems && best_valid.as_ref().is_none_or(|b| d2 < b.1) {
+            best_valid = Some((changes.clone(), d2));
+        }
+        cur_lay = Some(lay2);
+    }
+    best_valid.map(|(changes, remaining)| BalanceFix { changes, remaining })
 }
