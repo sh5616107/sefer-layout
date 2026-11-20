@@ -375,6 +375,7 @@ function openingControls(b: HTMLElement) {
 }
 
 // 4. headings
+let headLevel = 0;
 function stepHeads(b: HTMLElement) {
   const d = D();
   const styles: [string, string, Partial<Design>][] = [
@@ -384,15 +385,42 @@ function stepHeads(b: HTMLElement) {
   ];
   const grid = h("div", { class: "cards three" });
   for (const [n, sub, patch] of styles) {
-    const sel = d.head_align === patch.head_align && d.head_sizes[0] === (patch.head_sizes as number[])[0];
+    const sel = !d.head_aligns.some(Boolean) && d.head_align === patch.head_align && d.head_sizes[0] === (patch.head_sizes as number[])[0];
     const vis = h("div", { class: "head-vis", style: { textAlign: patch.head_align === "center" ? "center" : "right", fontSize: `${(patch.head_sizes as number[])[0] * 0.7}px` } }, "פרק א׳");
-    grid.append(card(n, sub, sel, () => setD(patch, "סגנון כותרות", true), vis));
+    // A preset sets every level alike: per-level choices are cleared.
+    grid.append(card(n, sub, sel, () => setD({ ...patch, head_aligns: [], head_fonts: [], head_bold: [] }, "סגנון כותרות", true), vis));
   }
+  const i = headLevel;
+  const names = ["כותרת 1 (פרק)", "כותרת 2", "כותרת 3", "כותרת 4"];
+  // The value of a per-level list, falling back to the book-wide one.
+  const at = <T>(list: T[], fallback: T) => (i < list.length && list[i] !== "" && list[i] !== undefined ? list[i] : fallback);
+  const setAt = <K extends "head_aligns" | "head_fonts" | "head_bold" | "head_span">(key: K, fallback: Design[K][number], v: Design[K][number], label: string, redraw = true) => {
+    const list = D()[key] as unknown[];
+    const cur = [0, 1, 2, 3].map((k) => (k < list.length && list[k] !== "" ? list[k] : fallback));
+    cur[i] = v;
+    setD({ [key]: cur } as Partial<Design>, label, redraw);
+  };
+  const setNum = (key: "head_sizes" | "head_space_before" | "head_space_after", v: number, label: string) => {
+    const cur = [...D()[key]];
+    cur[i] = v;
+    setD({ [key]: cur } as Partial<Design>, label);
+  };
+  const align = at(d.head_aligns, d.head_align);
   b.append(
     grid,
-    slider("גודל כותרת פרק", 11, 32, 0.5, d.head_sizes[0], (v) => `${v} נק׳`, (v) => setD({ head_sizes: [v, ...D().head_sizes.slice(1)] }, "גודל כותרת"), "נק׳"),
-    slider("רווח מעל כותרת פרק", 0, 80, 1, d.head_space_before[0], (v) => `${v} נק׳`, (v) => setD({ head_space_before: [v, ...D().head_space_before.slice(1)] }, "רווח כותרת"), "נק׳"),
-    toggle("כל פרק מתחיל בעמוד חדש", d.chapter_new_page, (v) => setD({ chapter_new_page: v }, "פרק בעמוד חדש", true)),
+    h("div", { class: "lbl", text: "עיצוב לכל רמת כותרת" }),
+    segmented(names.map((n, k) => [String(k), n] as [string, string]), String(i), (v) => { headLevel = Number(v); draw(); }),
+    h("div", { class: "head-level" },
+      fontSelect("גופן", at(d.head_fonts, d.head_font), (v) => setAt("head_fonts", d.head_font, v, "גופן כותרת")),
+      slider("גודל", 8, 40, 0.5, d.head_sizes[i], (v) => `${v} נק׳`, (v) => setNum("head_sizes", v, "גודל כותרת"), "נק׳"),
+      h("div", { class: "lbl", text: "יישור" }),
+      segmented([["right", "ימין"], ["center", "מרכז"], ["left", "שמאל"]], align, (v) => setAt("head_aligns", d.head_align, v, "יישור כותרת")),
+      toggle("מודגשת", at(d.head_bold, true), (v) => setAt("head_bold", true, v, "הדגשת כותרת")),
+      slider("רווח מעל", 0, 80, 1, d.head_space_before[i], (v) => `${v} נק׳`, (v) => setNum("head_space_before", v, "רווח כותרת"), "נק׳"),
+      slider("רווח מתחת", 0, 40, 0.5, d.head_space_after[i], (v) => `${v} נק׳`, (v) => setNum("head_space_after", v, "רווח כותרת"), "נק׳"),
+      toggle("לרוחב כל הטורים (טור אחד מעל הטקסט)", at(d.head_span, i === 0), (v) => setAt("head_span", false, v, "כותרת לרוחב העמוד")),
+      i === 0 ? toggle("כל פרק מתחיל בעמוד חדש", d.chapter_new_page, (v) => setD({ chapter_new_page: v }, "פרק בעמוד חדש", true)) : null,
+    ),
   );
 }
 

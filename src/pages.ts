@@ -1,6 +1,6 @@
 import { call, PageInfo } from "./api";
 import { emit, goTo, on, S, View } from "./state";
-import { insertFootnote } from "./notes";
+import { insertFootnote, notes } from "./notes";
 import { openCharPicker } from "./chars";
 import { editor } from "./editor";
 import { icon } from "./icons";
@@ -96,6 +96,15 @@ export function mountPages() {
   });
   on("busy", syncBadge);
   on("structure", syncBadge);
+  on("caret", (d: { parId: string; offset: number }) => {
+    caretAt = { parId: d.parId, offset: d.offset ?? 0 };
+    void updateCaret();
+  });
+  on("layout", () => void updateCaret());
+  on("page-drawn", () => drawCaret());
+  // The cursor on the page blinks only while the text has the focus.
+  document.addEventListener("focusin", () => drawCaret());
+  document.addEventListener("focusout", () => setTimeout(drawCaret, 0));
   let raf = 0;
   new ResizeObserver(() => {
     if (!S.fit) return;
@@ -196,7 +205,8 @@ function pageEl(info: PageInfo, scale: number, opts: { lazy?: boolean; label?: b
     void fill(el, info.index);
   }
   if (info.errors) el.append(h("div", { class: "mark-tick", title: `${info.errors} שגיאות בעמוד`, text: "!" }));
-  el.addEventListener("click", () => {
+  el.addEventListener("click", (e) => {
+    if (S.view !== "grid" && !info.blank) void clickText(e, el, info.index);
     if (S.view === "grid") {
       S.view = "spread";
       S.fit = true;
@@ -321,4 +331,63 @@ export function showPreview(pages: [number, number, string][], label: string) {
 export function hidePreview() {
   previewLayer.hidden = true;
   previewLayer.replaceChildren();
+}
+
+
+// ---------------------------------------------------------------------------
+// The text cursor, drawn on the page where the editor's cursor stands.
+
+let caretAt: { parId: string; offset: number } | null = null;
+let caretBox: { page: number; x: number; y: number; h: number } | null = null;
+let caretSeq = 0;
+
+async function updateCaret() {
+  if (!caretAt || !S.lay?.ready) return drawCaret();
+  const my = ++caretSeq;
+  try {
+    const b = await call<typeof caretBox>("caret_box", { parId: caretAt.parId, offset: caretAt.offset });
+    if (my !== caretSeq) return;
+    caretBox = b;
+  } catch {
+    caretBox = null;
+  }
+  drawCaret();
+}
+
+function drawCaret() {
+  document.querySelectorAll(".page-caret").forEach((c) => c.remove());
+  const b = caretBox;
+  if (!b || S.view === "grid") return;
+  const page = stage?.querySelector<HTMLElement>(`.page[data-index="${b.page}"]`);
+  if (!page) return;
+  const k = page.clientWidth / (S.lay?.pages[b.page]?.width || 1);
+  const active = !!document.activeElement?.closest(".blk-text, .fn-text");
+  page.append(
+    h("div", {
+      class: "page-caret" + (active ? " live" : ""),
+      style: { left: `${b.x * k}px`, top: `${b.y * k}px`, height: `${Math.max(6, b.h * k)}px` },
+    }),
+  );
+}
+
+/** A click on the text of a page puts the editor's cursor there. */
+async function clickText(e: MouseEvent, el: HTMLElement, index: number) {
+  if (S.mode !== "normal") return;
+  const r = el.getBoundingClientRect();
+  const k = r.width / (S.lay?.pages[index]?.width || 1);
+  const spot = await call<{ part_id: string; par_id: string; offset: number; note: boolean } | null>("hit_text", {
+    page: index,
+    x: (e.clientX - r.left) / k,
+    y: (e.clientY - r.top) / k,
+  });
+  if (!spot) return;
+  const parts = await import("./parts");
+  if (S.part !== spot.part_id) parts.selectPart(spot.part_id, false);
+  if (S.rightTab !== "text") parts.setTab("text");
+  const place = () => (spot.note ? notes.placeCaret(spot.par_id, spot.offset) : editor.placeCaret(spot.par_id, spot.offset));
+  if (!place()) {
+    await parts.reloadEditor();
+    if (spot.note) await notes.load(S.part);
+    place();
+  }
 }

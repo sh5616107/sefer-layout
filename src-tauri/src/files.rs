@@ -114,6 +114,7 @@ pub fn open_path(path: &Path, catalog: &[crate::fonts::FontEntry]) -> Result<Ope
     let mut families: Vec<String> = root.paragraph_styles.iter().map(|s| s.font_family.clone()).collect();
     families.push(m.design.body_font.clone());
     families.push(m.design.head_font.clone());
+    families.extend(m.design.head_fonts.iter().filter(|f| !f.is_empty()).cloned());
     families.sort();
     families.dedup();
     let (stamps, missing) = crate::fonts::ensure(&mut fonts, catalog, &families);

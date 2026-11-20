@@ -146,7 +146,13 @@ async function balance(d: Diag, btn: HTMLButtonElement) {
   btn.disabled = true;
   btn.textContent = "מחפש…";
   try {
-    const r = await mutate(call<{ fixed: boolean; message: string }>("fix_columns", { page: d.page, fill: false }));
+    // Only a found fix changes the book: otherwise no layout follows, and the
+    // page would wait for one forever.
+    const r = await call<{ fixed: boolean; message: string }>("fix_columns", { page: d.page, fill: false }).catch((e) => {
+      toast((e as Error).message, { error: true });
+      throw e;
+    });
+    if (r.fixed) await mutate(Promise.resolve(r));
     if (r.fixed) toast(r.message, { action: "בטל", onAction: () => emit("undo-request"), ms: 9000 });
     else if (d.code === "COLUMN_BALANCE_DELTA_EXCEEDED") toast(r.message, { action: "מלא ברווח", onAction: () => void fillPage(d), ms: 9000 });
     else toast(r.message, { ms: 9000 });

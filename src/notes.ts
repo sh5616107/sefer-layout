@@ -1,6 +1,6 @@
 import { call, FootnoteInfo } from "./api";
-import { editor, readText, renderText } from "./editor";
-import { mutate, on, S } from "./state";
+import { caretOffsetIn, editor, readText, renderText, setCaret } from "./editor";
+import { emit, mutate, on, S } from "./state";
 import { debounce, h, toast } from "./ui";
 
 /** Footnotes of the part being edited (spec 3.1a): a reference in the text is
@@ -18,6 +18,26 @@ class NotesPanel {
   constructor() {
     this.list = h("div", { class: "fn-list" });
     this.el = h("div", { class: "fn-panel" }, h("div", { class: "fn-head strong", text: "הערות בחלק" }), this.list);
+    // The cursor in a note is shown on the page too.
+    const report = debounce(() => {
+      const t = document.activeElement as HTMLElement | null;
+      if (!t || !this.list.contains(t) || !t.classList.contains("fn-text")) return;
+      const id = (t.closest(".fn-item") as HTMLElement | null)?.dataset.id;
+      if (id) emit("caret", { parId: id, offset: caretOffsetIn(t) });
+    }, 250);
+    document.addEventListener("selectionchange", () => {
+      if (this.list.contains(document.activeElement)) report();
+    });
+  }
+
+  /** Puts the cursor `offset` characters into a note of the open part. */
+  placeCaret(id: string, offset: number): boolean {
+    const t = this.list.querySelector<HTMLElement>(`.fn-item[data-id="${id}"] .fn-text`);
+    if (!t) return false;
+    t.focus({ preventScroll: true });
+    setCaret(t, offset);
+    t.scrollIntoView({ block: "nearest" });
+    return true;
   }
 
   label(id: string, index: number): string {

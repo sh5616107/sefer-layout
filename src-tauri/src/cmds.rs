@@ -236,6 +236,7 @@ fn used_families(root: &DocumentRoot, m: &UiMeta) -> Vec<String> {
     let mut v: Vec<String> = root.paragraph_styles.iter().map(|s| s.font_family.clone()).collect();
     v.push(m.design.body_font.clone());
     v.push(m.design.head_font.clone());
+    v.extend(m.design.head_fonts.iter().filter(|f| !f.is_empty()).cloned());
     v.sort();
     v.dedup();
     v
@@ -994,7 +995,9 @@ fn refresh_fonts(b: &mut Book, catalog: &[crate::fonts::FontEntry]) {
 pub fn set_design(design: Design, label: Option<String>, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
     let catalog = st.0.catalog.lock().unwrap().clone();
     with_book(&st, |b| {
-        let fonts_changed = b.meta.design.body_font != design.body_font || b.meta.design.head_font != design.head_font;
+        let fonts_changed = b.meta.design.body_font != design.body_font
+            || b.meta.design.head_font != design.head_font
+            || b.meta.design.head_fonts != design.head_fonts;
         let l = label.unwrap_or_else(|| "שינוי עיצוב".into());
         b.edit(&l, |_, meta| {
             meta.design = design;
@@ -1416,6 +1419,24 @@ pub async fn wizard_preview(inp: NewBookIn, st: State<'_, AppState>) -> Res<Vec<
     Ok(out)
 }
 
+/// Where the text cursor stands on the pages.
+#[tauri::command]
+pub fn caret_box(par_id: String, offset: usize, st: State<'_, AppState>) -> Res<Option<crate::layout::CaretBox>> {
+    with_book(&st, |b| {
+        let Some(l) = &b.layout else { return Ok(None) };
+        Ok(crate::layout::caret_box(&b.root, &b.meta, l, &par_id, offset))
+    })
+}
+
+/// The place in the text under a click on a page (point in points).
+#[tauri::command]
+pub fn hit_text(page: usize, x: f32, y: f32, st: State<'_, AppState>) -> Res<Option<crate::layout::TextSpot>> {
+    with_book(&st, |b| {
+        let Some(l) = &b.layout else { return Ok(None) };
+        Ok(crate::layout::hit_text(&b.root, &b.meta, l, page, x, y))
+    })
+}
+
 /// The page a paragraph starts on.
 #[tauri::command]
 pub fn locate(par_id: String, st: State<'_, AppState>) -> Res<Option<usize>> {
@@ -1623,6 +1644,7 @@ pub fn reset_paragraph_fit(par_id: String, app: AppHandle, st: State<'_, AppStat
     with_book(&st, |b| {
         b.edit("ריווח רגיל לפסקה", |_, meta| {
             meta.par_tight.remove(&par_id);
+            meta.par_space.remove(&par_id);
         });
         Ok(())
     })?;
@@ -1633,7 +1655,13 @@ pub fn reset_paragraph_fit(par_id: String, app: AppHandle, st: State<'_, AppStat
 /// Tightness of the paragraphs that have one, by id.
 #[tauri::command]
 pub fn paragraph_fits(st: State<'_, AppState>) -> Res<HashMap<String, i8>> {
-    with_book(&st, |b| Ok(b.meta.par_tight.clone()))
+    with_book(&st, |b| {
+        let mut all = b.meta.par_tight.clone();
+        for (id, k) in &b.meta.par_space {
+            all.entry(id.clone()).or_insert(*k);
+        }
+        Ok(all)
+    })
 }
 
 #[derive(Serialize)]
@@ -1647,7 +1675,9 @@ pub struct BalanceResult {
 /// missing height over the page's spaces (`fill`).
 #[tauri::command]
 pub async fn fix_columns(page: usize, fill: bool, app: AppHandle, st: State<'_, AppState>) -> Res<BalanceResult> {
-    let r = with_book(&st, |b| {
+    // The search lays the book out many times. It works on a copy, so the
+    // book stays free for drawing pages and for the regular layout meanwhile.
+    let snap = with_book(&st, |b| {
         let lay = current_layout(b);
         let anchor = lay.page_first_par.get(page).cloned().flatten().ok_or("העמוד לא נמצא.")?;
         if fill {
@@ -1656,41 +1686,61 @@ pub async fn fix_columns(page: usize, fill: bool, app: AppHandle, st: State<'_, 
                     meta.page_fill.push(anchor.clone());
                 }
             });
-            return Ok(BalanceResult {
-                fixed: true,
-                message: "הרווח החסר חולק בין הפסקאות והשורות בעמוד הזה בלבד.".into(),
-            });
+            return Ok(None);
         }
-        match crate::layout::solve_balance(&b.root, &b.meta, &b.engine, &lay, page) {
-            Some(fix) => {
-                b.edit("איזון טורים", |_, meta| {
-                    for (id, level, _) in &fix.changes {
-                        meta.par_tight.insert(id.clone(), *level);
-                    }
-                });
-                let list = fix
-                    .changes
-                    .iter()
-                    .map(|(_, level, text)| {
-                        let what = if *level < 0 { "צומצמה" } else { "רווחה" };
-                        format!("הפסקה \"{}…\" {what}", text.trim())
-                    })
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                let message = if fix.remaining <= 2.0 {
-                    format!("{list}. העמוד תוקן.")
-                } else if fix.remaining >= 100.0 {
-                    format!("{list}. השורה הבודדת עדיין לא נפתרה לגמרי.")
+        Ok(Some((b.root.clone(), b.meta.clone(), b.engine.clone(), lay, b.gen)))
+    })?;
+    let Some((root, meta, engine, lay, gen)) = snap else {
+        schedule(&app, &st.0);
+        return Ok(BalanceResult {
+            fixed: true,
+            message: "הרווח החסר חולק בין הפסקאות והשורות בעמוד הזה בלבד.".into(),
+        });
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    let fix = tauri::async_runtime::spawn_blocking(move || crate::layout::solve_balance(&root, &meta, &engine, &lay, page, deadline))
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(fix) = fix else {
+        return Ok(BalanceResult {
+            fixed: false,
+            message: "לא נמצא בעמוד שינוי קל (צמצום פסקה או הקטנת הרווח סביב כותרת) שפותר את הבעיה.".into(),
+        });
+    };
+    let r = with_book(&st, |b| {
+        if b.gen != gen {
+            return Ok(BalanceResult { fixed: false, message: "הספר השתנה בזמן החיפוש. לחץ שוב על תקן.".into() });
+        }
+        b.edit("איזון טורים", |_, meta| {
+            for c in &fix.changes {
+                if c.space {
+                    meta.par_space.insert(c.id.clone(), c.level);
                 } else {
-                    format!("{list}. נשאר הפרש של {:.0} נקודות; אפשר למלא את העמוד ברווח.", fix.remaining)
-                };
-                Ok(BalanceResult { fixed: true, message })
+                    meta.par_tight.insert(c.id.clone(), c.level);
+                }
             }
-            None => Ok(BalanceResult {
-                fixed: false,
-                message: "לא נמצאה פסקה שצמצום או ריווח קל שלה פותר את הבעיה בעמוד.".into(),
-            }),
-        }
+        });
+        let list = fix
+            .changes
+            .iter()
+            .map(|c| {
+                let what = if c.space {
+                    format!("הרווח סביב הכותרת \"{}…\" הוקטן בעמוד הזה", c.text.trim())
+                } else {
+                    format!("הפסקה \"{}…\" {}", c.text.trim(), if c.level < 0 { "צומצמה" } else { "רווחה" })
+                };
+                what
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        let message = if fix.remaining <= crate::layout::GAP_TOLERANCE {
+            format!("{list}. העמוד תוקן.")
+        } else if fix.remaining >= 100.0 {
+            format!("{list}. השורה הבודדת עדיין לא נפתרה לגמרי.")
+        } else {
+            format!("{list}. נשאר הפרש של {:.1} נקודות; אפשר למלא את העמוד ברווח.", fix.remaining)
+        };
+        Ok(BalanceResult { fixed: true, message })
     })?;
     if r.fixed {
         schedule(&app, &st.0);

@@ -68,6 +68,9 @@ pub struct Layout {
     pub page_first_par: Vec<Option<String>>,
     /// Printed number of each footnote (by footnote id) in this layout.
     pub fn_numbers: HashMap<String, usize>,
+    /// Gap between the column bottoms of each page as typeset, before the
+    /// short column was spread to close it.
+    pub raw_gap: Vec<f32>,
 }
 
 pub fn gematria_label(n: usize) -> String {
@@ -324,6 +327,26 @@ fn prepare(doc: &mut DocumentRoot, meta: &UiMeta) {
             }
         }
     }
+    if !meta.par_space.is_empty() {
+        let styles = doc.paragraph_styles.clone();
+        for sec in doc.sections.iter_mut() {
+            for flow in sec.flows.iter_mut() {
+                for p in flow.paragraphs.iter_mut() {
+                    if let Some(&k) = meta.par_space.get(&p.id.to_string()) {
+                        if k < 0 {
+                            let st = p.effective_style(&styles);
+                            let f = (1.0 + f32::from(k) * SPACE_STEP).max(0.0);
+                            p.style_patches.push(StylePatch {
+                                space_before_pt: Some(st.space_before_pt * f),
+                                space_after_pt: Some(st.space_after_pt * f),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
     for (i, sec) in doc.sections.iter_mut().enumerate() {
         let pm: PartMeta = meta.parts.get(&sec.id.to_string()).cloned().unwrap_or_default();
         let cols = if pm.columns > 0 {
@@ -506,6 +529,7 @@ fn layout_once(
     align_window_lines(&mut pages, &doc);
     add_note_rules(&mut pages, meta, engine);
     settle_drop_caps(&mut pages, usize::from(meta.design.dropcap_lines.clamp(2, 5)));
+    let raw_gap: Vec<f32> = pages.iter().map(column_gap).collect();
     balance_columns(&mut pages, &meta.page_fill);
 
     let page_first_par: Vec<Option<String>> = pages
@@ -546,6 +570,7 @@ fn layout_once(
         stable,
         total_ms: t0.elapsed().as_millis(),
         page_first_par,
+        raw_gap,
         fn_numbers,
     }
 }
@@ -847,11 +872,37 @@ fn add_note_rules(pages: &mut [PageLayoutBox], meta: &UiMeta, engine: &Typesetti
 /// height as a little extra space between paragraphs, then between lines, and
 /// every change is capped so the page does not look stretched. What cannot be
 /// absorbed stays reported as a warning.
+/// Largest gap between column bottoms (last baselines) left on a page, in
+/// points, that is still reported. Columns are meant to end on one line.
+pub const GAP_TOLERANCE: f32 = 0.5;
+/// A gap up to this size is closed on any page, flagged by the engine or not.
+const SMALL_GAP_MAX: f32 = 24.0;
+
+/// Largest difference between the last baselines of columns set side by side.
+fn column_gap(p: &PageLayoutBox) -> f32 {
+    use std::collections::BTreeMap;
+    let mut groups: BTreeMap<&str, Vec<f32>> = BTreeMap::new();
+    for f in &p.frames {
+        if let (Some(pos), Some(l)) = (f.frame_id.find("_col_"), f.lines.last()) {
+            groups.entry(&f.frame_id[..pos]).or_default().push(f.rect.y + l.baseline_y);
+        }
+    }
+    groups
+        .values()
+        .filter(|v| v.len() > 1)
+        .map(|v| v.iter().cloned().fold(f32::MIN, f32::max) - v.iter().cloned().fold(f32::MAX, f32::min))
+        .fold(0.0, f32::max)
+}
+
 fn balance_columns(pages: &mut [PageLayoutBox], fill: &[String]) {
     use std::collections::BTreeMap;
     let bottom_of = |f: &TextFrameBox| f.lines.last().map(|l| f.rect.y + l.baseline_y);
     for p in pages.iter_mut() {
-        if !p.diagnostics.iter().any(|d| d.code == "COLUMN_BALANCE_DELTA_EXCEEDED") {
+        let flagged = p.diagnostics.iter().any(|d| d.code == "COLUMN_BALANCE_DELTA_EXCEEDED");
+        // Columns end on the same line. The engine flags only gaps over 2pt,
+        // but even a smaller gap shows; one under a line is closed here too.
+        // (A larger one without a flag is a part not set to balance.)
+        if !flagged && column_gap(p) > SMALL_GAP_MAX {
             continue;
         }
         // A page the user asked to fill takes as much space as it needs.
@@ -903,12 +954,21 @@ fn balance_columns(pages: &mut [PageLayoutBox], fill: &[String]) {
                 residual = residual.max(left.max(0.0));
             }
         }
-        if residual <= 2.0 {
+        if residual <= GAP_TOLERANCE {
             p.diagnostics.retain(|d| d.code != "COLUMN_BALANCE_DELTA_EXCEEDED");
-        } else {
+        } else if flagged {
             for d in p.diagnostics.iter_mut().filter(|d| d.code == "COLUMN_BALANCE_DELTA_EXCEEDED") {
                 d.bottom_delta_pt = Some(residual);
             }
+        } else {
+            p.diagnostics.push(tok_typeset::diagnostics::LayoutDiagnostic {
+                code: "COLUMN_BALANCE_DELTA_EXCEEDED".into(),
+                severity: DiagnosticSeverity::Warning,
+                message: format!("residual column bottom delta is {residual:.2}pt"),
+                page_index: p.page_index,
+                bottom_delta_pt: Some(residual),
+                waiver: None,
+            });
         }
     }
 }
@@ -1235,7 +1295,7 @@ fn diagnose(
                 page: p.page_index,
                 title: title.into(),
                 message: match (d.code.as_str(), d.bottom_delta_pt) {
-                    ("COLUMN_BALANCE_DELTA_EXCEEDED", Some(v)) => format!("הטורים בעמוד נגמרים בהפרש של {v:.0} נקודות (הסף הוא 2)."),
+                    ("COLUMN_BALANCE_DELTA_EXCEEDED", Some(v)) => format!("הטורים בעמוד לא נגמרים באותה שורה: הפרש של {v:.1} נקודות."),
                     ("COLUMN_BALANCE_DELTA_EXCEEDED", None) => "הטורים בעמוד לא נגמרים באותו גובה.".to_string(),
                     ("COLUMN_WIDOW_ORPHAN_RELAXED", _) => "כדי לאזן את הטורים, המנוע התיר שורה בודדת בראש או בסוף טור.".to_string(),
                     _ => d.message.clone(),
@@ -1444,6 +1504,10 @@ pub fn count_flow_type(doc: &DocumentRoot, t: FlowType) -> usize {
 /// One step of paragraph tightness, in em of letter spacing; word spaces
 /// change ten times as much (see the engine's `tracking_em`).
 pub const TIGHT_STEP: f32 = 0.004;
+/// Share of a paragraph's space before and after taken away per step of
+/// [`UiMeta::par_space`]; at most `SPACE_MAX` steps.
+pub const SPACE_STEP: f32 = 0.25;
+pub const SPACE_MAX: i8 = 3;
 /// Furthest a paragraph may be tightened or loosened, in steps.
 pub const TIGHT_MAX: i8 = 5;
 
@@ -1527,9 +1591,20 @@ pub fn fit_level(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine,
     })
 }
 
+/// One change the column fixer made to a paragraph.
+#[derive(Clone)]
+pub struct FitChange {
+    pub id: String,
+    /// New tightness, or with `space` the new cut of the space around it.
+    pub level: i8,
+    /// Start of the paragraph's text.
+    pub text: String,
+    /// The space before and after the paragraph was cut, on its page only.
+    pub space: bool,
+}
+
 pub struct BalanceFix {
-    /// Paragraph id, new tightness, start of its text.
-    pub changes: Vec<(String, i8, String)>,
+    pub changes: Vec<FitChange>,
     /// Difference left between the column bottoms, in points.
     pub remaining: f32,
 }
@@ -1571,20 +1646,31 @@ fn problems_off_page(lay: &Layout, page: usize) -> usize {
         .count()
 }
 
+/// Up to this gap, spreading the short column's paragraph gaps closes it
+/// without showing; a larger one spreads its lines apart.
+const QUIET_SPREAD: f32 = 6.0;
+
+/// How uneven a page's columns are: what is left after spreading, plus the
+/// spreading beyond what passes unseen. Real lines moved beat spread lines.
+fn balance_score(lay: &Layout, page: usize) -> f32 {
+    let raw = lay.raw_gap.get(page).copied().unwrap_or(0.0);
+    page_delta(lay, page) + (raw - QUIET_SPREAD).max(0.0) * 0.5
+}
+
 /// How far a page is from fixed (0 = fixed). For uneven columns, the gap
 /// between their bottoms. For a lone line, 100 while it is there, plus the
 /// lines left on the page when it is the last one (fewer is better: it can
 /// disappear altogether).
 fn page_score(lay: &Layout, page: usize, lone: bool) -> f32 {
     if !lone {
-        return page_delta(lay, page);
+        return balance_score(lay, page);
     }
     let Some(p) = lay.pages.get(page) else { return 0.0 };
     let present = lay.diags.iter().any(|d| d.page == page && d.code == LONE_LINE && d.status != "waived");
     let last = page + 1 == lay.pages.len();
     let lines: usize = if last { p.frames.iter().filter(|f| f.frame_id.contains("_col_")).map(|f| f.lines.len()).sum() } else { 0 };
     // Once the line is no longer alone, the columns must still end together.
-    if present { 100.0 + lines as f32 } else { page_delta(lay, page) }
+    if present { 100.0 + lines as f32 } else { balance_score(lay, page) }
 }
 
 /// Makes a page's columns end together by tightening or loosening a few
@@ -1592,25 +1678,28 @@ fn page_score(lay: &Layout, page: usize, lone: bool) -> f32 {
 /// line count. Each round keeps the change that narrows the gap most without
 /// new problems or new pages. Paragraphs whose last line is short are tried
 /// for tightening first, nearly full ones for loosening.
-pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine, lay: &Layout, page: usize) -> Option<BalanceFix> {
-    const ROUNDS: usize = 4;
+pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine, lay: &Layout, page: usize, deadline: std::time::Instant) -> Option<BalanceFix> {
+    const ROUNDS: usize = 5;
     const TRIALS: usize = 12;
     lay.pages.get(page)?;
     // A lone line is fixed from this page and the one before it.
     let lone = lay.diags.iter().any(|d| d.page == page && d.code == LONE_LINE && d.status != "waived")
         && !lay.diags.iter().any(|d| d.page == page && d.code == "COLUMN_BALANCE_DELTA_EXCEEDED" && d.status != "waived");
-    let first_page = if lone { page.saturating_sub(1) } else { page };
+    // Lines can also come from the page before: loosening a paragraph there
+    // pushes a line onto this page, tightening one pulls a line back.
+    let first_page = page.saturating_sub(1);
     let code = if lone { LONE_LINE } else { "COLUMN_BALANCE_DELTA_EXCEEDED" };
     let base_problems = other_problems(lay, page, code);
     let base_off = problems_off_page(lay, page);
     // Best state so far that is clean apart from what is left of the problem.
-    let mut best_valid: Option<(Vec<(String, i8, String)>, f32)> = None;
+    let mut best_valid: Option<(Vec<FitChange>, f32, f32)> = None;
     let mut cur_meta = meta.clone();
     let mut cur_lay: Option<Layout> = None;
     let mut delta = page_score(lay, page, lone);
-    let mut changes: Vec<(String, i8, String)> = Vec::new();
+    // The page has no problem left when the score is this low.
+    let mut changes: Vec<FitChange> = Vec::new();
     for _ in 0..ROUNDS {
-        if delta <= 2.0 {
+        if delta <= GAP_TOLERANCE {
             break;
         }
         let l = cur_lay.as_ref().unwrap_or(lay);
@@ -1637,58 +1726,259 @@ pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEng
                 }
             }
         }
+        let is_head = |id: &str| find_par(root, id).is_some_and(|p| heading_depth(&p.style_id).is_some());
         let cands: Vec<(String, f32)> = order
             .iter()
             .filter(|id| on_page.contains(id))
             .map(|id| (id.to_string(), fill_of.get(id).copied().unwrap_or(0.5)))
-            .filter(|(id, _)| find_par(root, id).is_some_and(|p| heading_depth(&p.style_id).is_none()))
+            .filter(|(id, _)| !is_head(id))
+            .collect();
+        // Headings on the page whose space around them can still be cut.
+        let heads: Vec<String> = order
+            .iter()
+            .filter(|id| on_page.contains(id))
+            .map(|id| id.to_string())
+            .filter(|id| is_head(id) && cur_meta.par_space.get(id).copied().unwrap_or(0) > -SPACE_MAX)
             .collect();
         let mut tighten = cands.clone();
         tighten.sort_by(|a, b| a.1.total_cmp(&b.1));
         let mut loosen = cands;
         loosen.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let mut trials: Vec<(String, i8)> = Vec::new();
+        // (paragraph, direction, cut the space around it instead)
+        let mut trials: Vec<(String, i8, bool)> = Vec::new();
         for i in 0..tighten.len() {
-            trials.push((tighten[i].0.clone(), -1));
-            trials.push((loosen[i].0.clone(), 1));
+            trials.push((tighten[i].0.clone(), -1, false));
+            trials.push((loosen[i].0.clone(), 1, false));
         }
+        // The space around headings is tried early: on a page of short
+        // paragraphs and headings it is often the only thing that can give.
+        let at = trials.len().min(4);
+        for (k, id) in heads.iter().enumerate() {
+            trials.insert(at + k, (id.clone(), -1, true));
+        }
+        let max_trials = TRIALS + heads.len();
         let doc = prepared(root, &cur_meta);
-        let mut best: Option<(f32, String, i8, Layout)> = None;
-        let mut tried = 0;
-        for (id, dir) in trials {
-            if tried >= TRIALS {
+        // The candidate settings, then their layouts, side by side on all cores.
+        let mut runs: Vec<(String, i8, bool, UiMeta)> = Vec::new();
+        for (id, dir, space) in trials {
+            if runs.len() >= max_trials {
                 break;
             }
-            let Some(width) = par_width(l, &id) else { continue };
-            let Some(level) = fit_level_in(engine, &doc, &cur_meta, width, &id, dir) else { continue };
-            tried += 1;
             let mut m2 = cur_meta.clone();
-            m2.par_tight.insert(id.clone(), level);
-            let lay2 = compute_layout(root, &m2, engine, 0);
+            let level = if space {
+                let level = cur_meta.par_space.get(&id).copied().unwrap_or(0) - 1;
+                m2.par_space.insert(id.clone(), level);
+                level
+            } else {
+                let Some(width) = par_width(l, &id) else { continue };
+                let Some(level) = fit_level_in(engine, &doc, &cur_meta, width, &id, dir) else { continue };
+                m2.par_tight.insert(id.clone(), level);
+                level
+            };
+            runs.push((id, level, space, m2));
+        }
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
+        let mut results: Vec<Option<Layout>> = Vec::with_capacity(runs.len());
+        for chunk in runs.chunks(cores) {
+            if std::time::Instant::now() > deadline {
+                break;
+            }
+            let lays: Vec<Layout> = std::thread::scope(|sc| {
+                let hs: Vec<_> = chunk.iter().map(|r| sc.spawn(|| compute_layout(root, &r.3, engine, 0))).collect();
+                hs.into_iter().map(|h| h.join().expect("layout")).collect()
+            });
+            results.extend(lays.into_iter().map(Some));
+        }
+        let mut best: Option<(f32, String, i8, bool, Layout)> = None;
+        for ((id, level, space, _), lay2) in runs.into_iter().zip(results) {
+            let Some(lay2) = lay2 else { continue };
             if lay2.pages.len() > lay.pages.len() || problems_off_page(&lay2, page) > base_off {
                 continue;
             }
             let d2 = page_score(&lay2, page, lone);
-            if d2 + 0.5 < delta && best.as_ref().is_none_or(|b| d2 < b.0) {
-                let done = d2 <= 2.0;
-                best = Some((d2, id, level, lay2));
-                if done {
-                    break;
-                }
+            if d2 + 0.1 < delta && best.as_ref().is_none_or(|b| d2 < b.0) {
+                best = Some((d2, id, level, space, lay2));
             }
         }
-        let Some((d2, id, level, lay2)) = best else { break };
-        cur_meta.par_tight.insert(id.clone(), level);
+        let Some((d2, id, level, space, lay2)) = best else { break };
+        if space {
+            cur_meta.par_space.insert(id.clone(), level);
+        } else {
+            cur_meta.par_tight.insert(id.clone(), level);
+        }
         let text = find_par(root, &id).map(|p| p.text.chars().take(30).collect()).unwrap_or_default();
-        changes.retain(|c| c.0 != id);
-        changes.push((id, level, text));
+        changes.retain(|c| !(c.id == id && c.space == space));
+        changes.push(FitChange { id, level, text, space });
         delta = d2;
         // On the way, the page itself may get worse in another way (one line
         // left after pulling one back); only a clean state is offered.
         if other_problems(&lay2, page, code) <= base_problems && best_valid.as_ref().is_none_or(|b| d2 < b.1) {
-            best_valid = Some((changes.clone(), d2));
+            // What the reader sees: the gap left, or the lone line (100+).
+            let shown = if d2 >= 100.0 { d2 } else { page_delta(&lay2, page) };
+            best_valid = Some((changes.clone(), d2, shown));
         }
         cur_lay = Some(lay2);
     }
-    best_valid.map(|(changes, remaining)| BalanceFix { changes, remaining })
+    best_valid.map(|(changes, _, remaining)| BalanceFix { changes, remaining })
+}
+
+// ---------------------------------------------------------------------------
+// The text cursor on the page: from a place in the text to a spot on a page,
+// and from a click on a page back to a place in the text.
+
+/// Where the text cursor stands on a page, in points from the page's top left.
+#[derive(Serialize, Clone, Copy)]
+pub struct CaretBox {
+    pub page: usize,
+    pub x: f32,
+    pub y: f32,
+    pub h: f32,
+}
+
+/// A place in the text that a click on a page landed on.
+#[derive(Serialize)]
+pub struct TextSpot {
+    pub part_id: String,
+    pub par_id: String,
+    /// In characters of the paragraph's text as the editor holds it.
+    pub offset: usize,
+    /// The place is in a footnote (`par_id` is the footnote's id).
+    pub note: bool,
+}
+
+/// For each character position of a paragraph's own text, the character
+/// position in the text that is typeset: in the body each footnote reference
+/// has become its printed number; a footnote starts with its number.
+fn typeset_offsets(own: &str, set: &ParagraphNode, is_note: bool) -> Vec<usize> {
+    if is_note {
+        let o: Vec<char> = own.chars().collect();
+        let s: Vec<char> = set.text.chars().collect();
+        // Characters dropped from the start of the note ("." after the number).
+        let cut = (0..=o.len()).find(|&k| s.len() >= o.len() - k && s[s.len() - (o.len() - k)..] == o[k..]).unwrap_or(0);
+        let lead = s.len().saturating_sub(o.len() - cut);
+        return (0..=o.len()).map(|i| lead + i.saturating_sub(cut)).collect();
+    }
+    let mut marks: Vec<(usize, usize)> = set
+        .spans
+        .iter()
+        .filter(|s| s.format.character_style_id.as_deref().is_some_and(|c| c.starts_with("fn:")))
+        .map(|s| (s.start, s.end))
+        .collect();
+    marks.sort();
+    let mut marks = marks.into_iter().peekable();
+    let mut map = Vec::new();
+    let mut j = 0usize;
+    for c in own.chars() {
+        map.push(j);
+        if c == FN_MARK {
+            if let Some(&(a, b)) = marks.peek() {
+                if a == j {
+                    j = b;
+                    marks.next();
+                }
+            }
+        } else {
+            j += 1;
+        }
+    }
+    map.push(j);
+    map
+}
+
+/// The part a paragraph is in, and whether it is a footnote.
+fn par_home(root: &DocumentRoot, id: &str) -> Option<(String, bool)> {
+    root.sections.iter().find_map(|s| {
+        s.flows
+            .iter()
+            .find(|f| f.paragraphs.iter().any(|p| p.id.to_string() == id))
+            .map(|f| (s.id.to_string(), f.flow_type == FlowType::Footnote))
+    })
+}
+
+fn byte_at(text: &str, chars: usize) -> u32 {
+    text.char_indices().nth(chars).map_or(text.len(), |(b, _)| b) as u32
+}
+
+/// Where the cursor stands when it is `offset` characters into a paragraph.
+pub fn caret_box(root: &DocumentRoot, meta: &UiMeta, lay: &Layout, par_id: &str, offset: usize) -> Option<CaretBox> {
+    let own = find_par(root, par_id)?;
+    let (_, is_note) = par_home(root, par_id)?;
+    let doc = prepared(root, meta);
+    let set = find_par(&doc, par_id)?;
+    let map = typeset_offsets(&own.text, set, is_note);
+    let target = byte_at(&set.text, map[offset.min(map.len() - 1)]);
+    // The first glyph at or after the cursor: the cursor stands at its start.
+    // Past the last glyph, the cursor stands at the end of the last one.
+    let mut next: Option<(u32, CaretBox, f32)> = None;
+    let mut last: Option<(u32, CaretBox, f32)> = None;
+    for p in &lay.pages {
+        for f in &p.frames {
+            for ln in f.lines.iter().filter(|l| l.paragraph_id.is_some_and(|i| i.to_string() == par_id)) {
+                let base = f.rect.y + ln.baseline_y;
+                for g in &ln.glyphs {
+                    let size = if g.height > 0.0 { g.height } else { ln.height.max(1.0) };
+                    let (start, end) = if ln.is_rtl { (g.x + g.width, g.x) } else { (g.x, g.x + g.width) };
+                    let at = |x: f32| CaretBox { page: p.page_index, x: f.rect.x + x, y: base - size * 0.82, h: size * 1.1 };
+                    // Of the glyphs of one letter, the letter itself (not its marks).
+                    if g.cluster >= target && next.as_ref().is_none_or(|n| g.cluster < n.0 || (g.cluster == n.0 && g.width > n.2)) {
+                        next = Some((g.cluster, at(start), g.width));
+                    }
+                    if last.as_ref().is_none_or(|l| g.cluster > l.0 || (g.cluster == l.0 && g.width > l.2)) {
+                        last = Some((g.cluster, at(end), g.width));
+                    }
+                }
+            }
+        }
+    }
+    next.or(last).map(|(_, b, _)| b)
+}
+
+/// The place in the text under a point of a page (in points).
+pub fn hit_text(root: &DocumentRoot, meta: &UiMeta, lay: &Layout, page: usize, x: f32, y: f32) -> Option<TextSpot> {
+    let p = lay.pages.get(page)?;
+    // The line nearest the point, among the lines of the column it is in.
+    let mut best: Option<(f32, &TextFrameBox, &tok_typeset::geometry::LineBox)> = None;
+    for f in &p.frames {
+        let dx = if x < f.rect.x { f.rect.x - x } else if x > f.rect.x + f.rect.width { x - f.rect.x - f.rect.width } else { 0.0 };
+        for ln in f.lines.iter().filter(|l| l.paragraph_id.is_some() && !l.glyphs.is_empty()) {
+            let mid = f.rect.y + ln.baseline_y - ln.height * 0.35;
+            let d = (y - mid).abs() + dx * 4.0;
+            if best.as_ref().is_none_or(|b| d < b.0) {
+                best = Some((d, f, ln));
+            }
+        }
+    }
+    let (_, f, ln) = best?;
+    let par_id = ln.paragraph_id?.to_string();
+    let (part_id, note) = par_home(root, &par_id)?;
+    let lx = x - f.rect.x;
+    let g = ln
+        .glyphs
+        .iter()
+        .filter(|g| g.width > 0.0)
+        .min_by(|a, b| {
+            let d = |g: &GlyphBox| if lx < g.x { g.x - lx } else if lx > g.x + g.width { lx - g.x - g.width } else { 0.0 };
+            d(a).total_cmp(&d(b))
+        })?;
+    // A click on the first half of a letter (in reading order) puts the cursor
+    // before it, on the second half after it.
+    let before = if ln.is_rtl { lx > g.x + g.width / 2.0 } else { lx < g.x + g.width / 2.0 };
+    let own = find_par(root, &par_id)?;
+    let doc = prepared(root, meta);
+    let set = find_par(&doc, &par_id)?;
+    let mut byte = g.cluster as usize;
+    if !before {
+        byte += set.text.get(byte..).and_then(|s| s.chars().next()).map_or(0, char::len_utf8);
+        // Skip marks (nikud, teamim) that sit on the letter.
+        while let Some(c) = set.text.get(byte..).and_then(|s| s.chars().next()) {
+            if !matches!(c, '\u{0591}'..='\u{05C7}') || matches!(c, '\u{05BE}' | '\u{05C0}' | '\u{05C3}' | '\u{05C6}') {
+                break;
+            }
+            byte += c.len_utf8();
+        }
+    }
+    let set_chars = set.text.get(..byte.min(set.text.len())).map_or(0, |s| s.chars().count());
+    let map = typeset_offsets(&own.text, set, note);
+    let offset = map.iter().rposition(|&j| j <= set_chars).unwrap_or(0);
+    Some(TextSpot { part_id, par_id, offset, note })
 }

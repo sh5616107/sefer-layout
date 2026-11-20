@@ -273,7 +273,9 @@ impl ColumnBalanceSolver {
         let same_para = prev.para_idx == next.para_idx;
 
         if same_para {
-            if prev.keep_together {
+            // A heading (kept with the next paragraph) is never split
+            // between columns: half a heading is worse than uneven columns.
+            if prev.keep_together || prev.keep_with_next {
                 return None;
             }
             let orphan_min = next.orphan_lines.min(next.para_line_count);
@@ -573,13 +575,10 @@ impl ColumnBalanceSolver {
                 }
                 end += 1;
             }
-            // Never end a column on a heading, if the next column can take it.
+            // Never end a column on a heading, nor in the middle of one, if
+            // the next column can take it.
             let mut back = end;
-            while back > cur + 1
-                && back < m
-                && items[back - 1].keep_with_next
-                && items[back - 1].para_idx != items[back].para_idx
-            {
+            while back > cur + 1 && back < m && items[back - 1].keep_with_next {
                 let p_idx = items[back - 1].para_idx;
                 back -= 1;
                 while back > cur && items[back - 1].para_idx == p_idx {
@@ -1208,6 +1207,15 @@ impl ContinuousColumnPaginator {
                 {
                     run_end += 1;
                 }
+                // A band spanning the columns keeps the space between it and
+                // the text above it (heights inside a band leave out its edges).
+                if placed_any_on_page && cursor > 0 {
+                    y_cursor += (items[cursor - 1].advance_after_mpt + items[cursor].advance_before_mpt).to_pt();
+                }
+                let avail_h = (page_bottom_y - y_cursor).max(0.0);
+                if avail_h < items[cursor].line.height && placed_any_on_page {
+                    break;
+                }
                 let slice = &items[cursor..run_end];
                 let prefix = PrefixMetrics::new(slice);
                 let take = Self::greedy_page_capacity(
@@ -1235,6 +1243,10 @@ impl ContinuousColumnPaginator {
                 page_diags.extend(outcome.diagnostics);
                 y_cursor += span_h;
                 cursor += take;
+                // ...and the space between it and the text below it.
+                if take > 0 && cursor < items.len() && take == slice.len() {
+                    y_cursor += (items[cursor - 1].advance_after_mpt + items[cursor].advance_before_mpt).to_pt();
+                }
                 band_idx += 1;
                 placed_any_on_page = true;
                 // If slice overflowed this band, page is full.

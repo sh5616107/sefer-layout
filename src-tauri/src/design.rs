@@ -32,6 +32,13 @@ pub struct Design {
     pub head_space_before: [f32; 4],
     pub head_space_after: [f32; 4],
     pub head_align: String,
+    /// Per heading level (1 to 4); a missing entry falls back to the book-wide
+    /// value above (`head_font`, `head_align`, bold).
+    pub head_fonts: Vec<String>,
+    pub head_aligns: Vec<String>,
+    pub head_bold: Vec<bool>,
+    /// Heading levels that span all the columns of the page.
+    pub head_span: Vec<bool>,
     pub chapter_new_page: bool,
     // Columns for body parts
     pub columns: u8,
@@ -115,6 +122,10 @@ impl Design {
             head_space_before: [30.0, 18.0, 12.0, 8.0],
             head_space_after: [14.0, 8.0, 5.0, 3.0],
             head_align: "center".into(),
+            head_fonts: Vec::new(),
+            head_aligns: Vec::new(),
+            head_bold: Vec::new(),
+            head_span: vec![true, false, false, false],
             chapter_new_page: true,
             columns: 1,
             gutter_mm: 5.0,
@@ -275,21 +286,26 @@ impl Design {
         let mut styles = vec![body, opening];
         let names = ["כותרת 1", "כותרת 2", "כותרת 3", "כותרת 4"];
         for i in 0..4 {
+            let font = self.head_fonts.get(i).filter(|f| !f.is_empty()).unwrap_or(&self.head_font);
+            let align = self.head_aligns.get(i).filter(|a| !a.is_empty()).unwrap_or(&self.head_align);
             let mut h = ParagraphStyle {
                 id: format!("h{}", i + 1),
                 name: names[i].into(),
-                font_family: self.head_font.clone(),
-                font_weight: Self::weight(true),
+                font_family: font.clone(),
+                font_weight: Self::weight(self.head_bold.get(i).copied().unwrap_or(true)),
                 font_size_pt: self.head_sizes[i],
                 line_height_pt: (self.head_sizes[i] * 1.3).round(),
                 space_before_pt: self.head_space_before[i],
                 space_after_pt: self.head_space_after[i],
-                alignment: Self::align(&self.head_align),
+                alignment: Self::align(align),
                 keep_with_next: true,
                 orphan_control: ctl,
                 widow_control: ctl,
                 ..Default::default()
             };
+            if self.head_span.get(i).copied().unwrap_or(false) {
+                h.column_span = tok_core::styles::ColumnSpanMode::SpanAllColumns;
+            }
             if i == 0 && self.chapter_new_page {
                 h.break_before = PageBreakMode::Page;
             }

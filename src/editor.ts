@@ -95,7 +95,7 @@ function splitAt(block: HTMLElement, node: Node, offset: number) {
   return { left: read(before), right: read(after) };
 }
 
-function caretOffsetIn(block: HTMLElement): number {
+export function caretOffsetIn(block: HTMLElement): number {
   const sel = getSelection();
   if (!sel || !sel.rangeCount) return 0;
   const r = sel.getRangeAt(0);
@@ -107,7 +107,7 @@ function caretOffsetIn(block: HTMLElement): number {
   return clen(readText(holder).text);
 }
 
-function setCaret(block: HTMLElement, at: number | "end" | "start") {
+export function setCaret(block: HTMLElement, at: number | "end" | "start") {
   const sel = getSelection();
   if (!sel) return;
   const r = document.createRange();
@@ -484,10 +484,22 @@ export class Editor {
       if (page === null || page === undefined) return;
       const near = [S.current, S.current + 1, S.current - 1];
       if (S.mode !== "writing" && S.view !== "grid" && !near.includes(page)) goTo(page);
-      emit("caret", { parId: id, page });
+      const t = this.el.querySelector<HTMLElement>(`.blk[data-id="${id}"] .blk-text`);
+      const offset = t && t.contains(getSelection()?.anchorNode ?? null) ? caretOffsetIn(t) : 0;
+      emit("caret", { parId: id, page, offset });
     } catch {
       /* the layout may not be ready */
     }
+  }
+
+  /** Puts the cursor `offset` characters into a paragraph of the open part. */
+  placeCaret(parId: string, offset: number): boolean {
+    const t = this.el.querySelector<HTMLElement>(`.blk[data-id="${parId}"] .blk-text`);
+    if (!t) return false;
+    t.focus({ preventScroll: true });
+    setCaret(t, offset);
+    t.closest(".blk")?.scrollIntoView({ block: "nearest" });
+    return true;
   }
 
   async focusPar(parId: string) {

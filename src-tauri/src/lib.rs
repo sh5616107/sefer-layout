@@ -109,6 +109,8 @@ pub fn run() {
             cmds::pick_file,
             cmds::wizard_preview,
             cmds::locate,
+            cmds::caret_box,
+            cmds::hit_text,
             cmds::set_page_break,
             cmds::fit_paragraph,
             cmds::reset_paragraph_fit,
