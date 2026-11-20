@@ -1,6 +1,6 @@
 import { call, Para, ParaIn, Part, Span } from "./api";
 import { emit, goTo, mutate, S } from "./state";
-import { debounce, h, menu, toast } from "./ui";
+import { confirmBox, debounce, h, menu, toast } from "./ui";
 
 /** Text of the book in editable blocks. Each paragraph is its own editable
  * block so a structural change is always an explicit command to the engine. */
@@ -159,6 +159,60 @@ export function coverForm(): HTMLElement {
   return form;
 }
 
+/** The back of the title page: free lines, set small and low on the page. */
+function backForm(partId: string): HTMLElement {
+  const c = S.st!.cover;
+  const box = h("textarea", {
+    class: "field back-text",
+    rows: 12,
+    dir: "rtl",
+    "aria-label": "גב השער",
+    placeholder: "© כל הזכויות שמורות למחבר\nשם המחבר\nלהשגת הספר: כתובת, טלפון",
+  }) as HTMLTextAreaElement;
+  box.value = c.back ?? "";
+  // Text typed into the part before the form existed starts the form off.
+  if (!box.value.trim()) {
+    void call<Para[]>("part_paragraphs", { partId }).then((ps) => {
+      const old = ps.map((p) => p.text.trim()).filter(Boolean).join("\n");
+      if (old && !box.value.trim()) box.value = old;
+    });
+  }
+  const save = debounce(async () => {
+    await mutate(call("set_cover", { cover: { ...S.st!.cover, back: box.value } }));
+  }, 600);
+  box.addEventListener("input", () => save());
+  box.addEventListener("blur", () => save.flush());
+  const sample = () => {
+    const cv = S.st!.cover;
+    const lines = [
+      `© כל הזכויות שמורות${cv.author ? " למחבר" : ""}`,
+      cv.author || "שם המחבר",
+      "",
+      "אין להעתיק, לצלם, לשכפל או להפיץ חלק כלשהו מהספר בשום צורה ובשום אמצעי ללא רשות בכתב מהמחבר",
+      "",
+      "להשגת הספר ולהערות:",
+      `${cv.place || "כתובת"} · טלפון: `,
+      "דוא״ל: ",
+      "",
+      cv.year || "",
+    ];
+    box.value = lines.join("\n").trim();
+    save();
+    box.focus();
+  };
+  return h(
+    "div",
+    { class: "gen-form" },
+    h("h3", { text: "גב השער" }),
+    h("p", { class: "muted", text: "כל שורה כאן היא שורה בעמוד, באותיות קטנות, ממורכזת בתחתית העמוד. שורה ריקה מוסיפה רווח." }),
+    box,
+    h("div", { class: "row" }, h("button", { class: "pill small", text: "הכנס נוסח מקובל", onclick: async () => {
+      if (box.value.trim() && !(await confirmBox("להחליף את הטקסט הקיים בנוסח המקובל?", "החלף"))) return;
+      sample();
+    } })),
+  );
+}
+
 export class Editor {
   el: HTMLElement;
   partId = "";
@@ -181,6 +235,10 @@ export class Editor {
     const part = S.st?.parts.find((p) => p.id === partId);
     if (!part) {
       this.el.replaceChildren();
+      return;
+    }
+    if (part.kind === "copyright") {
+      this.el.replaceChildren(backForm(partId));
       return;
     }
     if (part.kind === "cover") {

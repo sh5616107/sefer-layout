@@ -71,6 +71,9 @@ pub struct Cover {
     pub author: String,
     pub place: String,
     pub year: String,
+    /// The back of the title page: the author's details, "all rights
+    /// reserved" and so on. One paragraph per line; an empty line is space.
+    pub back: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

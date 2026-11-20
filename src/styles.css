@@ -367,3 +367,6 @@ body:not([data-mode="writing"]) .stage .page:not(.blank) { cursor: text; }
 
 /* The empty side of the spread next to the first page. */
 .page-ghost { flex-shrink: 0; border: 1px dashed var(--line-strong); opacity: .35; }
+
+/* The back of the title page, typed line by line. */
+.back-text { width: 100%; min-height: 220px; resize: vertical; font: inherit; line-height: 1.6; text-align: center; }

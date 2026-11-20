@@ -38,6 +38,21 @@ const SPACE_EM: f32 = 0.28;
 /// Inter-word glue may stretch to 130% and shrink to 80% (see `hebrew_justify`).
 const SPACE_STRETCH: f32 = 0.30;
 const SPACE_SHRINK: f32 = 0.20;
+
+/// Space before and after a paragraph, with its own style patches applied
+/// over its style's values (the last patch that sets one wins).
+fn patched_spacing(p: &tok_core::model::ParagraphNode, before: f32, after: f32) -> (f32, f32) {
+    let mut sp = (before, after);
+    for patch in &p.style_patches {
+        if let Some(v) = patch.space_before_pt {
+            sp.0 = v.max(0.0);
+        }
+        if let Some(v) = patch.space_after_pt {
+            sp.1 = v.max(0.0);
+        }
+    }
+    sp
+}
 const LINE_BREAK_TOLERANCE: f32 = 1.0;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1640,6 +1655,8 @@ impl TypesettingEngine {
                     )
                 })
                 .unwrap_or((false, 2, 2, 0.0, 0.0));
+            // Space set on the paragraph itself (a style patch) wins over its style's.
+            let (space_before, space_after) = patched_spacing(p, space_before, space_after);
 
             if p_lines.is_empty() {
                 prev_space_after = prev_space_after.max(space_before).max(space_after);
@@ -2426,6 +2443,8 @@ impl TypesettingEngine {
                     )
                 })
                 .unwrap_or((false, 2, 2, 0.0, 0.0));
+            // Space set on the paragraph itself (a style patch) wins over its style's.
+            let (space_before, space_after) = patched_spacing(p, space_before, space_after);
 
             if p_lines.is_empty() {
                 prev_space_after = prev_space_after.max(space_before).max(space_after);

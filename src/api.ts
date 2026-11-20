@@ -13,7 +13,7 @@ export interface PartMeta {
   kind: string; numbering: string; restart: boolean; start_odd: boolean; in_toc: boolean; hidden: boolean; columns: number;
 }
 export interface Part extends PartMeta { id: string; name: string; words: number; paragraphs: number; headings: Heading[] }
-export interface Cover { title: string; subtitle: string; author: string; place: string; year: string }
+export interface Cover { title: string; subtitle: string; author: string; place: string; year: string; back: string }
 export interface Notice { kind: string; text: string }
 export interface StyleInfo { id: string; name: string; base: boolean; size: number; font: string }
 export interface Waiver { id: string; code: string; scope: string; reason: string; created: string; anchor_paragraph: string | null; part_id: string | null }

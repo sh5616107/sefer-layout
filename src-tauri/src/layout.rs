@@ -235,6 +235,103 @@ fn page_pars(page: &PageLayoutBox) -> Vec<NodeId> {
 /// The first paragraph after a heading opens with a large first word (window)
 /// or with its first words in bold, according to the design. The document
 /// itself is not changed, only what is typeset.
+/// The back of the title page and a blank page are pages even with nothing
+/// written on them (the back of the title is the other side of its leaf):
+/// an empty one gets one invisible paragraph, so it still takes its page.
+fn keep_empty_pages(doc: &mut DocumentRoot, meta: &UiMeta) {
+    // A part starts its new page with its first paragraph; the engine skips
+    // an empty one, and the break with it, and the part would run on from
+    // the page before. Empty paragraphs at the start of a part go.
+    for sec in doc.sections.iter_mut() {
+        if let Some(flow) = sec.main_flow_mut() {
+            let lead = flow.paragraphs.iter().take_while(|p| p.text.trim().is_empty() && p.image.is_none() && p.ornament.is_none()).count();
+            if lead > 0 && lead < flow.paragraphs.len() {
+                flow.paragraphs.drain(..lead);
+            }
+        }
+    }
+    for sec in doc.sections.iter_mut() {
+        let kind = meta.parts.get(&sec.id.to_string()).map(|p| p.kind.clone()).unwrap_or_default();
+        if !matches!(kind.as_str(), "copyright" | "blank") {
+            continue;
+        }
+        // The back of the title page filled in its form: those lines, low on
+        // the page, in place of anything typed in the part itself.
+        if kind == "copyright" && !meta.cover.back.trim().is_empty() {
+            let pars = copyright_pars(meta, &doc.paragraph_styles);
+            if sec.main_flow_mut().is_none() {
+                sec.flows.push(tok_core::model::Flow::new(tok_core::model::FlowId::main(), FlowType::Main));
+            }
+            if let Some(flow) = sec.main_flow_mut() {
+                flow.paragraphs = pars;
+            }
+            continue;
+        }
+        if sec.flows.iter().flat_map(|f| f.paragraphs.iter()).any(|p| !p.text.trim().is_empty()) {
+            continue;
+        }
+        if sec.main_flow_mut().is_none() {
+            sec.flows.push(tok_core::model::Flow::new(tok_core::model::FlowId::main(), FlowType::Main));
+        }
+        if let Some(flow) = sec.main_flow_mut() {
+            let mut idx = None;
+            // A zero-width space: not white space to the engine, so the
+            // paragraph is set, and nothing shows.
+            flow.paragraphs = vec![new_par("body", "\u{200B}", &mut idx)];
+        }
+    }
+}
+
+/// The lines of the back of the title page as paragraphs, the first one
+/// pushed down so the block ends near the foot of the page. The height is
+/// estimated with room to spare: the block must never run onto a new page.
+fn copyright_pars(meta: &UiMeta, styles: &[tok_core::styles::ParagraphStyle]) -> Vec<ParagraphNode> {
+    let d = &meta.design;
+    let st = styles.iter().find(|s| s.id == "copyright");
+    let size = st.map_or(d.body_size * 0.85, |s| s.font_size_pt);
+    let leading = st.map_or(size * 1.45, |s| s.line_height_pt).max(size);
+    let after = st.map_or(2.0, |s| s.space_after_pt);
+    let width = mm_to_pt(d.page_w - d.margin_inner - d.margin_outer).max(50.0);
+    let height = mm_to_pt(d.page_h - d.margin_top - d.margin_bottom).max(50.0);
+    let mut idx = None;
+    let mut pars: Vec<ParagraphNode> = Vec::new();
+    let mut gap = 0.0f32;
+    let mut total = 0.0f32;
+    for line in meta.cover.back.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            gap += leading;
+            continue;
+        }
+        let mut p = new_par("copyright", t, &mut idx);
+        if gap > 0.0 && !pars.is_empty() {
+            p.style_patches.push(StylePatch { space_before_pt: Some(gap), ..Default::default() });
+            total += gap;
+        }
+        gap = 0.0;
+        let lines = ((t.chars().count() as f32 * size * 0.5) / width).ceil().max(1.0);
+        total += lines * leading + after;
+        pars.push(p);
+    }
+    // Space at the top of a page is dropped, so an invisible first line as
+    // tall as the gap pushes the block down.
+    let push = (height - total * 1.1 - leading * 1.5).max(0.0);
+    if push > leading && !pars.is_empty() {
+        let mut idx2 = None;
+        let mut spacer = new_par("copyright", "\u{200B}", &mut idx2);
+        spacer.style_patches.push(StylePatch { line_height_pt: Some(push), space_after_pt: Some(0.0), ..Default::default() });
+        pars.insert(0, spacer);
+        // Keep the paragraphs in order: renumber their positions.
+        let mut idx3 = None;
+        for p in pars.iter_mut() {
+            let next = FractionalIndex::between(idx3.as_ref(), None).unwrap_or_else(|_| FractionalIndex::initial());
+            idx3 = Some(next.clone());
+            p.index = next;
+        }
+    }
+    pars
+}
+
 fn apply_openings(doc: &mut DocumentRoot, meta: &UiMeta) {
     let d = &meta.design;
     if d.opening == "off" {
@@ -300,6 +397,7 @@ fn prepare(doc: &mut DocumentRoot, meta: &UiMeta) {
     doc.sections.retain(|s| {
         !meta.parts.get(&s.id.to_string()).is_some_and(|p| p.hidden)
     });
+    keep_empty_pages(doc, meta);
     apply_openings(doc, meta);
     let base = d.body_size.max(1.0);
     let pairs: Vec<(char, char, f32)> = [('(', ')', d.paren_size), ('[', ']', d.bracket_size), ('{', '}', d.brace_size)]
@@ -1440,7 +1538,10 @@ fn diagnose(
         let style = doc.paragraph_styles.iter().find(|s| s.id == info.node.style_id);
         let fam = style.map(|s| s.font_family.clone()).unwrap_or_else(|| "Frank Ruhl Libre".into());
         let mut missing: Vec<char> = Vec::new();
-        for c in info.node.text.chars().filter(|c| !c.is_whitespace() && !c.is_control()) {
+        // Invisible format characters (zero-width space, joiners, marks of
+        // direction) are never drawn, so a font need not have them.
+        let invisible = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{202A}'..='\u{202E}');
+        for c in info.node.text.chars().filter(|&c| !c.is_whitespace() && !c.is_control() && !invisible(c)) {
             let mut ok = false;
             for f in chain(&fam) {
                 let set = face_cache.entry(f.clone()).or_insert_with(HashSet::new);

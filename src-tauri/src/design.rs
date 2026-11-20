@@ -364,6 +364,18 @@ impl Design {
         styles.push(centered("cover-author", "שער: מחבר", 18.0, true, 60.0, 6.0));
         styles.push(centered("cover-place", "שער: מקום ושנה", 12.0, false, 100.0, 4.0));
         styles.push(centered("part-title", "כותרת חלק", 20.0, true, 20.0, 18.0));
+        // The back of the title page: small, centered, in the body font.
+        let small = ((self.body_size * 0.85) * 2.0).round() / 2.0;
+        styles.push(ParagraphStyle {
+            id: "copyright".into(),
+            name: "גב השער".into(),
+            font_family: self.body_font.clone(),
+            font_size_pt: small,
+            line_height_pt: (small * 1.45).round(),
+            space_after_pt: 2.0,
+            alignment: TextAlignment::Center,
+            ..Default::default()
+        });
         for (i, (indent, bold)) in [(0.0f32, true), (14.0, false), (28.0, false)].iter().enumerate() {
             styles.push(ParagraphStyle {
                 id: format!("toc-{}", i + 1),
