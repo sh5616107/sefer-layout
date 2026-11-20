@@ -1696,16 +1696,165 @@ fn balance_score(lay: &Layout, page: usize) -> f32 {
 /// between their bottoms. For a lone line, 100 while it is there, plus the
 /// lines left on the page when it is the last one (fewer is better: it can
 /// disappear altogether).
-fn page_score(lay: &Layout, page: usize, lone: bool) -> f32 {
+fn page_score(lay: &Layout, page: usize, lone: bool, end_of: Option<&str>) -> f32 {
     if !lone {
         return balance_score(lay, page);
     }
+    // The last page before a forced break (end of a part or chapter): fewer
+    // lines left on it is better, and none at all (its lines pulled back onto
+    // the page before) is best. `end_of` is the paragraph that ends it.
+    let page = match end_of {
+        Some(par) => match last_page_of_par(lay, par) {
+            Some(lp) if lp < page => return 0.0,
+            Some(lp) => lp,
+            None => return 0.0,
+        },
+        None => page,
+    };
     let Some(p) = lay.pages.get(page) else { return 0.0 };
     let present = lay.diags.iter().any(|d| d.page == page && d.code == LONE_LINE && d.status != "waived");
-    let last = page + 1 == lay.pages.len();
-    let lines: usize = if last { p.frames.iter().filter(|f| f.frame_id.contains("_col_")).map(|f| f.lines.len()).sum() } else { 0 };
+    let last = end_of.is_some() || page + 1 == lay.pages.len();
+    let lines: usize = if last { col_lines(p) } else { 0 };
     // Once the line is no longer alone, the columns must still end together.
     if present { 100.0 + lines as f32 } else { balance_score(lay, page) }
+}
+
+/// Lines in the columns of a page.
+fn col_lines(p: &PageLayoutBox) -> usize {
+    p.frames.iter().filter(|f| f.frame_id.contains("_col_")).map(|f| f.lines.len()).sum()
+}
+
+/// Lays out each setting side by side on all cores.
+fn layouts_of(root: &DocumentRoot, engine: &TypesettingEngine, metas: &[UiMeta]) -> Vec<Layout> {
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
+    let mut out = Vec::with_capacity(metas.len());
+    for chunk in metas.chunks(cores) {
+        out.extend(std::thread::scope(|sc| {
+            let hs: Vec<_> = chunk.iter().map(|m| sc.spawn(move || compute_layout(root, m, engine, 0))).collect();
+            hs.into_iter().map(|h| h.join().expect("layout")).collect::<Vec<_>>()
+        }));
+    }
+    out
+}
+
+/// A few lines left alone on the last page before a forced break (a chapter
+/// that starts on a new page): pulls them back onto the pages before it by
+/// tightening several paragraphs there together, since one line freed is
+/// seldom enough (the lines may bring a footnote with them). Then gives back
+/// every change that turns out not to be needed.
+#[allow(clippy::too_many_arguments)]
+fn empty_flow_end(
+    root: &DocumentRoot,
+    meta: &UiMeta,
+    engine: &TypesettingEngine,
+    lay: &Layout,
+    page: usize,
+    end_par: &str,
+    base_off: usize,
+    deadline: std::time::Instant,
+) -> Option<BalanceFix> {
+    let gone = |l: &Layout| last_page_of_par(l, end_par).is_some_and(|lp| lp < page) && l.pages.len() <= lay.pages.len() && problems_off_page(l, page) <= base_off;
+    // Paragraphs on the two pages before, cheapest first: those whose last
+    // line is short lose a line with the least tightening.
+    let from = page.saturating_sub(2);
+    let doc = prepared(root, meta);
+    let mut cands: Vec<(String, f32, i8)> = Vec::new();
+    for p in lay.pages.iter().take(page).skip(from) {
+        for f in p.frames.iter().filter(|f| f.frame_id.contains("_col_")) {
+            for ln in &f.lines {
+                let Some(pid) = ln.paragraph_id else { continue };
+                let id = pid.to_string();
+                let (a, b) = ln.horizontal_extent();
+                let fill = if b > a { (b - a) / f.rect.width.max(1.0) } else { 0.0 };
+                if let Some(c) = cands.iter_mut().find(|c| c.0 == id) {
+                    c.1 = fill;
+                } else {
+                    cands.push((id, fill, 0));
+                }
+            }
+        }
+    }
+    cands.retain(|c| find_par(root, &c.0).is_some_and(|p| heading_depth(&p.style_id).is_none()));
+    for c in cands.iter_mut() {
+        let Some(width) = par_width(lay, &c.0) else { continue };
+        c.2 = fit_level_in(engine, &doc, meta, width, &c.0, -1).unwrap_or(0);
+    }
+    cands.retain(|c| c.2 != 0);
+    cands.sort_by(|a, b| a.1.total_cmp(&b.1));
+    cands.truncate(10);
+    if cands.is_empty() {
+        return None;
+    }
+    // The fewest paragraphs (cheapest first) that empty the page.
+    let with = |n: usize, skip: Option<usize>| {
+        let mut m = meta.clone();
+        for (i, c) in cands.iter().take(n).enumerate() {
+            if Some(i) != skip {
+                m.par_tight.insert(c.0.clone(), c.2);
+            }
+        }
+        m
+    };
+    let tries: Vec<UiMeta> = (2..=cands.len()).map(|n| with(n, None)).collect();
+    if std::time::Instant::now() > deadline {
+        return None;
+    }
+    let lays = layouts_of(root, engine, &tries);
+    let n = (2..=cands.len()).zip(lays.iter()).find(|(_, l)| gone(l)).map(|(n, _)| n)?;
+    // Give back the changes that are not needed, one at a time.
+    let mut keep: Vec<bool> = vec![true; n];
+    for i in 0..n {
+        if std::time::Instant::now() > deadline {
+            break;
+        }
+        let mut m = meta.clone();
+        for (j, c) in cands.iter().take(n).enumerate() {
+            if keep[j] && j != i {
+                m.par_tight.insert(c.0.clone(), c.2);
+            }
+        }
+        if gone(&compute_layout(root, &m, engine, 0)) {
+            keep[i] = false;
+        }
+    }
+    let changes = cands
+        .iter()
+        .take(n)
+        .zip(keep)
+        .filter(|(_, k)| *k)
+        .map(|(c, _)| FitChange {
+            id: c.0.clone(),
+            level: c.2,
+            text: find_par(root, &c.0).map(|p| p.text.chars().take(30).collect()).unwrap_or_default(),
+            space: false,
+        })
+        .collect();
+    Some(BalanceFix { changes, remaining: 0.0 })
+}
+
+/// The page with the last line of a paragraph.
+fn last_page_of_par(lay: &Layout, par: &str) -> Option<usize> {
+    (0..lay.pages.len()).rev().find(|&i| {
+        lay.pages[i].frames.iter().filter(|f| f.frame_id.contains("_col_")).any(|f| f.lines.iter().any(|l| l.paragraph_id.is_some_and(|p| p.to_string() == par)))
+    })
+}
+
+/// The paragraph that ends a page, when the next text can only start on a
+/// new page: the book or a part ends there, or the next paragraph starts a
+/// new page (a chapter heading, a page break).
+fn page_ends_flow(root: &DocumentRoot, meta: &UiMeta, lay: &Layout, page: usize) -> Option<String> {
+    let p = lay.pages.get(page)?;
+    let last = p.frames.iter().filter(|f| f.frame_id.contains("_col_")).flat_map(|f| f.lines.iter()).filter_map(|l| l.paragraph_id).last()?;
+    let last = last.to_string();
+    let Some(next) = lay.pages.get(page + 1) else { return Some(last) };
+    if lay.page_part.get(page + 1) != lay.page_part.get(page) {
+        return Some(last);
+    }
+    let first = next.frames.iter().filter(|f| f.frame_id.contains("_col_")).flat_map(|f| f.lines.iter()).find_map(|l| l.paragraph_id)?;
+    let par = find_par(root, &first.to_string())?;
+    let forced = (par.style_id == "h1" && meta.design.chapter_new_page)
+        || par.overrides.as_ref().is_some_and(|o| o.page_break_mode == PageBreakMode::Page);
+    forced.then_some(last)
 }
 
 /// Makes a page's columns end together by tightening or loosening a few
@@ -1730,7 +1879,10 @@ pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEng
     let mut best_valid: Option<(Vec<FitChange>, f32, f32)> = None;
     let mut cur_meta = meta.clone();
     let mut cur_lay: Option<Layout> = None;
-    let mut delta = page_score(lay, page, lone);
+    // A lone line on the last page of a part may go away with the page.
+    let end_par = if lone { page_ends_flow(root, meta, lay, page) } else { None };
+    let end_of = end_par.as_deref();
+    let mut delta = page_score(lay, page, lone, end_of);
     // The page has no problem left when the score is this low.
     let mut changes: Vec<FitChange> = Vec::new();
     for _ in 0..ROUNDS {
@@ -1830,7 +1982,7 @@ pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEng
             if lay2.pages.len() > lay.pages.len() || problems_off_page(&lay2, page) > base_off {
                 continue;
             }
-            let d2 = page_score(&lay2, page, lone);
+            let d2 = page_score(&lay2, page, lone, end_of);
             if d2 + 0.1 < delta && best.as_ref().is_none_or(|b| d2 < b.0) {
                 best = Some((d2, id, level, space, lay2));
             }
@@ -1849,10 +2001,17 @@ pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEng
         // left after pulling one back); only a clean state is offered.
         if other_problems(&lay2, page, code) <= base_problems && best_valid.as_ref().is_none_or(|b| d2 < b.1) {
             // What the reader sees: the gap left, or the lone line (100+).
-            let shown = if d2 >= 100.0 { d2 } else { page_delta(&lay2, page) };
+            let shown = if d2 >= 100.0 || d2 == 0.0 { d2 } else { page_delta(&lay2, page) };
             best_valid = Some((changes.clone(), d2, shown));
         }
         cur_lay = Some(lay2);
+    }
+    if best_valid.is_none() || best_valid.as_ref().is_some_and(|b| b.1 >= 100.0) {
+        if let Some(par) = end_of {
+            if let Some(fix) = empty_flow_end(root, meta, engine, lay, page, par, base_off, deadline) {
+                return Some(fix);
+            }
+        }
     }
     best_valid.map(|(changes, _, remaining)| BalanceFix { changes, remaining })
 }
