@@ -258,6 +258,15 @@ function stepPage(b: HTMLElement) {
   }
   mg.append(card("מותאם אישית", "", !preset, () => (fields.querySelector("input") as HTMLInputElement | null)?.focus(), marginVis(d.margin_top / d.page_h * 4, d.margin_inner / d.page_w * 4, d.margin_outer / d.page_w * 4, d.margin_bottom / d.page_h * 4)));
   b.append(h("div", { class: "lbl", text: "שוליים" }), mg, fields);
+  b.append(
+    h("div", { class: "lbl", text: "כריכה" }),
+    segmented(
+      [["right", "מימין (ספר עברי)"], ["left", "משמאל"]],
+      d.binding_right ? "right" : "left",
+      (v) => setD({ binding_right: v === "right" }, "צד הכריכה", true),
+    ),
+    h("div", { class: "muted small", text: d.binding_right ? "העמודים הזוגיים מימין והאי־זוגיים משמאל. השוליים הפנימיים בצד הכריכה." : "העמודים האי־זוגיים מימין, כמו בספר לועזי." }),
+  );
   const cols = h("div", { class: "cards three" });
   for (const n of [1, 2, 3]) cols.append(card(n === 1 ? "טור אחד" : n === 2 ? "שני טורים" : "שלושה טורים", "", d.columns === n, () => setD({ columns: n }, "מספר טורים", true), colsVis(n)));
   b.append(h("div", { class: "lbl", text: "טורים בגוף הספר" }), cols);
@@ -475,6 +484,7 @@ const GROUPS: [string, string, Field[]][] = [
     { k: "margin_inner", label: "שוליים פנימיים (צד הכריכה)", t: "len" }, { k: "margin_outer", label: "שוליים חיצוניים", t: "len" },
     { k: "columns", label: "טורים בגוף הספר", t: "num", min: 1, max: 4, step: 1 }, { k: "gutter_mm", label: "מרווח בין טורים", t: "len" },
     { k: "column_rule", label: "קו בין טורים", t: "bool" },
+    { k: "binding_right", label: "כריכה מימין (ספר עברי: זוגי מימין)", t: "bool" },
   ]],
   ["text", "גופנים וטקסט", [
     { k: "body_font", label: "גופן הטקסט", t: "font" }, { k: "body_size", label: "גודל אותיות", t: "pt", min: 6, max: 30, step: 0.5 },

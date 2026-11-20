@@ -1129,7 +1129,9 @@ fn add_headers(
             .unwrap_or_default();
         let plain = matches!(pm.kind.as_str(), "cover" | "copyright" | "blank");
         let show_header = d.header_on && !plain && !pages[i].is_blank && !opens_chapter && pm.kind != "toc";
-        let rule = if recto { &d.header_recto } else { &d.header_verso };
+        // `header_recto` is the right-hand page's head, `header_verso` the left's.
+        let right_hand = recto != d.binding_right;
+        let rule = if right_hand { &d.header_recto } else { &d.header_verso };
         let text = match rule.as_str() {
             "chapter" => {
                 if chapter_text.is_empty() { part_name.clone() } else { chapter_text.clone() }
@@ -1143,7 +1145,9 @@ fn add_headers(
         let mut frames: Vec<TextFrameBox> = Vec::new();
         let folio_label = labels.get(i).cloned().unwrap_or_default();
         let folio_top = !d.folio_bottom;
-        let outer_right = recto; // recto is the right-hand page: outer edge is the right
+        // Odd pages are right-hand pages in a book bound on the left, and
+        // left-hand ones in a Hebrew book bound on the right.
+        let outer_right = right_hand;
         // Folio, in its own small frame.
         if d.folio != "none" && !folio_label.is_empty() && !plain {
             let fw = 60.0;

@@ -51,6 +51,9 @@ pub struct TypesettingEngineConfig {
     pub masoretic_typography: crate::masoretic::MasoreticTypographyConfig,
     /// Space between the body text and the footnotes below it, in points.
     pub footnote_gap_pt: f32,
+    /// The book is bound on the right (Hebrew): the first page is a left-hand
+    /// page, so odd pages have their inner margin on the right.
+    pub binding_right: bool,
 }
 
 impl Default for TypesettingEngineConfig {
@@ -65,6 +68,7 @@ impl Default for TypesettingEngineConfig {
             margin_outer_pt: 56.69, // 20mm outer
             masoretic_typography: crate::masoretic::MasoreticTypographyConfig::default(),
             footnote_gap_pt: 6.0,
+            binding_right: false,
         }
     }
 }
@@ -1197,6 +1201,13 @@ impl TypesettingEngine {
 
     /// Solves or calculates the content rectangle for a given spread side (Recto / Verso).
     pub fn content_rect_for_side(&self, side: SpreadSide) -> PhysicalRect {
+        // Bound on the right, the odd pages lie on the left of the spread:
+        // their inner margin is the one on the right, as on a verso.
+        let side = match (self.config.binding_right, side) {
+            (true, SpreadSide::Recto) => SpreadSide::Verso,
+            (true, SpreadSide::Verso) => SpreadSide::Recto,
+            (false, s) => s,
+        };
         let page_config = PageGeometryConfig::new(
             self.config.page_width_pt,
             self.config.page_height_pt,

@@ -87,6 +87,9 @@ pub struct Design {
     pub folio_bottom: bool,
     /// Geresh / gershayim in Hebrew page numbers (י״ב). Off: plain letters (יב).
     pub folio_marks: bool,
+    /// Bound on the right, as a Hebrew book: odd pages are left-hand pages,
+    /// even pages right-hand ones.
+    pub binding_right: bool,
     // Table of contents
     pub toc_depth: u8,
     /// "dots" | "line" | "none"
@@ -154,6 +157,7 @@ impl Design {
             folio: "outer".into(),
             folio_bottom: false,
             folio_marks: false,
+            binding_right: true,
             toc_depth: 2,
             toc_leader: "dots".into(),
             toc_columns: 1,

@@ -176,13 +176,19 @@ function goToText(text: string) {
 
 /** Pages shown together in the spread view: the first page stands alone on the
  * right; after it the even-indexed (right-hand) page pairs with the page before. */
+const bindingRight = () => S.st?.design.binding_right ?? true;
+
 export function visibleIndices(): number[] {
   const n = S.lay?.pages.length ?? 0;
   if (!n) return [];
   if (S.view === "single") return [S.current];
   if (S.current === 0) return [0];
-  const right = S.current % 2 === 0 ? S.current : S.current + 1;
-  return [right, right - 1].filter((i) => i < n);
+  // Pages 2-3, 4-5…: in a Hebrew book (bound on the right) the even page is
+  // the right-hand one; bound on the left, the odd page is. The row runs
+  // right to left, so the first index is drawn on the right.
+  const odd = S.current % 2 === 0 ? S.current : S.current + 1;
+  const pair = bindingRight() ? [odd - 1, odd] : [odd, odd - 1];
+  return pair.filter((i) => i < n);
 }
 
 function computeFit(): number {
@@ -264,6 +270,14 @@ export function render() {
   if (S.view === "single" || S.view === "spread") {
     const row = h("div", { class: "spread" });
     for (const i of visibleIndices()) row.append(pageEl(l.pages[i], scale));
+    // The first page stands alone on its own side of the spread: on the left
+    // in a Hebrew book, on the right otherwise. An empty place keeps the side.
+    if (S.view === "spread" && S.current === 0 && l.pages.length) {
+      const p = l.pages[0];
+      const ghost = h("div", { class: "page-ghost", style: { width: `${p.width * PT_TO_PX * scale}px`, height: `${p.height * PT_TO_PX * scale}px` } });
+      if (bindingRight()) row.prepend(ghost);
+      else row.append(ghost);
+    }
     stage.replaceChildren(row);
     host.scrollTop = 0;
   } else if (S.view === "grid") {
