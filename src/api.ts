@@ -44,6 +44,8 @@ export interface Diag {
   id: string; code: string; severity: "error" | "warning" | "info"; page: number; title: string; message: string;
   suggestion: string; anchor: string | null; anchor_hash: number | null; part_id: string | null; part_name: string;
   status: "open" | "waived" | "recheck"; waiver_reason: string | null; waiver_scope: string | null; fix: string;
+  /** The spot on the page (x, y, width, height in points from its top left). */
+  mark?: [number, number, number, number];
 }
 export interface LayoutInfo {
   ready: boolean; gen: number; current_gen: number; pages: PageInfo[]; headings: HeadingRef[]; diags: Diag[]; stable: boolean; ms: number; note_labels: Record<string, string>;

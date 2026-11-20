@@ -50,6 +50,10 @@ pub struct DiagItem {
     /// Fix the interface knows how to apply: "allow_note_split", "page_break",
     /// "none", ...
     pub fix: String,
+    /// The spot on the page the problem is about (x, y, width, height in
+    /// points from the page's top left), for the page to mark it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<[f32; 4]>,
 }
 
 #[derive(Default)]
@@ -555,6 +559,7 @@ fn layout_once(
             status: "open".into(),
             waiver_reason: None,
             waiver_scope: None,
+            mark: None,
             fix: "none".into(),
         });
     }
@@ -1206,11 +1211,20 @@ fn align_toc_lines(pages: &mut [PageLayoutBox], meta: &UiMeta, page_part: &[Stri
                 let left = 0.0;
                 let Some(first) = line.glyphs.first() else { continue };
                 let shift = first.x - left;
-                if shift.abs() < 0.05 {
+                // The title ends at the column's edge: a line set a little
+                // too full would stick out of it.
+                let right = line.glyphs[b..].iter().map(|g| g.x + g.width).fold(f32::MIN, f32::max);
+                let over = right - frame.rect.width;
+                if shift.abs() < 0.05 && over <= 0.05 {
                     continue;
                 }
                 for g in &mut line.glyphs[..=a] {
                     g.x -= shift;
+                }
+                if over > 0.05 {
+                    for g in &mut line.glyphs[b..] {
+                        g.x -= over;
+                    }
                 }
                 // Leader between the two spaces: refill it from the end of the
                 // first space to the start of the second.
@@ -1264,6 +1278,12 @@ fn diagnose(
     }
     let part_name = |pi: usize| doc.sections.get(pi).map(|s| s.name.clone()).unwrap_or_default();
     let part_id = |pi: usize| doc.sections.get(pi).map(|s| s.id.to_string());
+    let generated = |pi: usize| {
+        doc.sections
+            .get(pi)
+            .and_then(|s| meta.parts.get(&s.id.to_string()))
+            .is_some_and(|m| matches!(m.kind.as_str(), "toc" | "cover"))
+    };
 
     // 1. Engine diagnostics.
     for p in pages {
@@ -1308,6 +1328,7 @@ fn diagnose(
                 status: "open".into(),
                 waiver_reason: None,
                 waiver_scope: None,
+                mark: None,
                 fix: fix.into(),
             });
         }
@@ -1351,7 +1372,7 @@ fn diagnose(
                         }
                         .to_string(),
                         suggestion: if line_over {
-                            "אפשר לשבור את המילה ידנית, או לצמצם את גודל האותיות."
+                            "התוכנה תנסה לצמצם או לרווח מעט את הפסקה כך שהשורה תיכנס. אם לא יעזור, אפשר לשבור את המילה ידנית."
                         } else {
                             "בדרך כלל זו כותרת ארוכה או תמונה. עבור לתוכן ותקן."
                         }
@@ -1363,7 +1384,14 @@ fn diagnose(
                         status: "open".into(),
                         waiver_reason: None,
                         waiver_scope: None,
-                        fix: "none".into(),
+                        mark: Some(if y > bottom && !line_over {
+                            [f.rect.x, y - l.height, f.rect.width, l.height * 1.3]
+                        } else {
+                            [f.rect.x + ext_l.min(0.0), y - l.height * 0.85, ext_r.max(f.rect.width) - ext_l.min(0.0), l.height * 1.15]
+                        }),
+                        // Only text the user wrote can be tightened; the table of
+                        // contents is set by the program.
+                        fix: if line_over && !generated(pi) { "fit_line" } else { "none" }.into(),
                     });
                 }
                 last_body = Some((pid, style));
@@ -1387,6 +1415,7 @@ fn diagnose(
                     status: "open".into(),
                     waiver_reason: None,
                     waiver_scope: None,
+                    mark: None,
                     fix: "page_break".into(),
                 });
             }
@@ -1451,6 +1480,7 @@ fn diagnose(
                 status: "open".into(),
                 waiver_reason: None,
                 waiver_scope: None,
+                mark: None,
                 fix: "none".into(),
             });
         }
@@ -1644,6 +1674,11 @@ fn problems_off_page(lay: &Layout, page: usize) -> usize {
         .filter(|d| d.status != "waived" && (d.severity == "error" || d.severity == "warning" || d.code == LONE_LINE))
         .filter(|d| d.page != page)
         .count()
+}
+
+/// The gap left between the column bottoms of a page, in points.
+pub fn page_gap(lay: &Layout, page: usize) -> f32 {
+    page_delta(lay, page)
 }
 
 /// Up to this gap, spreading the short column's paragraph gaps closes it
@@ -1981,4 +2016,71 @@ pub fn hit_text(root: &DocumentRoot, meta: &UiMeta, lay: &Layout, page: usize, x
     let map = typeset_offsets(&own.text, set, note);
     let offset = map.iter().rposition(|&j| j <= set_chars).unwrap_or(0);
     Some(TextSpot { part_id, par_id, offset, note })
+}
+
+// ---------------------------------------------------------------------------
+// A line wider than its column.
+
+/// How far the widest line of a paragraph sticks out of its column, in points.
+fn par_overflow(lay: &Layout, id: &str) -> f32 {
+    let mut worst = 0.0f32;
+    for p in &lay.pages {
+        for f in &p.frames {
+            for l in f.lines.iter().filter(|l| l.paragraph_id.is_some_and(|i| i.to_string() == id)) {
+                let (a, b) = l.horizontal_extent();
+                worst = worst.max((b - f.rect.width).max(-a));
+            }
+        }
+    }
+    worst
+}
+
+/// Open problems in a layout, apart from the overflow of one paragraph.
+fn problems_but(lay: &Layout, skip_anchor: &str) -> usize {
+    lay.diags
+        .iter()
+        .filter(|d| d.status != "waived" && (d.severity == "error" || d.severity == "warning" || d.code == LONE_LINE))
+        .filter(|d| !(d.anchor.as_deref() == Some(skip_anchor) && d.code.starts_with("LINE_")))
+        .count()
+}
+
+/// The least tightening or loosening of a paragraph that brings all its
+/// lines inside the column, without new problems or pages. Tighter first
+/// at each step: it is the usual cure for a line that is too full.
+pub fn solve_line(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine, lay: &Layout, id: &str, deadline: std::time::Instant) -> Option<i8> {
+    find_par(root, id)?;
+    let cur = meta.par_tight.get(id).copied().unwrap_or(0);
+    let base = problems_but(lay, id);
+    let mut levels: Vec<i8> = Vec::new();
+    for k in 1..=TIGHT_MAX {
+        for l in [cur - k, cur + k] {
+            if l.abs() <= TIGHT_MAX && l != 0 || (l == 0 && cur != 0) {
+                levels.push(l);
+            }
+        }
+    }
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
+    for chunk in levels.chunks(cores) {
+        if std::time::Instant::now() > deadline {
+            break;
+        }
+        let lays: Vec<Layout> = std::thread::scope(|sc| {
+            let hs: Vec<_> = chunk
+                .iter()
+                .map(|&k| {
+                    let mut m = meta.clone();
+                    m.par_tight.insert(id.to_string(), k);
+                    sc.spawn(move || compute_layout(root, &m, engine, 0))
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().expect("layout")).collect()
+        });
+        // In the order tried: the smallest change wins.
+        for (k, l2) in chunk.iter().zip(lays) {
+            if par_overflow(&l2, id) <= 1.0 && l2.pages.len() <= lay.pages.len() && problems_but(&l2, id) <= base {
+                return Some(*k);
+            }
+        }
+    }
+    None
 }

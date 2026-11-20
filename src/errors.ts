@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { call, Diag } from "./api";
 import { emit, goTo, mutate, on, S } from "./state";
 import { $, h, modal, toast } from "./ui";
@@ -6,6 +7,16 @@ import { $, h, modal, toast } from "./ui";
 
 let group: "type" | "page" | "open" = "type";
 let current = -1;
+/** While "fix all" runs: what it is doing. */
+let fixAll: { text: string } | null = null;
+
+const fixable = (d: Diag) => d.status !== "waived" && (d.fix === "balance" || d.fix === "fit_line");
+
+/** Shows a problem: its page, and the spot on it when it has one. */
+export function showDiag(d: Diag) {
+  goTo(d.page);
+  emit("diag-focus", d);
+}
 
 export function mountErrors() {
   on("layout", () => {
@@ -30,7 +41,7 @@ export function nextError(dir: 1 | -1) {
   const list = (S.lay?.diags ?? []).filter((d) => d.status !== "waived").sort((a, b) => a.page - b.page);
   if (!list.length) return toast("אין שגיאות פתוחות");
   current = (current + dir + list.length) % list.length;
-  goTo(list[current].page);
+  showDiag(list[current]);
   toast(`${list[current].title} · עמוד ${S.lay!.pages[list[current].page]?.label || list[current].page + 1}`);
 }
 
@@ -49,6 +60,7 @@ function draw() {
       h("div", { class: "cnt amber" }, h("b", { text: String(c.warnings) }), "אזהרות"),
       h("div", { class: "cnt" }, h("b", { text: String(c.waived) }), "אושרו"),
     ),
+    fixAllRow(all.filter(fixable).length) ?? "",
     h(
       "div",
       { class: "seg wide" },
@@ -103,7 +115,7 @@ function item(d: Diag): HTMLElement {
     { class: `diag ${d.severity} ${d.status}` },
     h(
       "button",
-      { class: "diag-main", onclick: () => goTo(d.page) },
+      { class: "diag-main", onclick: () => showDiag(d) },
       h("span", { class: "sev-dot" }),
       h("span", { class: "strong", text: d.title }),
       h("span", { class: "muted small", text: `עמוד ${pg}${d.part_name ? " · " + d.part_name : ""}` }),
@@ -120,6 +132,9 @@ function item(d: Diag): HTMLElement {
         : null,
       d.fix === "balance" && d.status !== "waived"
         ? h("button", { class: "pill small primary", text: "תקן", title: "חפש פסקה בעמוד לצמצום או לריווח קל", onclick: (e: Event) => void balance(d, e.currentTarget as HTMLButtonElement) })
+        : null,
+      d.fix === "fit_line" && d.status !== "waived"
+        ? h("button", { class: "pill small primary", text: "תקן", title: "צמצום או ריווח קל של הפסקה כך שהשורה תיכנס לעמודה", onclick: (e: Event) => void fitLine(d, e.currentTarget as HTMLButtonElement) })
         : null,
       d.fix === "balance" && d.code === "COLUMN_BALANCE_DELTA_EXCEEDED" && d.status !== "waived"
         ? h("button", { class: "pill small", text: "מלא ברווח", title: "חלק את ההפרש בין השורות והפסקאות בעמוד הזה בלבד", onclick: () => void fillPage(d) })
@@ -159,6 +174,72 @@ async function balance(d: Diag, btn: HTMLButtonElement) {
   } finally {
     btn.disabled = false;
     btn.textContent = "תקן";
+  }
+}
+
+/** Brings a too-wide line back into its column. */
+async function fitLine(d: Diag, btn: HTMLButtonElement) {
+  if (!d.anchor) return;
+  showDiag(d);
+  btn.disabled = true;
+  btn.textContent = "מחפש…";
+  try {
+    const r = await call<{ fixed: boolean; message: string }>("fix_line", { parId: d.anchor }).catch((e) => {
+      toast((e as Error).message, { error: true });
+      throw e;
+    });
+    if (r.fixed) {
+      await mutate(Promise.resolve(r));
+      toast(r.message, { action: "בטל", onAction: () => emit("undo-request"), ms: 9000 });
+    } else toast(r.message, { ms: 9000 });
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "תקן";
+  }
+}
+
+function fixAllRow(n: number): HTMLElement | null {
+  if (fixAll) {
+    return h(
+      "div",
+      { class: "fix-all running" },
+      h("span", { class: "spinner" }),
+      h("span", { class: "grow small", text: fixAll.text }),
+      h("button", { class: "pill small", text: "עצור", onclick: () => void call("stop_fix_all") }),
+    );
+  }
+  if (!n) return null;
+  return h(
+    "div",
+    { class: "fix-all" },
+    h("span", { class: "grow small", text: `ל-${n} מהבעיות יש תיקון אוטומטי.` }),
+    h("button", { class: "pill small primary", text: "תקן את כולם", onclick: () => void runFixAll() }),
+  );
+}
+
+/** Fixes every problem that has an automatic fix, page after page. */
+async function runFixAll() {
+  if (fixAll) return;
+  fixAll = { text: "מתחיל…" };
+  draw();
+  const off = await listen<{ page: string; fixed: number; failed: number; left: number }>("fix-all-progress", (e) => {
+    const p = e.payload;
+    fixAll = { text: `מתקן בעמוד ${p.page} · תוקנו ${p.fixed}${p.failed ? ` · בלי תיקון ${p.failed}` : ""} · נשארו ${p.left}` };
+    if (S.leftPanel === "errors") draw();
+  });
+  try {
+    const r = await call<{ fixed: number; failed: number; left: string[]; stopped: boolean }>("fix_all");
+    if (r.fixed) await mutate(Promise.resolve(r));
+    const parts = [`תוקנו ${r.fixed} בעיות`];
+    if (r.failed) parts.push(`ל-${r.failed} לא נמצא תיקון קל (עמודים ${r.left.join(", ")})`);
+    if (r.stopped) parts.push("נעצר לפני הסוף");
+    toast(parts.join(". ") + ".", r.fixed ? { action: "בטל אחרון", onAction: () => emit("undo-request"), ms: 12000 } : { ms: 12000 });
+  } catch (e) {
+    toast((e as Error).message, { error: true });
+  } finally {
+    off();
+    fixAll = null;
+    if (S.leftPanel === "errors") draw();
   }
 }
 

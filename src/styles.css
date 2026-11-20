@@ -353,3 +353,14 @@ body.readonly .float-top { display: none; }
 @keyframes caret-blink { 50% { opacity: 0; } }
 body:not([data-mode="writing"]) .stage .page:not(.blank) { cursor: text; }
 .grid .page:not(.blank) { cursor: pointer !important; }
+
+/* A spot on the page a problem is about. */
+.page-mark { position: absolute; pointer-events: none; border: 1.5px solid #d9a441; background: rgba(217, 164, 65, .12); border-radius: 2px; z-index: 1; }
+.page-mark.error { border-color: #e24b4a; background: rgba(226, 75, 74, .12); }
+.page-mark.focus { border-width: 2px; box-shadow: 0 0 0 3px rgba(226, 75, 74, .25); animation: mark-pulse 1s ease-in-out 3; }
+@keyframes mark-pulse { 50% { box-shadow: 0 0 0 7px rgba(226, 75, 74, .05); } }
+.fix-all { display: flex; align-items: center; gap: 8px; padding: 8px 10px; margin: 8px 0; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--paper); }
+.fix-all.running { border-color: var(--accent); }
+.fix-all .grow { flex: 1; }
+.spinner { width: 12px; height: 12px; border: 2px solid var(--line-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; flex-shrink: 0; }
+@keyframes spin { to { transform: rotate(360deg); } }

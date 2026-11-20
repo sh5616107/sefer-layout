@@ -101,7 +101,15 @@ export function mountPages() {
     void updateCaret();
   });
   on("layout", () => void updateCaret());
-  on("page-drawn", () => drawCaret());
+  on("page-drawn", () => { drawCaret(); drawMarks(); });
+  on("layout", () => drawMarks());
+  on("diag-focus", (d: { id: string }) => {
+    focusedDiag = d.id;
+    // The page may be drawn only after this; drawing it marks it then.
+    requestAnimationFrame(drawMarks);
+    clearTimeout(focusTimer);
+    focusTimer = window.setTimeout(() => { focusedDiag = ""; drawMarks(); }, 6000);
+  });
   // The cursor on the page blinks only while the text has the focus.
   document.addEventListener("focusin", () => drawCaret());
   document.addEventListener("focusout", () => setTimeout(drawCaret, 0));
@@ -389,5 +397,32 @@ async function clickText(e: MouseEvent, el: HTMLElement, index: number) {
     await parts.reloadEditor();
     if (spot.note) await notes.load(S.part);
     place();
+  }
+}
+
+
+// ---------------------------------------------------------------------------
+// Problems that are about one spot of a page (a line too wide, say) are
+// outlined there, so the line can be found; the one just picked stands out.
+
+let focusedDiag = "";
+let focusTimer = 0;
+
+function drawMarks() {
+  document.querySelectorAll(".page-mark").forEach((m) => m.remove());
+  if (S.view === "grid") return;
+  for (const d of S.lay?.diags ?? []) {
+    if (!d.mark || d.status === "waived") continue;
+    const page = stage?.querySelector<HTMLElement>(`.page[data-index="${d.page}"]`);
+    if (!page || page.classList.contains("blank")) continue;
+    const k = page.clientWidth / (S.lay?.pages[d.page]?.width || 1);
+    const [x, y, w, hh] = d.mark;
+    const el = h("div", {
+      class: `page-mark ${d.severity}` + (d.id === focusedDiag ? " focus" : ""),
+      title: `${d.title}: ${d.message}`,
+      style: { left: `${x * k - 2}px`, top: `${y * k - 1}px`, width: `${w * k + 4}px`, height: `${hh * k + 2}px` },
+    });
+    page.append(el);
+    if (d.id === focusedDiag) el.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 }

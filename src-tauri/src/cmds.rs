@@ -1747,3 +1747,152 @@ pub async fn fix_columns(page: usize, fill: bool, app: AppHandle, st: State<'_, 
     }
     Ok(r)
 }
+
+/// Brings a line that is wider than its column back inside it, by tightening
+/// or loosening its paragraph a little.
+#[tauri::command]
+pub async fn fix_line(par_id: String, app: AppHandle, st: State<'_, AppState>) -> Res<BalanceResult> {
+    let (root, meta, engine, lay, gen) = with_book(&st, |b| {
+        let lay = current_layout(b);
+        Ok((b.root.clone(), b.meta.clone(), b.engine.clone(), lay, b.gen))
+    })?;
+    let id = par_id.clone();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    let level = tauri::async_runtime::spawn_blocking(move || crate::layout::solve_line(&root, &meta, &engine, &lay, &id, deadline))
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(level) = level else {
+        return Ok(BalanceResult {
+            fixed: false,
+            message: "צמצום או ריווח קל של הפסקה לא מכניס את השורה לעמודה. אפשר לשבור את המילה הארוכה ידנית.".into(),
+        });
+    };
+    let r = with_book(&st, |b| {
+        if b.gen != gen {
+            return Ok(BalanceResult { fixed: false, message: "הספר השתנה בזמן החיפוש. לחץ שוב על תקן.".into() });
+        }
+        b.edit("התאמת שורה לעמודה", |_, meta| {
+            if level == 0 {
+                meta.par_tight.remove(&par_id);
+            } else {
+                meta.par_tight.insert(par_id.clone(), level);
+            }
+        });
+        let what = if level < 0 { "צומצמה" } else { "רווחה" };
+        Ok(BalanceResult { fixed: true, message: format!("הפסקה {what} מעט, והשורה נכנסת עכשיו לעמודה.") })
+    })?;
+    if r.fixed {
+        schedule(&app, &st.0);
+    }
+    Ok(r)
+}
+
+/// What "fix all" remembers about a problem it tried: a line by its paragraph,
+/// a page problem by the paragraph the page starts with.
+fn fix_key(d: &DiagItem) -> String {
+    format!("{}:{}", d.code, d.anchor.as_deref().unwrap_or(""))
+}
+
+static FIX_ALL_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[derive(Serialize)]
+pub struct FixAllResult {
+    fixed: usize,
+    failed: usize,
+    /// Pages (printed numbers) whose problem was left as it was.
+    left: Vec<String>,
+    stopped: bool,
+}
+
+/// Stops "fix all" after the problem it is working on.
+#[tauri::command]
+pub fn stop_fix_all() {
+    FIX_ALL_STOP.store(true, Ordering::SeqCst);
+}
+
+/// Fixes, one after another from the start of the book, every problem that has
+/// an automatic fix: uneven columns, lone lines and lines wider than their
+/// column. Each fix is checked on the book as it stands after the ones before
+/// it. Reports progress as "fix-all-progress".
+#[tauri::command]
+pub async fn fix_all(app: AppHandle, st: State<'_, AppState>) -> Res<FixAllResult> {
+    FIX_ALL_STOP.store(false, Ordering::SeqCst);
+    let mut tried: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut res = FixAllResult { fixed: 0, failed: 0, left: Vec::new(), stopped: false };
+    let started = std::time::Instant::now();
+    loop {
+        if FIX_ALL_STOP.load(Ordering::SeqCst) {
+            res.stopped = true;
+            break;
+        }
+        // The next problem not tried yet, on the book as it stands now.
+        let snap = with_book(&st, |b| {
+            let lay = current_layout(b);
+            let mut open: Vec<&DiagItem> = lay
+                .diags
+                .iter()
+                .filter(|d| d.status != "waived" && (d.fix == "balance" || d.fix == "fit_line") && !tried.contains(&fix_key(d)))
+                .collect();
+            open.sort_by_key(|d| d.page);
+            let total_left = open.len();
+            let next = open.first().map(|d| (fix_key(d), d.fix.clone(), d.page, d.anchor.clone(), lay.labels.get(d.page).cloned().unwrap_or_default()));
+            Ok(next.map(|n| (n, total_left, b.root.clone(), b.meta.clone(), b.engine.clone(), lay.clone(), b.gen)))
+        })?;
+        let Some(((did, fix, page, anchor, label), left, root, meta, engine, lay, gen)) = snap else { break };
+        tried.insert(did);
+        let _ = app.emit(
+            "fix-all-progress",
+            serde_json::json!({ "page": label, "fixed": res.fixed, "failed": res.failed, "left": left }),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+        let outcome = tauri::async_runtime::spawn_blocking(move || -> Option<Vec<(String, i8, bool)>> {
+            if fix == "fit_line" {
+                let id = anchor?;
+                crate::layout::solve_line(&root, &meta, &engine, &lay, &id, deadline).map(|k| vec![(id, k, false)])
+            } else {
+                crate::layout::solve_balance(&root, &meta, &engine, &lay, page, deadline)
+                    .filter(|f| f.remaining <= crate::layout::GAP_TOLERANCE || f.remaining < 100.0 && f.remaining < crate::layout::page_gap(&lay, page))
+                    .map(|f| f.changes.into_iter().map(|c| (c.id, c.level, c.space)).collect())
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        match outcome {
+            Some(changes) => {
+                let applied = with_book(&st, |b| {
+                    if b.gen != gen {
+                        return Ok(false);
+                    }
+                    b.edit("תיקון אוטומטי", |_, meta| {
+                        for (id, k, space) in &changes {
+                            let map = if *space { &mut meta.par_space } else { &mut meta.par_tight };
+                            if *k == 0 {
+                                map.remove(id);
+                            } else {
+                                map.insert(id.clone(), *k);
+                            }
+                        }
+                    });
+                    Ok(true)
+                })?;
+                if applied {
+                    res.fixed += 1;
+                } else {
+                    // The book was edited meanwhile: stop rather than guess.
+                    res.stopped = true;
+                    break;
+                }
+            }
+            None => {
+                res.failed += 1;
+                res.left.push(label);
+            }
+        }
+        if tried.len() > 200 || started.elapsed() > std::time::Duration::from_secs(20 * 60) {
+            res.stopped = true;
+            break;
+        }
+    }
+    schedule(&app, &st.0);
+    Ok(res)
+}
