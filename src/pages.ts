@@ -40,7 +40,7 @@ export function mountPages() {
   stage = h("div", { class: "stage", id: "stage" });
   badge = h("div", { class: "layout-badge", hidden: true, text: "מעמד…" });
   previewLayer = h("div", { class: "preview-layer", hidden: true });
-  pageInput = h("input", { class: "page-input", "aria-label": "מעבר לעמוד", title: "מספר מודפס (למשל קכ״ג) או מספר עמוד בקובץ" }) as HTMLInputElement;
+  pageInput = h("input", { class: "page-input", "aria-label": "מעבר לעמוד", title: "מספר עמוד בקובץ (אפשר להקליד גם מספר מודפס, למשל קכ״ג)" }) as HTMLInputElement;
   zoomLabel = h("span", { class: "zoom-label", text: "100%" });
   pageTotal = h("span", { class: "muted", text: "0" });
 
@@ -168,8 +168,8 @@ function goToText(text: string) {
   const l = S.lay;
   if (!l) return;
   const t = text.trim().replace(/["״']/g, "");
-  let idx = l.pages.findIndex((p) => p.label.replace(/["״׳']/g, "") === t && t !== "");
-  if (idx < 0 && /^\d+$/.test(t)) idx = Number(t) - 1;
+  // Digits are the page in the file (as the bar shows); letters, a printed number.
+  const idx = /^\d+$/.test(t) ? Number(t) - 1 : l.pages.findIndex((p) => p.label.replace(/["״׳']/g, "") === t && t !== "");
   if (idx >= 0 && idx < l.pages.length) goTo(idx);
   else render();
 }
@@ -256,8 +256,8 @@ export function render() {
   document.getElementById("fit-btn")?.classList.toggle("on", S.fit);
   pageTotal.textContent = String(l.pages.length);
   const cur = l.pages[S.current];
-  if (document.activeElement !== pageInput) pageInput.value = cur ? (cur.label ? `${cur.label}` : String(S.current + 1)) : "";
-  pageInput.title = cur ? `מספר מודפס: ${cur.label || "ללא"} · עמוד ${S.current + 1} בקובץ` : "";
+  if (document.activeElement !== pageInput) pageInput.value = cur ? String(S.current + 1) : "";
+  pageInput.title = cur ? `עמוד ${S.current + 1} בקובץ · מספר מודפס: ${cur.label || "ללא"} (אפשר להקליד גם אותו)` : "";
   stage.className = "stage view-" + S.view + (S.busy ? " stale" : "");
   const scale = S.zoom;
 

@@ -134,7 +134,10 @@ function drawChrome() {
     ss.title = S.saveError;
   }
   const p = S.lay?.pages[S.current];
-  $("status-page").textContent = p ? `עמוד ${p.label || S.current + 1} · ${S.current + 1} מתוך ${S.lay!.pages.length}` : "";
+  // The page bar counts the pages of the file, 1, 2, 3…; the printed
+  // number (which may be Hebrew letters, or none) is in the tooltip.
+  $("status-page").textContent = p ? `עמוד ${S.current + 1} מתוך ${S.lay!.pages.length}` : "";
+  $("status-page").title = p?.label ? `מספר מודפס: ${p.label}` : "";
   $("status-unit").textContent = `יחידה: ${({ mm: "מ״מ", cm: "ס״מ", in: "אינץ׳", pt: "נק׳" } as Record<string, string>)[S.init?.settings.unit ?? "mm"]}`;
   ($("export-btn") as HTMLButtonElement).title = c.blocking ? "יש שגיאות שלא אושרו: אפשר לייצא להגהה בלבד" : "ייצוא (Ctrl+E)";
 }
