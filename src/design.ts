@@ -293,7 +293,7 @@ function stepRunning(b: HTMLElement) {
       ["פרק וספר", "ימין: הפרק · שמאל: הספר", { header_recto: "chapter", header_verso: "book" }],
       ["פרק בשני הצדדים", "אותה כותרת בכל עמוד", { header_recto: "chapter", header_verso: "chapter" }],
       ["חוברת תורנית", "ימין: הכותב · שמאל: החבורה", { header_recto: "custom", header_right_tpl: " | {פרק} | ", header_verso: "custom", header_left_tpl: " | {ספר} | " }],
-      ["שם הספר סביב הענין", "שירת · הענין · הבאר", { header_recto: "custom", header_right_tpl: "*{ספר:1}* | {פרק} | *{ספר:2}*", header_verso: "custom", header_left_tpl: "*{ספר:1}* | {פרק} | *{ספר:2}*" }],
+      ["שם הספר סביב הענין", "חצי השם · הענין · חצי השם", { header_recto: "custom", header_right_tpl: "*{ספר:1}* | {פרק} | *{ספר:2}*", header_verso: "custom", header_left_tpl: "*{ספר:1}* | {פרק} | *{ספר:2}*" }],
     ];
     const grid = h("div", { class: "cards two" });
     for (const [n, sub, patch] of looks) {
@@ -414,7 +414,7 @@ function headSide(label: string, kindKey: "header_recto" | "header_verso", tplKe
       save();
     };
     const sel = h("select", { class: "field", "aria-label": `${label}, ${names[k]}` }, ...SLOT_FIELDS.map(([v, t]) => h("option", { value: v, text: t, selected: v === field }))) as HTMLSelectElement;
-    const txt = h("input", { class: "field", dir: "rtl", value: field === "text" ? inner : "", placeholder: "למשל: שירת", hidden: field !== "text", "aria-label": `טקסט ${names[k]}` }) as HTMLInputElement;
+    const txt = h("input", { class: "field", dir: "rtl", value: field === "text" ? inner : "", placeholder: "למשל: בס\"ד", hidden: field !== "text", "aria-label": `טקסט ${names[k]}` }) as HTMLInputElement;
     const bigBox = h("input", { type: "checkbox", checked: big }) as HTMLInputElement;
     sel.addEventListener("change", () => {
       if (sel.value === "text") {

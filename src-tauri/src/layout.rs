@@ -1137,7 +1137,7 @@ fn assign_parts(
 
 /// A running head template with its fields filled in. Unknown braces stay.
 fn fill_head_template(tpl: &str, book: &str, author: &str, part: &str, chapter: &str, section: &str) -> String {
-    // The book's title in two halves, by words ("שירת | הבאר"): to set it
+    // The book's title in two halves, by words ("first half | second half"): to set it
     // around the running head, one half on each side.
     let words: Vec<&str> = book.split_whitespace().collect();
     let cut = words.len().div_ceil(2);
