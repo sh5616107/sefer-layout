@@ -15,6 +15,7 @@ import { hideStart, newBookWizard, openBook, setStartHooks, showStart } from "./
 import { emit, goTo, Mode, on, refreshLayout, refreshStructure, S, saveNow, wireBackendEvents, mutate } from "./state";
 import { $, confirmBox, h, menu, modal, toast } from "./ui";
 import { setIcon } from "./icons";
+import { mountSplitters } from "./resize";
 
 let mounted = false;
 
@@ -58,6 +59,7 @@ async function enter() {
     mountPages();
     mountDesign();
     mountErrors();
+    mountSplitters();
     wireTopbar();
   }
   S.current = 0;

@@ -83,12 +83,7 @@ export function mountPages() {
     if (!editor.styleMenuForCurrent(e.currentTarget as HTMLElement)) toast("מקם את הסמן בפסקה שאת הסגנון שלה רוצים לשנות");
   });
   pageInput.addEventListener("keydown", (e) => e.stopPropagation());
-  host.addEventListener("wheel", (e) => {
-    if (e.ctrlKey) {
-      e.preventDefault();
-      zoomBy(e.deltaY < 0 ? 0.1 : -0.1);
-    }
-  }, { passive: false });
+  wirePinch();
   on("layout", render);
   on("goto", () => {
     render();
@@ -162,6 +157,100 @@ function zoomBy(d: number) {
   S.fit = false;
   S.zoom = Math.max(0.2, Math.min(4, Math.round((S.zoom + d) * 10) / 10));
   render();
+}
+
+/**
+ * Zooming by gesture: a pinch on a touch screen, a pinch on a touchpad (it
+ * arrives as Ctrl+wheel), or Ctrl+mouse wheel. While the fingers move the
+ * pages are only scaled on screen, which is instant; when they stop, the
+ * pages are drawn again at the new size, with the point under the fingers
+ * kept in place.
+ */
+type Pinch = { base: number; zoom: number; el: HTMLElement; fx: number; fy: number; ox: number; oy: number; x: number; y: number };
+let pinch: Pinch | null = null;
+let pinchTimer = 0;
+
+function pinchStart(x: number, y: number): Pinch | null {
+  const el = stage.firstElementChild as HTMLElement | null;
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  if (!r.width || !r.height) return null;
+  el.style.transformOrigin = `${x - r.left}px ${y - r.top}px`;
+  el.style.willChange = "transform";
+  return { base: S.zoom, zoom: S.zoom, el, fx: (x - r.left) / r.width, fy: (y - r.top) / r.height, ox: x, oy: y, x, y };
+}
+
+function pinchMove(p: Pinch, zoom: number, x: number, y: number) {
+  p.zoom = Math.max(0.2, Math.min(4, zoom));
+  p.x = x;
+  p.y = y;
+  p.el.style.transform = `translate(${x - p.ox}px, ${y - p.oy}px) scale(${p.zoom / p.base})`;
+  zoomLabel.textContent = `${Math.round(p.zoom * 100)}%`;
+}
+
+function pinchEnd() {
+  const p = pinch;
+  pinch = null;
+  clearTimeout(pinchTimer);
+  if (!p) return;
+  p.el.style.transform = "";
+  p.el.style.willChange = "";
+  if (Math.abs(p.zoom - p.base) < 0.005) {
+    zoomLabel.textContent = `${Math.round(S.zoom * 100)}%`;
+    return;
+  }
+  S.fit = false;
+  S.zoom = Math.round(p.zoom * 100) / 100;
+  render();
+  // Bring the point that was under the fingers back under them.
+  const el = stage.firstElementChild as HTMLElement | null;
+  if (!el) return;
+  const r = el.getBoundingClientRect();
+  host.scrollLeft += r.left + p.fx * r.width - p.x;
+  host.scrollTop += r.top + p.fy * r.height - p.y;
+}
+
+function wirePinch() {
+  host.addEventListener("wheel", (e) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    pinch ??= pinchStart(e.clientX, e.clientY);
+    if (!pinch) return;
+    // A touchpad sends many small steps, a mouse wheel a few big ones.
+    const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+    pinchMove(pinch, pinch.zoom * Math.exp(-Math.max(-100, Math.min(100, dy)) * 0.0022), pinch.x, pinch.y);
+    clearTimeout(pinchTimer);
+    pinchTimer = window.setTimeout(pinchEnd, 180);
+  }, { passive: false });
+
+  let startDist = 0;
+  const two = (t: TouchList) => {
+    const [a, b] = [t[0], t[1]];
+    return { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 };
+  };
+  host.addEventListener("touchstart", (e) => {
+    if (e.touches.length !== 2) return;
+    e.preventDefault();
+    const g = two(e.touches);
+    if (g.d < 10) return;
+    if (pinch) pinchEnd();
+    startDist = g.d;
+    pinch = pinchStart(g.x, g.y);
+  }, { passive: false });
+  host.addEventListener("touchmove", (e) => {
+    if (!pinch || e.touches.length !== 2) return;
+    e.preventDefault();
+    const g = two(e.touches);
+    pinchMove(pinch, pinch.base * (g.d / startDist), g.x, g.y);
+  }, { passive: false });
+  const done = (e: TouchEvent) => {
+    if (pinch && e.touches.length < 2 && startDist) {
+      startDist = 0;
+      pinchEnd();
+    }
+  };
+  host.addEventListener("touchend", done);
+  host.addEventListener("touchcancel", done);
 }
 
 function goToText(text: string) {
@@ -248,12 +337,16 @@ async function fill(el: HTMLElement, index: number) {
   }
 }
 
+/** What the stage now holds; when only the size changes, the pages stay and are resized. */
+let built = "";
+
 export function render() {
   const l = S.lay;
   syncBadge();
-  io?.disconnect();
-  io = null;
   if (!l || !l.ready) {
+    io?.disconnect();
+    io = null;
+    built = "";
     stage.replaceChildren(h("div", { class: "empty-note", text: S.busy ? "מעמד את הספר…" : "אין עמודים להצגה" }));
     return;
   }
@@ -267,6 +360,26 @@ export function render() {
   stage.className = "stage view-" + S.view + (S.busy ? " stale" : "");
   const scale = S.zoom;
 
+  // Same pages as drawn already (a zoom, a resized window or panel): only
+  // their size changes. Drawing every page again is what made zooming slow.
+  const what = [S.view, l.gen, l.pages.length, S.marks, S.view === "single" || S.view === "spread" ? visibleIndices().join(",") : ""].join("|");
+  if (what === built && stage.firstElementChild) {
+    const k = S.view === "grid" ? Math.max(0.15, Math.min(0.5, S.zoom || 0.3)) : scale;
+    stage.querySelectorAll<HTMLElement>(".page, .page-ghost").forEach((el) => {
+      const p = l.pages[Number(el.dataset.index ?? 0)];
+      if (!p) return;
+      el.style.width = `${p.width * PT_TO_PX * k}px`;
+      el.style.height = `${p.height * PT_TO_PX * k}px`;
+      el.classList.toggle("cur", p.index === S.current && !el.classList.contains("page-ghost"));
+    });
+    drawCaret();
+    drawMarks();
+    return;
+  }
+  built = what;
+  io?.disconnect();
+  io = null;
+
   if (S.view === "single" || S.view === "spread") {
     const row = h("div", { class: "spread" });
     for (const i of visibleIndices()) row.append(pageEl(l.pages[i], scale));
@@ -274,7 +387,7 @@ export function render() {
     // in a Hebrew book, on the right otherwise. An empty place keeps the side.
     if (S.view === "spread" && S.current === 0 && l.pages.length) {
       const p = l.pages[0];
-      const ghost = h("div", { class: "page-ghost", style: { width: `${p.width * PT_TO_PX * scale}px`, height: `${p.height * PT_TO_PX * scale}px` } });
+      const ghost = h("div", { class: "page-ghost", dataset: { index: "0" }, style: { width: `${p.width * PT_TO_PX * scale}px`, height: `${p.height * PT_TO_PX * scale}px` } });
       if (bindingRight()) row.prepend(ghost);
       else row.append(ghost);
     }

@@ -93,7 +93,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, [contenteditabl
 .notices:empty { display: none; }
 .notice { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 6px 12px; background: var(--amber-soft); border-bottom: 1px solid #e8c27a; color: var(--amber); }
 .notice.bad { background: var(--danger-soft); color: var(--danger); border-color: var(--danger-line); }
-.workspace { position: relative; display: grid; grid-template-columns: 250px minmax(0, 1fr) 290px; min-height: 0; }
+.workspace { position: relative; display: grid; grid-template-columns: var(--parts-w, var(--parts-def)) minmax(0, 1fr) var(--design-w, var(--design-def)); min-height: 0; }
 .panel { background: var(--paper); padding: 10px; overflow: auto; min-height: 0; }
 .parts { border-left: 1px solid var(--line); } .design { border-right: 1px solid var(--line); }
 .statusbar { display: flex; gap: 16px; align-items: center; padding: 3px 12px; font-size: 12px; background: var(--paper-2); border-top: 1px solid var(--line); color: var(--muted); }
@@ -105,14 +105,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, [contenteditabl
 @keyframes pulse { 50% { opacity: .35; } }
 
 body.hide-parts .parts, body.hide-design .design { display: none; }
-body.hide-parts .workspace { grid-template-columns: minmax(0, 1fr) 290px; }
-body.hide-design .workspace { grid-template-columns: 250px minmax(0, 1fr); }
+body.hide-parts .workspace { grid-template-columns: minmax(0, 1fr) var(--design-w, var(--design-def)); }
+body.hide-design .workspace { grid-template-columns: var(--parts-w, var(--parts-def)) minmax(0, 1fr); }
 body.hide-parts.hide-design .workspace, body[data-mode="layout"] .workspace { grid-template-columns: minmax(0, 1fr); }
 body[data-mode="layout"] .parts, body[data-mode="layout"] .design, body[data-mode="layout"] .float-top, body[data-mode="layout"] .writing { display: none; }
 .writing { display: none; }
 body[data-mode="writing"] .workspace { grid-template-columns: minmax(0, 1fr); }
 body[data-mode="writing"] .parts, body[data-mode="writing"] .design, body[data-mode="writing"] .pages { display: none; }
-body[data-mode="writing"] .writing { display: grid; grid-template-columns: 220px minmax(0, 1fr) 240px; min-height: 0; background: var(--paper); }
+body[data-mode="writing"] .writing { position: relative; display: grid; grid-template-columns: var(--wnav-w, 220px) minmax(0, 1fr) var(--wnotes-w, 240px); min-height: 0; background: var(--paper); }
 .w-nav, .w-notes { overflow: auto; border-inline: 1px solid var(--line); padding: 8px 0; }
 .w-center { overflow: auto; padding: 24px 12px 80px; display: flex; justify-content: center; }
 .w-center .editor { width: min(100%, 65ch); font-size: var(--reading-size); }
@@ -308,11 +308,9 @@ body.readonly .float-top { display: none; }
 .ctx { font-family: "Frank Ruhl Libre", serif; font-size: 18px; line-height: 1.6; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; }
 .sugg { font-weight: 700; font-family: "Frank Ruhl Libre", serif; font-size: 16px; }
 .occ-item { text-align: start; border: 0; border-bottom: 1px solid var(--line); background: none; padding: 5px 4px; font-size: 12px; } .occ-item.on { background: var(--accent-soft); }
-@media (max-width: 1100px) {
-  .workspace { grid-template-columns: 220px minmax(0, 1fr) 250px; }
-  body.hide-parts .workspace { grid-template-columns: minmax(0, 1fr) 250px; }
-  body.hide-design .workspace { grid-template-columns: 220px minmax(0, 1fr); }
-}
+/* The side panels' widths until the user drags them; narrower in a small window. */
+:root { --parts-def: 250px; --design-def: 290px; }
+@media (max-width: 1100px) { :root { --parts-def: 220px; --design-def: 250px; } }
 
 .notice-inline { background: var(--amber-soft); color: var(--amber); border: 1px solid #e8c27a; border-radius: var(--radius); padding: 6px 8px; margin-bottom: 8px; font-size: 12px; }
 
@@ -402,3 +400,18 @@ body:not([data-mode="writing"]) .stage .page:not(.blank) { cursor: text; }
 
 /* Opens the rest of a part's headings. */
 .heads-more { padding: 4px 0; font-weight: 600; }
+
+/* Handles for dragging a side panel wider or narrower, on its inner edge. */
+.splitter { position: absolute; top: 0; bottom: 0; width: 9px; margin-inline: -4px; cursor: col-resize; z-index: 6; touch-action: none; }
+.splitter::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 3px; background: transparent; transition: background .12s; }
+.splitter:hover::after, .splitter.drag::after, .splitter:focus-visible::after { background: var(--accent); }
+.splitter:focus-visible { outline: none; }
+.split-parts { right: var(--parts-w, var(--parts-def)); } .split-design { left: var(--design-w, var(--design-def)); }
+.split-wnav { right: var(--wnav-w, 220px); } .split-wnotes { left: var(--wnotes-w, 240px); }
+body.hide-parts .split-parts, body.hide-design .split-design,
+body[data-mode="layout"] .workspace > .splitter, body[data-mode="writing"] .workspace > .splitter { display: none; }
+body.resizing { cursor: col-resize; user-select: none; }
+body.resizing iframe, body.resizing .pages { pointer-events: none; }
+
+/* The book's pages take a two-finger pinch themselves, instead of the window zooming. */
+.pages { touch-action: pan-x pan-y; }
