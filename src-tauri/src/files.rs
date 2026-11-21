@@ -115,6 +115,9 @@ pub fn open_path(path: &Path, catalog: &[crate::fonts::FontEntry]) -> Result<Ope
     families.push(m.design.body_font.clone());
     families.push(m.design.head_font.clone());
     families.extend(m.design.head_fonts.iter().filter(|f| !f.is_empty()).cloned());
+    if !m.design.header_font.is_empty() {
+        families.push(m.design.header_font.clone());
+    }
     families.sort();
     families.dedup();
     let (stamps, missing) = crate::fonts::ensure(&mut fonts, catalog, &families);

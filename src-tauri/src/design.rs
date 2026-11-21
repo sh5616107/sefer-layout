@@ -82,6 +82,21 @@ pub struct Design {
     pub header_recto: String,
     pub header_verso: String,
     pub header_rule: bool,
+    /// Running head templates for "custom" (right-hand page, left-hand page):
+    /// free text with {ספר} {מחבר} {חלק} {פרק} {סעיף}; *words* are set
+    /// larger and bold.
+    pub header_right_tpl: String,
+    pub header_left_tpl: String,
+    /// Running head type: size in points (0: a little below the body),
+    /// font ("": the body font), bold, and how much larger *words* are.
+    pub header_size: f32,
+    pub header_font: String,
+    pub header_bold: bool,
+    pub header_big: f32,
+    /// "center" | "inner" | "outer"
+    pub header_align: String,
+    /// The running head also on a page that opens a chapter.
+    pub header_on_openers: bool,
     /// "outer" | "center" | "inner" | "none"
     pub folio: String,
     pub folio_bottom: bool,
@@ -154,6 +169,14 @@ impl Design {
             header_recto: "chapter".into(),
             header_verso: "book".into(),
             header_rule: true,
+            header_right_tpl: String::new(),
+            header_left_tpl: String::new(),
+            header_size: 0.0,
+            header_font: String::new(),
+            header_bold: false,
+            header_big: 1.6,
+            header_align: "center".into(),
+            header_on_openers: false,
             folio: "outer".into(),
             folio_bottom: false,
             folio_marks: false,
@@ -394,8 +417,9 @@ impl Design {
         styles.push(ParagraphStyle {
             id: "header".into(),
             name: "כותרת עליונה".into(),
-            font_family: self.body_font.clone(),
-            font_size_pt: (self.body_size - 1.5).max(7.0),
+            font_family: if self.header_font.is_empty() { self.body_font.clone() } else { self.header_font.clone() },
+            font_weight: Self::weight(self.header_bold),
+            font_size_pt: if self.header_size > 0.0 { self.header_size } else { (self.body_size - 1.5).max(7.0) },
             line_height_pt: self.leading,
             alignment: TextAlignment::Center,
             ..Default::default()

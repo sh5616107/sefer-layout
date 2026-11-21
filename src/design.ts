@@ -9,6 +9,7 @@ import { $, debounce, h, kindNames, MM_PER, unitLabel, uniqueSvg } from "./ui";
 const STEPS: [string, string][] = [
   ["template", "עיצוב"],
   ["page", "עמוד"],
+  ["running", "כותרת עליונה"],
   ["fonts", "גופנים"],
   ["heads", "כותרות"],
   ["notes", "הערות"],
@@ -96,7 +97,7 @@ function stepsView(): HTMLElement {
     ),
   );
   const body = h("div", { class: "step-body" });
-  ({ template: stepTemplate, page: stepPage, fonts: stepFonts, heads: stepHeads, notes: stepNotes, cover: stepCover, toc: stepToc } as Record<string, (b: HTMLElement) => void>)[step](body);
+  ({ template: stepTemplate, page: stepPage, running: stepRunning, fonts: stepFonts, heads: stepHeads, notes: stepNotes, cover: stepCover, toc: stepToc } as Record<string, (b: HTMLElement) => void>)[step](body);
   root.append(
     body,
     h(
@@ -275,14 +276,169 @@ function stepPage(b: HTMLElement) {
       slider("מרווח בין הטורים", 2, 15, 0.5, d.gutter_mm, (v) => `${v} מ״מ`, (v) => setD({ gutter_mm: v }, "מרווח בין טורים"), "מ״מ"),
     );
   }
+  b.append(h("div", { class: "muted small", text: "הכותרת העליונה ומספרי העמודים: בשלב ״כותרת עליונה״." }));
+}
+
+// The running head: what each side shows, how it looks, and the folio.
+function stepRunning(b: HTMLElement) {
+  const d = D();
+  b.append(toggle("כותרת עליונה בעמודים", d.header_on, (v) => setD({ header_on: v }, "כותרת עליונה", true)));
+  if (d.header_on) {
+    b.append(
+      toggle("קו מפריד בין הכותרת לטקסט", d.header_rule, (v) => setD({ header_rule: v }, "קו כותרת", true)),
+      headPreview(),
+    );
+    // Ready-made arrangements: one click sets both sides.
+    const looks: [string, string, Partial<Design>][] = [
+      ["פרק וספר", "ימין: הפרק · שמאל: הספר", { header_recto: "chapter", header_verso: "book" }],
+      ["פרק בשני הצדדים", "אותה כותרת בכל עמוד", { header_recto: "chapter", header_verso: "chapter" }],
+      ["חוברת תורנית", "ימין: הכותב · שמאל: החבורה", { header_recto: "custom", header_right_tpl: " | {פרק} | ", header_verso: "custom", header_left_tpl: " | {ספר} | " }],
+      ["שם הספר סביב הענין", "שירת · הענין · הבאר", { header_recto: "custom", header_right_tpl: "*{ספר:1}* | {פרק} | *{ספר:2}*", header_verso: "custom", header_left_tpl: "*{ספר:1}* | {פרק} | *{ספר:2}*" }],
+    ];
+    const grid = h("div", { class: "cards two" });
+    for (const [n, sub, patch] of looks) {
+      const sel = Object.entries(patch).every(([k, v]) => (d as unknown as Record<string, unknown>)[k] === v);
+      grid.append(card(n, sub, sel, () => setD(patch, "סגנון כותרת עליונה", true)));
+    }
+    b.append(h("div", { class: "lbl", text: "סידור מוכן" }), grid);
+    b.append(
+      headSide("בעמוד ימני", "header_recto", "header_right_tpl"),
+      headSide("בעמוד שמאלי", "header_verso", "header_left_tpl"),
+      h("div", { class: "lbl", text: "מראה" }),
+      fontSelect("גופן", d.header_font || d.body_font, (v) => setD({ header_font: v === d.body_font ? "" : v }, "גופן כותרת עליונה", true)),
+      slider("גודל", 6, 18, 0.5, d.header_size > 0 ? d.header_size : Math.max(7, d.body_size - 1.5), (v) => `${v} נק׳`, (v) => setD({ header_size: v }, "גודל כותרת עליונה"), "נק׳"),
+      toggle("מודגשת", d.header_bold, (v) => setD({ header_bold: v }, "כותרת עליונה", true)),
+      slider("גודל המילים שבין כוכביות", 1, 2.5, 0.1, d.header_big || 1.6, (v) => `פי ${v}`, (v) => setD({ header_big: v }, "כותרת עליונה")),
+      h("div", { class: "lbl", text: "יישור" }),
+      segmented([["center", "במרכז"], ["inner", "לצד הכריכה"], ["outer", "לצד החיצוני"]], d.header_align || "center", (v) => setD({ header_align: v }, "יישור כותרת עליונה", true)),
+      toggle("כותרת גם בעמוד שפותח פרק", d.header_on_openers, (v) => setD({ header_on_openers: v }, "כותרת עליונה", true)),
+    );
+  }
   b.append(
-    toggle("כותרת עליונה", d.header_on, (v) => setD({ header_on: v }, "כותרת עליונה", true)),
     h("div", { class: "lbl", text: "מספר העמוד" }),
-    segmented([["outer", "בצד החיצוני"], ["center", "במרכז"], ["none", "בלי"]], d.folio, (v) => setD({ folio: v }, "מספור", true)),
+    segmented([["outer", "בצד החיצוני"], ["center", "במרכז"], ["inner", "לצד הכריכה"], ["none", "בלי"]], d.folio, (v) => setD({ folio: v }, "מספור", true)),
     toggle("מספר העמוד בתחתית", d.folio_bottom, (v) => setD({ folio_bottom: v }, "מספור", true)),
     toggle("גרש וגרשיים במספרי העמודים (י״ב)", d.folio_marks, (v) => setD({ folio_marks: v }, "מספור", true)),
   );
 }
+
+/** Sample values for the fields of a running head, as the preview shows them. */
+function headValues(): Record<string, string> {
+  const c = S.st?.cover;
+  const book = c?.title || S.st?.title || "שם הספר";
+  const words = book.split(/\s+/).filter(Boolean);
+  const cut = Math.ceil(words.length / 2);
+  return {
+    "{ספר:1}": words.slice(0, cut).join(" "),
+    "{ספר:2}": words.slice(cut).join(" "),
+    "{ספר}": book,
+    "{מחבר}": c?.author || "שם המחבר",
+    "{חלק}": "גוף הספר",
+    "{פרק}": "כותרת הפרק",
+    "{סעיף}": "כותרת משנה",
+  };
+}
+
+/** A small spread showing both running heads as they will read. */
+function headPreview(): HTMLElement {
+  const d = D();
+  const vals = headValues();
+  const fill = (t: string) => Object.entries(vals).reduce((x, [k, v]) => x.split(k).join(v), t);
+  const textOf = (kind: string, tpl: string) =>
+    kind === "chapter" ? vals["{פרק}"] : kind === "book" ? vals["{ספר}"] : kind === "part" ? vals["{חלק}"] : kind === "custom" ? fill(tpl) : "";
+  const piece = (text: string) => {
+    const el = h("span", { class: "hp-text" });
+    text.split("*").forEach((p, i) => el.append(i % 2 ? h("b", { class: "hp-big", style: { fontSize: `${d.header_big || 1.6}em` }, text: p }) : p));
+    return el;
+  };
+  const page = (right: boolean, kind: string, tpl: string, n: string) => {
+    const folioSide = d.folio === "center" ? "center" : (d.folio === "outer") === right ? "right" : "left";
+    const text = textOf(kind, tpl);
+    const slots = text.includes("|") ? text.split("|") : null;
+    const head = h("div", {
+      class: "hp-head" + (d.header_rule ? " rule" : "") + (slots ? " slots" : ""),
+      style: slots ? { fontWeight: d.header_bold ? "700" : "400" } : { justifyContent: d.header_align === "center" || !d.header_align ? "center" : (d.header_align === "outer") === right ? "flex-start" : "flex-end", fontWeight: d.header_bold ? "700" : "400" },
+    }, ...(slots ? (slots.length === 2 ? [slots[0], "", slots[1]] : slots.slice(0, 3)).map(piece) : [piece(text)]));
+    const folio = d.folio === "none" ? null : h("span", { class: `hp-folio ${folioSide}`, text: n });
+    return h("div", { class: "hp-page" }, d.folio_bottom ? null : folio, head, h("div", { class: "hp-body" }), d.folio_bottom ? folio : null);
+  };
+  return h("div", { class: "hp-spread", dir: "rtl" }, page(true, d.header_recto, d.header_right_tpl, "יב"), page(false, d.header_verso, d.header_left_tpl, "יג"));
+}
+
+/** What a running head shows on one side, or three places of its own. */
+const HEAD_KINDS: [string, string][] = [["chapter", "כותרת הפרק"], ["book", "שם הספר"], ["part", "שם החלק"], ["custom", "מותאם"], ["none", "כלום"]];
+/** What a place in a custom running head can hold. */
+const SLOT_FIELDS: [string, string][] = [
+  ["", "ריק"],
+  ["{ספר}", "שם הספר"],
+  ["{ספר:1}", "חציו הראשון של שם הספר"],
+  ["{ספר:2}", "חציו השני של שם הספר"],
+  ["{פרק}", "כותרת הפרק"],
+  ["{סעיף}", "כותרת משנה"],
+  ["{מחבר}", "מחבר"],
+  ["{חלק}", "שם החלק"],
+  ["text", "טקסט שאכתוב"],
+];
+
+/** A custom running head as its three places: right, middle, left. */
+function slotsOf(tpl: string): string[] {
+  const parts = tpl.includes("|") ? tpl.split("|").map((x) => x.trim()) : ["", tpl.trim(), ""];
+  if (parts.length === 2) return [parts[0], "", parts[1]];
+  while (parts.length < 3) parts.push("");
+  return parts.slice(0, 3);
+}
+
+function headSide(label: string, kindKey: "header_recto" | "header_verso", tplKey: "header_right_tpl" | "header_left_tpl"): HTMLElement {
+  const d = D();
+  const box = h("div", { class: "head-side" }, h("div", { class: "lbl", text: label }));
+  box.append(segmented(HEAD_KINDS, d[kindKey], (v) => {
+    const patch: Partial<Design> = { [kindKey]: v } as Partial<Design>;
+    // Custom starts from what the side showed until now, in the middle.
+    if (v === "custom" && !D()[tplKey].trim()) {
+      const was = D()[kindKey];
+      (patch as Record<string, string>)[tplKey] = `|${was === "book" ? "{ספר}" : was === "part" ? "{חלק}" : "{פרק}"}|`;
+    }
+    setD(patch, "כותרת עליונה", true);
+  }));
+  if (d[kindKey] !== "custom") return box;
+  const slots = slotsOf(d[tplKey]);
+  const save = () => setD({ [tplKey]: slots.join(" | ") } as Partial<Design>, "כותרת עליונה", true);
+  const names = ["מימין", "באמצע", "משמאל"];
+  const grid = h("div", { class: "slot-grid" });
+  slots.forEach((raw, k) => {
+    const big = /^\*.*\*$/.test(raw) && raw.length > 1;
+    const inner = big ? raw.slice(1, -1) : raw;
+    const field = SLOT_FIELDS.some(([v]) => v && v !== "text" && v === inner) ? inner : inner ? "text" : "";
+    const set = (value: string, isBig: boolean) => {
+      slots[k] = value && isBig ? `*${value}*` : value;
+      save();
+    };
+    const sel = h("select", { class: "field", "aria-label": `${label}, ${names[k]}` }, ...SLOT_FIELDS.map(([v, t]) => h("option", { value: v, text: t, selected: v === field }))) as HTMLSelectElement;
+    const txt = h("input", { class: "field", dir: "rtl", value: field === "text" ? inner : "", placeholder: "למשל: שירת", hidden: field !== "text", "aria-label": `טקסט ${names[k]}` }) as HTMLInputElement;
+    const bigBox = h("input", { type: "checkbox", checked: big }) as HTMLInputElement;
+    sel.addEventListener("change", () => {
+      if (sel.value === "text") {
+        txt.hidden = false;
+        txt.focus();
+        return;
+      }
+      set(sel.value, bigBox.checked);
+    });
+    txt.addEventListener("change", () => set(txt.value.replace(/[|*]/g, "").trim(), bigBox.checked));
+    bigBox.addEventListener("change", () => set(sel.value === "text" ? txt.value.replace(/[|*]/g, "").trim() : sel.value, bigBox.checked));
+    grid.append(
+      h("div", { class: "slot" },
+        h("span", { class: "small strong", text: names[k] }),
+        sel,
+        txt,
+        h("label", { class: "chk small" }, bigBox, "גדול ומודגש"),
+      ),
+    );
+  });
+  box.append(grid);
+  return box;
+}
+
 const round1 = (n: number) => Math.round(n * 10) / 10;
 function marginVis(t: number, i: number, o: number, bt: number) {
   const v = h("div", { class: "mg-vis" });
@@ -514,8 +670,10 @@ const GROUPS: [string, string, Field[]][] = [
   ]],
   ["header", "כותרת עליונה ומספור", [
     { k: "header_on", label: "כותרת עליונה", t: "bool" },
-    { k: "header_recto", label: "בעמוד ימני", t: "select", opts: [["chapter", "כותרת הפרק"], ["book", "שם הספר"], ["part", "שם החלק"], ["none", "כלום"]] },
-    { k: "header_verso", label: "בעמוד שמאלי", t: "select", opts: [["chapter", "כותרת הפרק"], ["book", "שם הספר"], ["part", "שם החלק"], ["none", "כלום"]] },
+    { k: "header_recto", label: "בעמוד ימני", t: "select", opts: HEAD_KINDS },
+    { k: "header_right_tpl", label: "תבנית לעמוד ימני", t: "text" },
+    { k: "header_verso", label: "בעמוד שמאלי", t: "select", opts: HEAD_KINDS },
+    { k: "header_left_tpl", label: "תבנית לעמוד שמאלי", t: "text" },
     { k: "header_rule", label: "קו מתחת לכותרת", t: "bool" },
     { k: "folio", label: "מיקום מספר העמוד", t: "select", opts: [["outer", "חיצוני"], ["center", "מרכז"], ["inner", "פנימי"], ["none", "בלי"]] },
     { k: "folio_bottom", label: "מספר העמוד בתחתית", t: "bool" },
@@ -607,8 +765,12 @@ function fieldRow(f: Field, d: Design, unit: string): HTMLElement {
       setD({ [f.k]: round2(mm) } as Partial<Design>, f.label, true);
     });
     input = h("span", { class: "row" }, i, h("span", { class: "muted small", text: unitLabel(unit) }));
+  } else if (f.t === "text") {
+    const i = h("input", { class: "field", type: "text", dir: "rtl", value: String(val ?? "") }) as HTMLInputElement;
+    i.addEventListener("change", () => setD({ [f.k]: i.value } as Partial<Design>, f.label, true));
+    input = i;
   } else {
-    const i = h("input", { class: "field num", type: f.t === "text" ? "text" : "number", value: String(val), min: (f as any).min, max: (f as any).max, step: (f as any).step }) as HTMLInputElement;
+    const i = h("input", { class: "field num", type: "number", value: String(val), min: (f as any).min, max: (f as any).max, step: (f as any).step }) as HTMLInputElement;
     i.addEventListener("change", () => {
       const n = Number(i.value);
       if (isNaN(n)) return;

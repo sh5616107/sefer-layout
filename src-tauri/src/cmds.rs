@@ -237,6 +237,9 @@ fn used_families(root: &DocumentRoot, m: &UiMeta) -> Vec<String> {
     v.push(m.design.body_font.clone());
     v.push(m.design.head_font.clone());
     v.extend(m.design.head_fonts.iter().filter(|f| !f.is_empty()).cloned());
+    if !m.design.header_font.is_empty() {
+        v.push(m.design.header_font.clone());
+    }
     v.sort();
     v.dedup();
     v
@@ -997,7 +1000,8 @@ pub fn set_design(design: Design, label: Option<String>, app: AppHandle, st: Sta
     with_book(&st, |b| {
         let fonts_changed = b.meta.design.body_font != design.body_font
             || b.meta.design.head_font != design.head_font
-            || b.meta.design.head_fonts != design.head_fonts;
+            || b.meta.design.head_fonts != design.head_fonts
+            || b.meta.design.header_font != design.header_font;
         let l = label.unwrap_or_else(|| "שינוי עיצוב".into());
         b.edit(&l, |_, meta| {
             meta.design = design;

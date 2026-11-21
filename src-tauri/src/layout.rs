@@ -1134,6 +1134,84 @@ fn assign_parts(
     (page_part, labels)
 }
 
+
+/// A running head template with its fields filled in. Unknown braces stay.
+fn fill_head_template(tpl: &str, book: &str, author: &str, part: &str, chapter: &str, section: &str) -> String {
+    // The book's title in two halves, by words ("שירת | הבאר"): to set it
+    // around the running head, one half on each side.
+    let words: Vec<&str> = book.split_whitespace().collect();
+    let cut = words.len().div_ceil(2);
+    let (first, second) = (words[..cut].join(" "), words[cut..].join(" "));
+    tpl.replace("{ספר:1}", &first)
+        .replace("{ספר:2}", &second)
+        .replace("{ספר}", book)
+        .replace("{מחבר}", author)
+        .replace("{חלק}", part)
+        .replace("{פרק}", chapter)
+        .replace("{סעיף}", section)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Takes the *stars* out of a running head and returns the spans they marked,
+/// set larger and bold.
+fn head_spans(text: &str, big: f32) -> (String, Vec<tok_core::spans::TextSpan>) {
+    let mut out = String::new();
+    let mut spans = Vec::new();
+    let mut n = 0usize;
+    let mut open: Option<usize> = None;
+    for c in text.chars() {
+        if c == '*' {
+            match open.take() {
+                Some(a) if n > a => spans.push(tok_core::spans::TextSpan::new(
+                    a,
+                    n,
+                    tok_core::styles::CharacterFormat {
+                        font_scale: Some(big),
+                        font_weight: Some(tok_core::styles::FONT_WEIGHT_BOLD),
+                        ..Default::default()
+                    },
+                )),
+                Some(_) => {}
+                None => open = Some(n),
+            }
+            continue;
+        }
+        out.push(c);
+        n += 1;
+    }
+    (out, spans)
+}
+
+fn small_frame_spans(
+    engine: &TypesettingEngine,
+    style: &tok_core::styles::ParagraphStyle,
+    text: &str,
+    spans: &[tok_core::spans::TextSpan],
+    rect: PhysicalRect,
+    align: TextAlignment,
+    flow: &str,
+) -> Option<TextFrameBox> {
+    if spans.is_empty() {
+        return small_frame(engine, style, text, rect, align, flow);
+    }
+    if text.trim().is_empty() {
+        return None;
+    }
+    let mut node = ParagraphNode::new(FractionalIndex::initial(), &style.id, text);
+    node.spans = spans.to_vec();
+    node.style_patches.push(StylePatch { alignment: Some(align), ..Default::default() });
+    let mut lines = engine.typeset_paragraph_with_font(&node, &style.font_family, rect.width, style.font_size_pt, rect.height - 2.0);
+    if lines.is_empty() {
+        return None;
+    }
+    for l in lines.iter_mut() {
+        l.paragraph_id = None;
+    }
+    Some(TextFrameBox { frame_id: format!("{flow}-{}", text.len()), flow_id: flow.to_string(), rect, lines })
+}
+
 fn small_frame(
     engine: &TypesettingEngine,
     style: &tok_core::styles::ParagraphStyle,
@@ -1184,6 +1262,7 @@ fn add_headers(
     };
     let by_id: HashMap<String, &HeadingRef> = headings.iter().map(|h| (h.id.clone(), h)).collect();
     let mut chapter_text = String::new();
+    let mut section_text = String::new();
     let mut last_part = String::new();
     for i in 0..pages.len() {
         let recto = i % 2 == 0;
@@ -1193,6 +1272,7 @@ fn add_headers(
         let pm = meta.parts.get(part_id).cloned().unwrap_or_default();
         if *part_id != last_part {
             chapter_text.clear();
+            section_text.clear();
             last_part = part_id.clone();
         }
         let page_ids = page_pars(&pages[i]);
@@ -1201,6 +1281,7 @@ fn add_headers(
             if let Some(h) = by_id.get(&id.to_string()) {
                 if h.depth == 1 {
                     chapter_text = h.text.clone();
+                    section_text.clear();
                     if n == 0 {
                         opens_chapter = true;
                     }
@@ -1219,6 +1300,11 @@ fn add_headers(
                 }
             }
         }
+        // The section in the running head: the first one that starts on the
+        // page, else the one carried over from the pages before.
+        if let Some(h) = page_ids.iter().filter_map(|id| by_id.get(&id.to_string())).find(|h| h.depth == 2) {
+            section_text = h.text.clone();
+        }
         let part_name = doc
             .sections
             .iter()
@@ -1226,7 +1312,7 @@ fn add_headers(
             .map(|s| s.name.clone())
             .unwrap_or_default();
         let plain = matches!(pm.kind.as_str(), "cover" | "copyright" | "blank");
-        let show_header = d.header_on && !plain && !pages[i].is_blank && !opens_chapter && pm.kind != "toc";
+        let show_header = d.header_on && !plain && !pages[i].is_blank && (!opens_chapter || d.header_on_openers) && pm.kind != "toc";
         // `header_recto` is the right-hand page's head, `header_verso` the left's.
         let right_hand = recto != d.binding_right;
         let rule = if right_hand { &d.header_recto } else { &d.header_verso };
@@ -1236,8 +1322,24 @@ fn add_headers(
             }
             "book" => doc.metadata.title.clone(),
             "part" => part_name.clone(),
+            "custom" => {
+                let tpl = if right_hand { &d.header_right_tpl } else { &d.header_left_tpl };
+                let book = if meta.cover.title.trim().is_empty() { doc.metadata.title.clone() } else { meta.cover.title.clone() };
+                let chapter = if chapter_text.is_empty() { part_name.clone() } else { chapter_text.clone() };
+                fill_head_template(tpl, &book, &meta.cover.author, &part_name, &chapter, &section_text)
+            }
             _ => String::new(),
         };
+        // *words* in a template: larger and bold.
+        let head_big = d.header_big.clamp(1.0, 3.0);
+        // A template in places: "right | middle | left" (or "right | left").
+        let slots: Option<Vec<String>> = text.contains('|').then(|| text.split('|').map(|s| s.trim().to_string()).collect());
+        let has_head = match &slots {
+            Some(v) => v.iter().any(|s| !s.replace('*', "").trim().is_empty()),
+            None => !text.replace('*', "").trim().is_empty(),
+        };
+        let (text, spans) = head_spans(&text, head_big);
+        let big = !spans.is_empty();
         let band_top = (content.y * 0.38).max(8.0);
         let band_h = style.line_height_pt + 2.0;
         let mut frames: Vec<TextFrameBox> = Vec::new();
@@ -1268,16 +1370,150 @@ fn add_headers(
                 frames.push(f);
             }
         }
-        if show_header && !text.is_empty() {
-            let w = content.width * 0.7;
-            let rect = PhysicalRect::new(content.x + (content.width - w) / 2.0, band_top, w, band_h);
-            if let Some(f) = small_frame(engine, &style, &text, rect, TextAlignment::Center, "header") {
+        let mut head_bottom = band_top + band_h;
+        if show_header && has_head && slots.is_some() {
+            let slots = slots.clone().unwrap_or_default();
+            // The outer places stand over the page's outer columns, each
+            // centered on its column (over each half of a one-column page);
+            // the middle one is centered on the page, between them.
+            let cols = if pm.columns > 0 {
+                pm.columns
+            } else if matches!(pm.kind.as_str(), "body" | "appendix" | "index") {
+                d.columns
+            } else {
+                1
+            }
+            .clamp(1, 4) as f32;
+            let gutter = if cols > 1.0 { mm_to_pt(d.gutter_mm) } else { 0.0 };
+            let col_w = if cols > 1.0 { (content.width - gutter * (cols - 1.0)) / cols } else { content.width / 2.0 };
+            let right_col = (content.x + content.width - col_w, col_w);
+            let left_col = (content.x, col_w);
+            let (right, middle, left) = match slots.len() {
+                0 | 1 => (String::new(), slots.first().cloned().unwrap_or_default(), String::new()),
+                2 => (slots[0].clone(), String::new(), slots[1].clone()),
+                _ => (slots[0].clone(), slots[1].clone(), slots[2].clone()),
+            };
+            // Each place set on one line, wide enough never to wrap.
+            let one_line = |text: &str, st: &tok_core::styles::ParagraphStyle| -> Option<(TextFrameBox, f32)> {
+                let (t, sp) = head_spans(text, head_big);
+                if t.trim().is_empty() {
+                    return None;
+                }
+                let h = if sp.is_empty() { st.line_height_pt + 2.0 } else { st.line_height_pt * head_big + 2.0 };
+                let f = small_frame_spans(engine, st, &t, &sp, PhysicalRect::new(0.0, band_top, content.width * 4.0, h), TextAlignment::Left, "header")?;
+                let w = f.lines.first().map(|l| {
+                    let (a, z) = l.horizontal_extent();
+                    z - a
+                })?;
+                Some((f, w))
+            };
+            // Moves a frame set flush left so its text is centered on `c`.
+            let place = |mut f: TextFrameBox, w: f32, c: f32| -> TextFrameBox {
+                let a = f.lines.first().map_or(0.0, |l| l.horizontal_extent().0);
+                f.rect.x = c - w / 2.0 - a;
+                f.rect.width = w + a + 2.0;
+                f
+            };
+            // How far the line may reach: the text area, short of a folio.
+            let folio_ext = frames.first().filter(|_| folio_top).and_then(|ff| ff.lines.first().map(|l| {
+                let (a, z) = l.horizontal_extent();
+                (ff.rect.x + a, ff.rect.x + z)
+            }));
+            let mut lim_r = content.x + content.width;
+            let mut lim_l = content.x;
+            if let Some((fa, fz)) = folio_ext {
+                if fa > content.x + content.width / 2.0 { lim_r = lim_r.min(fa - 10.0) } else { lim_l = lim_l.max(fz + 10.0) }
+            }
+            let pad = 10.0;
+            let mid = content.x + content.width / 2.0;
+            let r = one_line(&right, &style);
+            let l = one_line(&left, &style);
+            let mut m = one_line(&middle, &style);
+            let wr = r.as_ref().map_or(0.0, |x| x.1);
+            let wl = l.as_ref().map_or(0.0, |x| x.1);
+            // The halves sit over their columns; when the middle needs more
+            // room they move out toward the edges, as far as it needs.
+            let mut cr = right_col.0 + right_col.1 / 2.0;
+            let mut cl = left_col.0 + left_col.1 / 2.0;
+            cr = cr.min(lim_r - wr / 2.0).max(mid + wr / 2.0);
+            cl = cl.max(lim_l + wl / 2.0).min(mid - wl / 2.0);
+            if let Some((_, wm)) = m.as_ref().map(|x| (0, x.1)) {
+                let need = wm / 2.0 + pad;
+                if r.is_some() && cr - wr / 2.0 < mid + need {
+                    cr = (mid + need + wr / 2.0).min(lim_r - wr / 2.0);
+                }
+                if l.is_some() && cl + wl / 2.0 > mid - need {
+                    cl = (mid - need - wl / 2.0).max(lim_l + wl / 2.0);
+                }
+                // Still too long: the middle is set a little smaller, down to
+                // three quarters of its size, to stay on one line.
+                let room_r = if r.is_some() { cr - wr / 2.0 - pad } else { lim_r };
+                let room_l = if l.is_some() { cl + wl / 2.0 + pad } else { lim_l };
+                let room = 2.0 * (room_r - mid).min(mid - room_l);
+                if wm > room && room > 0.0 {
+                    let k = (room / wm).max(0.75);
+                    let mut small = style.clone();
+                    small.font_size_pt *= k;
+                    small.line_height_pt *= k;
+                    m = one_line(&middle, &small);
+                }
+            }
+            let mut made: Vec<TextFrameBox> = Vec::new();
+            if let Some((f, w)) = r {
+                made.push(place(f, w, cr));
+            }
+            if let Some((f, w)) = l {
+                made.push(place(f, w, cl));
+            }
+            if let Some((f, w)) = m {
+                made.push(place(f, w, mid));
+            }
+            // All on one baseline: the folio's, or else the lowest of them.
+            let folio_base = frames.first().filter(|_| folio_top).and_then(|ff| ff.lines.first().map(|l| ff.rect.y + l.baseline_y));
+            let base = folio_base.unwrap_or_else(|| made.iter().filter_map(|f| f.lines.first().map(|l| f.rect.y + l.baseline_y)).fold(band_top, f32::max));
+            for mut f in made {
+                if let Some(l) = f.lines.first() {
+                    f.rect.y = base - l.baseline_y;
+                }
+                head_bottom = head_bottom.max(f.rect.y + f.rect.height);
+                frames.push(f);
+            }
+        } else if show_header && has_head {
+            let h = if big { style.line_height_pt * head_big + 2.0 } else { band_h };
+            // Centered, or against the inner or outer edge, leaving room for
+            // a folio on that side.
+            let folio_room = if d.folio != "none" && !folio_label.is_empty() && folio_top { 60.0 } else { 0.0 };
+            let (rect, al) = match d.header_align.as_str() {
+                "inner" | "outer" => {
+                    let w = content.width - folio_room - 4.0;
+                    let toward_right = (d.header_align == "outer") == outer_right;
+                    // The folio on the same edge: the head stands just inside it.
+                    let folio_same_side = d.folio == d.header_align;
+                    let shift = if folio_same_side { folio_room + 4.0 } else { 0.0 };
+                    if toward_right {
+                        (PhysicalRect::new(content.x + content.width - w - shift, band_top, w, h), TextAlignment::Right)
+                    } else {
+                        (PhysicalRect::new(content.x + shift, band_top, w, h), TextAlignment::Left)
+                    }
+                }
+                _ => {
+                    let w = content.width * 0.78;
+                    (PhysicalRect::new(content.x + (content.width - w) / 2.0, band_top, w, h), TextAlignment::Center)
+                }
+            };
+            if let Some(mut f) = small_frame_spans(engine, &style, &text, &spans, rect, al, "header") {
+                // On the folio's baseline, as one line with it.
+                let folio_base = frames.first().filter(|_| folio_top).and_then(|ff| ff.lines.first().map(|l| ff.rect.y + l.baseline_y));
+                if let (Some(fb), Some(l)) = (folio_base, f.lines.first()) {
+                    f.rect.y = fb - l.baseline_y;
+                }
+                head_bottom = head_bottom.max(f.rect.y + f.rect.height);
                 frames.push(f);
             }
         }
         pages[i].frames.extend(frames);
-        if show_header && d.header_rule && !text.is_empty() {
-            let y = band_top + band_h + 1.0;
+        if show_header && d.header_rule && has_head {
+            let y = (head_bottom + 1.0).min(content.y - 3.0);
             pages[i].column_rules.push((content.x, y, content.x + content.width, y));
         }
     }

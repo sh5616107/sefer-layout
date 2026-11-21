@@ -27,7 +27,7 @@ export interface Design {
   opening: string; opening_scope: string; opening_size: number; last_line_center: boolean; dropcap_lines: number; dropcap_words: number;
   note_size: number; note_leading: number; note_marker: string; note_restart: string; note_rule_ratio: number; note_allow_split: boolean; note_marker_inline: boolean;
   paren_size: number; bracket_size: number; brace_size: number; folio_marks: boolean; note_gap: number; binding_right: boolean;
-  header_on: boolean; header_recto: string; header_verso: string; header_rule: boolean; folio: string; folio_bottom: boolean;
+  header_on: boolean; header_recto: string; header_verso: string; header_rule: boolean; header_right_tpl: string; header_left_tpl: string; header_size: number; header_font: string; header_bold: boolean; header_big: number; header_align: string; header_on_openers: boolean; folio: string; folio_bottom: boolean;
   toc_depth: number; toc_leader: string; toc_columns: number; profile: string;
 }
 

@@ -8,6 +8,8 @@ import { $, confirmBox, h, kindNames, menu, modal, toast, uniqueSvg } from "./ui
 import { icon } from "./icons";
 
 let list: HTMLElement;
+/** Parts whose whole list of headings is open. */
+const expandedHeads = new Set<string>();
 let body: HTMLElement;
 let summary: HTMLElement;
 let textWrap: HTMLElement;
@@ -231,7 +233,8 @@ function partItem(p: Part): HTMLElement {
   );
   if (sel && p.headings.length) {
     const hs = h("ul", { class: "heads" });
-    const shown = p.headings.slice(0, 8);
+    const all = expandedHeads.has(p.id);
+    const shown = all ? p.headings : p.headings.slice(0, 8);
     for (const x of shown) {
       const pg = S.lay?.headings.find((y) => y.id === x.id)?.page;
       hs.append(
@@ -253,7 +256,23 @@ function partItem(p: Part): HTMLElement {
         ),
       );
     }
-    if (p.headings.length > shown.length) hs.append(h("li", { class: "muted small", text: `+ ${p.headings.length - shown.length} נוספים` }));
+    // The rest of the headings, on demand (and back to the first few).
+    if (p.headings.length > 8) {
+      hs.append(
+        h("li", {},
+          h("button", {
+            class: "link small heads-more",
+            text: all ? "הצג פחות" : `+ עוד ${p.headings.length - shown.length} כותרות`,
+            "aria-expanded": String(all),
+            onclick: () => {
+              if (all) expandedHeads.delete(p.id);
+              else expandedHeads.add(p.id);
+              draw();
+            },
+          }),
+        ),
+      );
+    }
     li.append(hs);
   }
   // Reorder with the mouse: the window catches HTML drag-and-drop for file drops.

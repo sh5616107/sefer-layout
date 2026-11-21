@@ -370,3 +370,29 @@ body:not([data-mode="writing"]) .stage .page:not(.blank) { cursor: text; }
 
 /* The back of the title page, typed line by line. */
 .back-text { width: 100%; min-height: 220px; resize: vertical; font: inherit; line-height: 1.6; text-align: center; }
+
+/* One side of the running head, with its template. */
+.head-side { display: grid; gap: 6px; margin: 6px 0 10px; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip { border: 1px solid var(--line-strong); border-radius: 999px; padding: 2px 8px; font-size: 12px; background: var(--card); cursor: pointer; }
+.chip:hover { border-color: var(--accent); }
+
+/* Running head preview: a small spread. */
+.hp-spread { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 8px 0 12px; }
+.hp-page { position: relative; background: #fff; border: 1px solid var(--line-strong); aspect-ratio: 0.7; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; font-size: 9px; color: #222; }
+.hp-head { display: flex; align-items: baseline; padding: 0 22px 3px; min-height: 16px; white-space: nowrap; overflow: hidden; }
+.hp-head.rule { border-bottom: 1px solid #333; }
+.hp-big { font-weight: 700; margin: 0 2px; }
+.hp-folio { position: absolute; top: 10px; font-size: 9px; }
+.hp-folio.right { right: 10px; } .hp-folio.left { left: 10px; } .hp-folio.center { left: 0; right: 0; text-align: center; top: auto; bottom: 8px; }
+.hp-page > .hp-folio:last-child { top: auto; bottom: 8px; }
+.hp-body { flex: 1; background: repeating-linear-gradient(#fff 0 5px, #e6e1d8 5px 6px); }
+
+/* A custom running head: three places on one line. */
+.slot-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.slot { display: grid; gap: 4px; align-content: start; padding: 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+.slot select, .slot input.field { width: 100%; min-width: 0; }
+.hp-head.slots { display: grid; grid-template-columns: 1fr auto 1fr; gap: 4px; text-align: center; }
+
+/* Opens the rest of a part's headings. */
+.heads-more { padding: 4px 0; font-weight: 600; }
