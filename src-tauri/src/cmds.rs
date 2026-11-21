@@ -31,8 +31,39 @@ fn with_book<T>(st: &State<'_, AppState>, f: impl FnOnce(&mut Book) -> Res<T>) -
     f(b)
 }
 
-/// Starts a layout pass in the background. Edits made while it runs make it
-/// start over; the interface hears about the final result (spec 13).
+/// Puts off the next layout until `ms` from now, or later if it is already
+/// put off further.
+fn hold_layout(inner: &Inner, ms: u64) {
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    let mut q = inner.quiet_until.lock().unwrap();
+    if q.is_none_or(|t| t < until) {
+        *q = Some(until);
+    }
+}
+
+/// The editor says the user is typing. A layout of the whole book while
+/// they type only slows the typing, and its pages are out of date before
+/// they are drawn: the layout waits until the typing has stopped for a
+/// moment. The editor calls this at most every 200 ms while keys are typed.
+#[tauri::command]
+pub fn typing(st: State<'_, AppState>) {
+    hold_layout(&st.0, 700);
+}
+
+/// Waits until no one has asked to hold the layout back.
+fn wait_for_quiet(inner: &Inner) {
+    loop {
+        let left = inner.quiet_until.lock().unwrap().and_then(|t| t.checked_duration_since(std::time::Instant::now()));
+        match left {
+            Some(d) if !d.is_zero() => std::thread::sleep(d),
+            _ => return,
+        }
+    }
+}
+
+/// Starts a layout pass in the background, once the user is not typing.
+/// Edits made while it runs make it start over; the interface hears about the
+/// final result (spec 13).
 pub fn schedule(app: &AppHandle, inner: &Arc<Inner>) {
     if inner.layout_running.swap(true, Ordering::SeqCst) {
         return;
@@ -42,6 +73,7 @@ pub fn schedule(app: &AppHandle, inner: &Arc<Inner>) {
     std::thread::spawn(move || {
         let _ = app.emit("layout-start", ());
         loop {
+            wait_for_quiet(&inner);
             let snap = {
                 let g = inner.book.lock().unwrap();
                 g.as_ref().map(|b| (b.root.clone(), b.meta.clone(), b.engine.clone(), b.gen))
@@ -771,6 +803,10 @@ pub fn replace_paragraphs(
             return Err("הספר פתוח לקריאה בלבד.".into());
         }
         let label = label.unwrap_or_else(|| "עריכת טקסט".into());
+        if label == "הקלדה" {
+            // The text sent after a pause in typing: the user may go on.
+            hold_layout(&st.0, 200);
+        }
         b.edit(&label, |root, _| {
             let sec = root
                 .sections

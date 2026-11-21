@@ -30,6 +30,8 @@ pub struct Inner {
     pub data_dir: PathBuf,
     pub glyphs: Mutex<svg::GlyphCache>,
     pub layout_running: AtomicBool,
+    /// No layout starts before this moment: the user is still typing.
+    pub quiet_until: Mutex<Option<std::time::Instant>>,
 }
 
 pub struct AppState(pub Arc<Inner>);
@@ -57,6 +59,7 @@ pub fn run() {
                 data_dir: dir.clone(),
                 glyphs: Mutex::new(svg::GlyphCache::default()),
                 layout_running: AtomicBool::new(false),
+                quiet_until: Mutex::new(None),
             });
             // Scan installed fonts in the background; the list is cached.
             let bg = inner.clone();
@@ -72,6 +75,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             cmds::app_init,
+            cmds::typing,
             cmds::save_settings,
             cmds::new_book,
             cmds::open_book,
@@ -363,4 +367,15 @@ pub fn debug_diags(path: &std::path::Path) -> Result<Vec<String>, String> {
         }
     }
     Ok(out)
+}
+
+/// Times the layout and a column fix on a book (for `examples/bench.rs`).
+pub fn debug_bench(path: &std::path::Path) -> Result<Vec<String>, String> {
+    let catalog: Vec<fonts::FontEntry> = std::env::var("APPDATA")
+        .ok()
+        .and_then(|a| std::fs::read_to_string(format!("{a}/local.typeset-ui.app/fonts.json")).ok())
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default();
+    let b = files::open_path(path, &catalog)?.book;
+    Ok(layout::debug_timing(&b.root, &b.meta, &b.engine))
 }

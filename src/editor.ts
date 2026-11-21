@@ -213,6 +213,17 @@ function backForm(partId: string): HTMLElement {
   );
 }
 
+/** When the editor last told the backend that the user is typing. */
+let lastTypingPing = 0;
+
+/** Holds the layout back while the user types (at most one call every 200 ms). */
+function holdLayout() {
+  const now = Date.now();
+  if (now - lastTypingPing < 200) return;
+  lastTypingPing = now;
+  void call("typing").catch(() => {});
+}
+
 export class Editor {
   el: HTMLElement;
   partId = "";
@@ -316,6 +327,7 @@ export class Editor {
     });
     const blk = h("div", { class: `blk s-${p.style}`, dataset: { id: p.id, style: p.style } }, chip, text);
     text.addEventListener("input", () => {
+      holdLayout();
       this.dirty.set(blk.dataset.id!, blk);
       this.flushTimer();
     });

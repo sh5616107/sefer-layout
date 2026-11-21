@@ -548,16 +548,11 @@ fn scale_brackets(p: &mut ParagraphNode, pairs: &[(char, char, f32)]) {
 /// the layout is repeated until the numbering stops changing.
 pub fn compute_layout(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine, gen: u64) -> Layout {
     let t0 = std::time::Instant::now();
-    let mut lay = layout_once(root, meta, engine, gen, None);
+    let mut lay = layout_once(root, meta, engine, gen, None, None);
     if meta.design.note_restart == "page" && !lay.fn_numbers.is_empty() {
         for _ in 0..3 {
-            let firsts = first_page_by_par(&lay.pages);
-            let pages_of_notes: HashMap<String, usize> = lay
-                .fn_numbers
-                .keys()
-                .filter_map(|id| firsts.get(id).map(|p| (id.clone(), *p)))
-                .collect();
-            let next = layout_once(root, meta, engine, gen, Some(&pages_of_notes));
+            let pages_of_notes = note_pages_of(&lay);
+            let next = layout_once(root, meta, engine, gen, Some(&pages_of_notes), None);
             let same = next.fn_numbers == lay.fn_numbers;
             lay = next;
             if same {
@@ -569,12 +564,35 @@ pub fn compute_layout(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEn
     lay
 }
 
+/// The footnote paragraphs with a number, by the page each one starts on.
+fn note_pages_of(lay: &Layout) -> HashMap<String, usize> {
+    let firsts = first_page_by_par(&lay.pages);
+    lay.fn_numbers.keys().filter_map(|id| firsts.get(id).map(|p| (id.clone(), *p))).collect()
+}
+
+/// Lays the book out to try a small change (a paragraph tightened, the space
+/// around a heading cut) against the layout `base` it was made on. The text
+/// is the same, so what only the text and the page numbers before decide is
+/// taken from `base` and not worked out again: the page numbers in the table
+/// of contents, the footnote numbers when they restart on every page, and the
+/// characters missing from the fonts. A change that moves a heading to
+/// another page leaves its number in the table of contents a page off here;
+/// the real layout after the change is applied puts it right.
+pub fn trial_layout(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine, base: &Layout) -> Layout {
+    let t0 = std::time::Instant::now();
+    let notes = (meta.design.note_restart == "page" && !base.fn_numbers.is_empty()).then(|| note_pages_of(base));
+    let mut lay = layout_once(root, meta, engine, 0, notes.as_ref(), Some(base));
+    lay.total_ms = t0.elapsed().as_millis();
+    lay
+}
+
 fn layout_once(
     root: &DocumentRoot,
     meta: &UiMeta,
     engine: &TypesettingEngine,
     gen: u64,
     note_pages: Option<&HashMap<String, usize>>,
+    base: Option<&Layout>,
 ) -> Layout {
     let t0 = std::time::Instant::now();
     let mut doc = root.clone();
@@ -587,7 +605,15 @@ fn layout_once(
     let content = engine.content_rect_for_side(SpreadSide::Recto);
 
     let mut headings = collect_headings(&doc, meta);
-    let mut labels_by_par: HashMap<String, String> = HashMap::new();
+    // A trial starts from the page numbers of the layout it is tried on.
+    let mut labels_by_par: HashMap<String, String> = match base {
+        Some(b) => b
+            .headings
+            .iter()
+            .map(|h| (h.id.clone(), b.labels.get(h.page).cloned().unwrap_or_default()))
+            .collect(),
+        None => HashMap::new(),
+    };
     fill_generated(&mut doc, meta, &headings, &labels_by_par, engine, content.width);
 
     let mut pages = engine.typeset_document(&doc);
@@ -596,8 +622,11 @@ fn layout_once(
     let (mut page_part, mut labels) = assign_parts(&pages, &doc, meta, &part_of_par);
 
     // The table of contents changes the page count before it, so iterate
-    // until its text stops changing (spec 5.12).
-    if has_toc {
+    // until its text stops changing (spec 5.12). A trial keeps the numbers
+    // it started from.
+    if let Some(b) = base {
+        stable = b.stable;
+    } else if has_toc {
         stable = false;
         for _ in 0..5 {
             let firsts = first_page_by_par(&pages);
@@ -640,7 +669,7 @@ fn layout_once(
         .collect();
 
     add_headers(&mut pages, &doc, meta, engine, &page_part, &labels, &headings);
-    let mut diags = diagnose(&pages, &doc, meta, engine, &page_part, &part_of_par);
+    let mut diags = diagnose(&pages, &doc, meta, engine, &page_part, &part_of_par, base.map(|b| b.diags.as_slice()));
     if !stable {
         diags.push(DiagItem {
             id: "LAYOUT_NOT_STABLE".into(),
@@ -1604,6 +1633,7 @@ fn diagnose(
     engine: &TypesettingEngine,
     page_part: &[String],
     part_of_par: &HashMap<NodeId, usize>,
+    glyphs_from: Option<&[DiagItem]>,
 ) -> Vec<DiagItem> {
     let mut out = Vec::new();
     let mut infos: HashMap<NodeId, ParInfo> = HashMap::new();
@@ -1760,46 +1790,78 @@ fn diagnose(
         }
     }
 
-    // 3. Characters no font in the chain can draw.
-    let mut fams: HashMap<String, Option<Vec<u8>>> = HashMap::new();
-    let chain = |fam: &str| -> Vec<String> {
-        vec![fam.to_string(), "Noto Serif Hebrew".into(), "David Libre".into()]
+    // 3. Characters no font in the chain can draw. The text does not depend
+    // on the pages, so a trial layout takes the answer of the layout it
+    // starts from.
+    match glyphs_from {
+        Some(base) => out.extend(base.iter().filter(|d| d.code == "FONT_GLYPH_MISSING").cloned()),
+        None => missing_glyphs(&mut out, pages, doc, engine, &infos, &part_id, &part_name),
+    }
+    let _ = (page_part, meta);
+    out.sort_by(|a, b| a.page.cmp(&b.page).then(a.id.cmp(&b.id)));
+    out
+}
+
+/// Adds a problem for every paragraph with characters that neither its font
+/// nor the fallback fonts can draw. Each font is read once, and each
+/// character is looked up once per font, however often the book uses it.
+fn missing_glyphs(
+    out: &mut Vec<DiagItem>,
+    pages: &[PageLayoutBox],
+    doc: &DocumentRoot,
+    engine: &TypesettingEngine,
+    infos: &HashMap<NodeId, ParInfo>,
+    part_id: &dyn Fn(usize) -> Option<String>,
+    part_name: &dyn Fn(usize) -> String,
+) {
+    const FALLBACKS: [&str; 2] = ["Noto Serif Hebrew", "David Libre"];
+    // Invisible format characters (zero-width space, joiners, marks of
+    // direction) are never drawn, so a font need not have them.
+    let drawable = |c: &char| {
+        !c.is_whitespace()
+            && !c.is_control()
+            && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{202A}'..='\u{202E}')
     };
-    let mut face_cache: HashMap<String, HashSet<char>> = HashMap::new();
+    let family_of = |info: &ParInfo| {
+        doc.paragraph_styles
+            .iter()
+            .find(|s| s.id == info.node.style_id)
+            .map_or("Frank Ruhl Libre", |s| s.font_family.as_str())
+    };
+    // The characters each font family is asked for.
+    let mut used: HashMap<&str, HashSet<char>> = HashMap::new();
+    for info in infos.values() {
+        used.entry(family_of(info)).or_default().extend(info.node.text.chars().filter(drawable));
+    }
+    let fonts: Vec<(&str, std::sync::Arc<tok_typeset::font::FontData>)> = used
+        .keys()
+        .copied()
+        .chain(FALLBACKS)
+        .filter_map(|f| Some((f, engine.font_manager.get_font(f)?)))
+        .collect();
+    let faces: HashMap<&str, ttf_parser::Face> = fonts
+        .iter()
+        .filter_map(|(f, d)| Some((*f, ttf_parser::Face::parse(&d.raw_bytes, 0).ok()?)))
+        .collect();
+    let has = |f: &str, c: char| faces.get(f).is_some_and(|face| face.glyph_index(c).is_some());
+    // The characters no font in a family's chain draws, by family.
+    let lacking: HashMap<&str, HashSet<char>> = used
+        .iter()
+        .map(|(f, chars)| {
+            let lack: HashSet<char> = chars.iter().copied().filter(|&c| !has(f, c) && !FALLBACKS.iter().any(|g| has(g, c))).collect();
+            (*f, lack)
+        })
+        .filter(|(_, lack)| !lack.is_empty())
+        .collect();
+    if lacking.is_empty() {
+        return;
+    }
     let page_of = first_page_by_par(pages);
-    for (pid, info) in &infos {
-        if info.node.text.is_empty() {
-            continue;
-        }
-        let style = doc.paragraph_styles.iter().find(|s| s.id == info.node.style_id);
-        let fam = style.map(|s| s.font_family.clone()).unwrap_or_else(|| "Frank Ruhl Libre".into());
+    for (pid, info) in infos {
+        let Some(lack) = lacking.get(family_of(info)) else { continue };
         let mut missing: Vec<char> = Vec::new();
-        // Invisible format characters (zero-width space, joiners, marks of
-        // direction) are never drawn, so a font need not have them.
-        let invisible = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{202A}'..='\u{202E}');
-        for c in info.node.text.chars().filter(|&c| !c.is_whitespace() && !c.is_control() && !invisible(c)) {
-            let mut ok = false;
-            for f in chain(&fam) {
-                let set = face_cache.entry(f.clone()).or_insert_with(HashSet::new);
-                if set.contains(&c) {
-                    ok = true;
-                    break;
-                }
-                // lazily load coverage for this char
-                let bytes = fams
-                    .entry(f.clone())
-                    .or_insert_with(|| engine.font_manager.get_font(&f).map(|fd| fd.raw_bytes.to_vec()));
-                if let Some(b) = bytes {
-                    if let Ok(face) = ttf_parser::Face::parse(b, 0) {
-                        if face.glyph_index(c).is_some() {
-                            set.insert(c);
-                            ok = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            if !ok && !missing.contains(&c) {
+        for c in info.node.text.chars().filter(|c| lack.contains(c)) {
+            if !missing.contains(&c) {
                 missing.push(c);
             }
         }
@@ -1826,9 +1888,6 @@ fn diagnose(
             });
         }
     }
-    let _ = (page_part, meta);
-    out.sort_by(|a, b| a.page.cmp(&b.page).then(a.id.cmp(&b.id)));
-    out
 }
 
 fn apply_waivers(diags: &mut [DiagItem], meta: &UiMeta, doc: &DocumentRoot) {
@@ -2066,12 +2125,12 @@ fn col_lines(p: &PageLayoutBox) -> usize {
 }
 
 /// Lays out each setting side by side on all cores.
-fn layouts_of(root: &DocumentRoot, engine: &TypesettingEngine, metas: &[UiMeta]) -> Vec<Layout> {
+fn layouts_of(root: &DocumentRoot, engine: &TypesettingEngine, base: &Layout, metas: &[UiMeta]) -> Vec<Layout> {
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
     let mut out = Vec::with_capacity(metas.len());
     for chunk in metas.chunks(cores) {
         out.extend(std::thread::scope(|sc| {
-            let hs: Vec<_> = chunk.iter().map(|m| sc.spawn(move || compute_layout(root, m, engine, 0))).collect();
+            let hs: Vec<_> = chunk.iter().map(|m| sc.spawn(move || trial_layout(root, m, engine, base))).collect();
             hs.into_iter().map(|h| h.join().expect("layout")).collect::<Vec<_>>()
         }));
     }
@@ -2140,7 +2199,7 @@ fn empty_flow_end(
     if std::time::Instant::now() > deadline {
         return None;
     }
-    let lays = layouts_of(root, engine, &tries);
+    let lays = layouts_of(root, engine, lay, &tries);
     let n = (2..=cands.len()).zip(lays.iter()).find(|(_, l)| gone(l)).map(|(n, _)| n)?;
     // Give back the changes that are not needed, one at a time.
     let mut keep: Vec<bool> = vec![true; n];
@@ -2154,7 +2213,7 @@ fn empty_flow_end(
                 m.par_tight.insert(c.0.clone(), c.2);
             }
         }
-        if gone(&compute_layout(root, &m, engine, 0)) {
+        if gone(&trial_layout(root, &m, engine, lay)) {
             keep[i] = false;
         }
     }
@@ -2312,7 +2371,7 @@ pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEng
                 break;
             }
             let lays: Vec<Layout> = std::thread::scope(|sc| {
-                let hs: Vec<_> = chunk.iter().map(|r| sc.spawn(|| compute_layout(root, &r.3, engine, 0))).collect();
+                let hs: Vec<_> = chunk.iter().map(|r| sc.spawn(|| trial_layout(root, &r.3, engine, lay))).collect();
                 hs.into_iter().map(|h| h.join().expect("layout")).collect()
             });
             results.extend(lays.into_iter().map(Some));
@@ -2570,7 +2629,7 @@ pub fn solve_line(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine
                 .map(|&k| {
                     let mut m = meta.clone();
                     m.par_tight.insert(id.to_string(), k);
-                    sc.spawn(move || compute_layout(root, &m, engine, 0))
+                    sc.spawn(move || trial_layout(root, &m, engine, lay))
                 })
                 .collect();
             hs.into_iter().map(|h| h.join().expect("layout")).collect()
@@ -2583,4 +2642,75 @@ pub fn solve_line(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine
         }
     }
     None
+}
+
+/// Times the layout and a column fix on a book (for `examples/bench.rs`).
+pub fn debug_timing(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine) -> Vec<String> {
+    let mut out = Vec::new();
+    let t = std::time::Instant::now();
+    let lay = compute_layout(root, meta, engine, 0);
+    out.push(format!("first layout: {} ms, {} pages, {} sections", t.elapsed().as_millis(), lay.pages.len(), root.sections.len()));
+    let t = std::time::Instant::now();
+    let lay = compute_layout(root, meta, engine, 0);
+    out.push(format!("warm layout: {} ms", t.elapsed().as_millis()));
+    let doc = prepared(root, meta);
+    let t = std::time::Instant::now();
+    let _ = engine.typeset_document(&doc);
+    out.push(format!("typeset_document alone: {} ms", t.elapsed().as_millis()));
+    let t = std::time::Instant::now();
+    let _ = trial_layout(root, meta, engine, &lay);
+    out.push(format!("trial layout: {} ms", t.elapsed().as_millis()));
+    let mut codes: Vec<&str> = lay.diags.iter().map(|d| d.code.as_str()).collect();
+    codes.dedup();
+    out.push(format!("diags: {} ({})", lay.diags.len(), codes.join(", ")));
+    let open: Vec<&DiagItem> = lay.diags.iter().filter(|d| d.status != "waived" && d.fix == "balance").collect();
+    out.push(format!("balance problems: {}", open.len()));
+    for d in open.iter().take(3) {
+        let t = std::time::Instant::now();
+        let fix = solve_balance(root, meta, engine, &lay, d.page, std::time::Instant::now() + std::time::Duration::from_secs(120));
+        out.push(format!(
+            "solve_balance page {} ({}): {} ms -> {}",
+            d.page + 1,
+            d.code,
+            t.elapsed().as_millis(),
+            fix.as_ref().map_or("none".to_string(), |f| format!("{} changes, remaining {:.1}", f.changes.len(), f.remaining))
+        ));
+        // The fix, laid out for real and as a trial: the two must agree.
+        let Some(fix) = fix else { continue };
+        let mut m = meta.clone();
+        for c in &fix.changes {
+            if c.space {
+                m.par_space.insert(c.id.clone(), c.level);
+            } else {
+                m.par_tight.insert(c.id.clone(), c.level);
+            }
+        }
+        let full = compute_layout(root, &m, engine, 0);
+        let trial = trial_layout(root, &m, engine, &lay);
+        let lines = |l: &Layout| l.pages.iter().map(|p| p.frames.iter().map(|f| f.lines.len()).sum::<usize>()).collect::<Vec<_>>();
+        let codes = |l: &Layout| l.diags.iter().map(|d| format!("p{}:{}", d.page + 1, d.code)).collect::<Vec<_>>();
+        out.push(format!(
+            "  full vs trial: same lines per page {}, same problems {}; problems left on page: {:?}",
+            lines(&full) == lines(&trial),
+            codes(&full) == codes(&trial),
+            full.diags.iter().filter(|x| x.page == d.page && x.code == d.code).count()
+        ));
+    }
+    // A change on every tenth paragraph: full and trial layout must agree.
+    let ids: Vec<String> = root.sections.iter().filter_map(|s| s.main_flow()).flat_map(|f| f.paragraphs.iter()).map(|p| p.id.to_string()).collect();
+    let mut m = meta.clone();
+    for id in ids.iter().step_by(10) {
+        m.par_tight.insert(id.clone(), -2);
+    }
+    let full = compute_layout(root, &m, engine, 0);
+    let trial = trial_layout(root, &m, engine, &lay);
+    let lines = |l: &Layout| l.pages.iter().map(|p| p.frames.iter().map(|f| f.lines.len()).sum::<usize>()).collect::<Vec<_>>();
+    out.push(format!(
+        "tightened every 10th paragraph: pages {} -> {}, full vs trial same lines {}, same problem count {}",
+        lay.pages.len(),
+        full.pages.len(),
+        lines(&full) == lines(&trial),
+        full.diags.len() == trial.diags.len()
+    ));
+    out
 }
