@@ -1,0 +1,854 @@
+//! Ready-made pages: "in memory of" (לעילוי נשמת) and dedications. A part
+//! with a template is not typed: its lines come from a form, and the page is
+//! built from them in the chosen look: a frame drawn around the text block,
+//! an ornament (an oil lamp, a candle, a crown, a flourish), the lines set in
+//! the sizes their role calls for and centered on the page.
+
+use serde::{Deserialize, Serialize};
+use tok_core::id::FractionalIndex;
+use tok_core::model::{DocumentRoot, OrnamentPlacement, OrnamentRef, ParagraphNode};
+use tok_core::spans::TextSpan;
+use tok_core::styles::{CharacterFormat, StylePatch, TextAlignment};
+use tok_typeset::engine::TypesettingEngine;
+use tok_typeset::geometry::{PageLayoutBox, PhysicalRect, PlacedOrnamentBox};
+use tok_typeset::multi_flow::SpreadSide;
+
+use crate::design::mm_to_pt;
+use crate::meta::UiMeta;
+
+// ------------------------------------------------------------------ model
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct TplLine {
+    /// What the line is: its size and font come from it (see `role_style`).
+    pub role: String,
+    pub text: String,
+    /// The small words before and after a name: "רבי" ... "זצ״ל".
+    pub pre: String,
+    pub suf: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PageTpl {
+    /// ilui | ilui_isha | ilui_zug | hakdasha | nedava
+    pub kind: String,
+    /// classic | ornate | gate | soft | rules | none
+    pub look: String,
+    /// ner | candle | crown | flourish | none
+    pub ornament: String,
+    pub lines: Vec<TplLine>,
+}
+
+impl Default for PageTpl {
+    fn default() -> Self {
+        Self::new("ilui")
+    }
+}
+
+impl PageTpl {
+    pub fn new(kind: &str) -> Self {
+        let k = kind_of(kind);
+        Self {
+            kind: k.id.into(),
+            look: k.look.into(),
+            ornament: k.ornament.into(),
+            lines: k.lines.iter().map(|l| TplLine { role: l.role.into(), text: l.text.into(), pre: l.pre.into(), suf: l.suf.into() }).collect(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- catalog
+
+pub struct LineSpec {
+    pub role: &'static str,
+    pub label: &'static str,
+    pub text: &'static str,
+    pub pre: &'static str,
+    pub suf: &'static str,
+}
+
+const fn l(role: &'static str, label: &'static str, text: &'static str) -> LineSpec {
+    LineSpec { role, label, text, pre: "", suf: "" }
+}
+const fn n(label: &'static str, pre: &'static str, text: &'static str, suf: &'static str) -> LineSpec {
+    LineSpec { role: "name", label, text, pre, suf }
+}
+
+pub struct KindSpec {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub look: &'static str,
+    pub ornament: &'static str,
+    pub lines: &'static [LineSpec],
+}
+
+pub const KINDS: &[KindSpec] = &[
+    KindSpec {
+        id: "ilui",
+        name: "לעילוי נשמת איש",
+        look: "soft",
+        ornament: "ner",
+        lines: &[
+            l("top", "שורת פתיחה", "ספר זה יוצא לאור"),
+            l("intro", "כותרת", "לעילוי נשמת"),
+            l("honor", "תואר", "הרב החסיד ירא ושלם"),
+            n("שם", "רבי", "פלוני בן פלוני", "זצ״ל"),
+            l("praise", "דברי שבח", "איש האשכולות ענוותן כהלל, עבד את בוראו באמת ובתמים\nלא פסק פומיה מגירסא, והיה עמל בתורה לילות כימים"),
+            l("relation", "קרבה", "אביו של המחבר שליט״א"),
+            l("date", "תאריך פטירה", "נלב״ע ביום כ״ג לחודש שבט תשפ״ה"),
+            l("closing", "חתימה", "ת.נ.צ.ב.ה."),
+        ],
+    },
+    KindSpec {
+        id: "ilui_isha",
+        name: "לעילוי נשמת אשה",
+        look: "ornate",
+        ornament: "candle",
+        lines: &[
+            l("intro", "כותרת", "לעילוי נשמת"),
+            l("honor", "תואר", "האשה החשובה, אשת חיל עטרת בעלה"),
+            n("שם", "מרת", "פלונית בת פלוני", "ע״ה"),
+            l("praise", "דברי שבח", "ביתה היה פתוח לרווחה, וכל ימיה עסקה בחסד ובצדקה\nומסרה נפשה לגדל את ילדיה לתורה ולמעשים טובים"),
+            l("quote", "פסוק", "רבות בנות עשו חיל ואת עלית על כולנה"),
+            l("date", "תאריך פטירה", "נלב״ע ביום ה׳ לחודש אדר תשפ״ד"),
+            l("closing", "חתימה", "ת.נ.צ.ב.ה."),
+        ],
+    },
+    KindSpec {
+        id: "ilui_zug",
+        name: "לעילוי נשמת הורים",
+        look: "classic",
+        ornament: "ner",
+        lines: &[
+            l("intro", "כותרת", "לעילוי נשמת"),
+            l("honor", "תואר", "הורינו היקרים"),
+            n("שם ראשון", "ר׳", "פלוני בן פלוני", "ז״ל"),
+            l("date", "תאריך פטירה", "נלב״ע ביום י״ב בניסן תשע״ח"),
+            l("joiner", "מחבר בין השמות", "ורעייתו"),
+            n("שם שני", "מרת", "פלונית בת פלוני", "ע״ה"),
+            l("date", "תאריך פטירה", "נלב״ע ביום ג׳ בתמוז תשפ״א"),
+            l("praise", "דברי שבח", "שגידלו את ילדיהם לתורה ולמעשים טובים\nבמסירות נפש ובאהבה רבה"),
+            l("sign", "חתימה של המנציחים", "הונצח על ידי בניהם ובנותיהם"),
+            l("closing", "חתימה", "ת.נ.צ.ב.ה."),
+        ],
+    },
+    KindSpec {
+        id: "hakdasha",
+        name: "הקדשה",
+        look: "gate",
+        ornament: "crown",
+        lines: &[
+            l("top", "שורת פתיחה", "ספר זה מוקדש"),
+            l("body", "פתיחה", "באהבה ובהכרת הטוב עמוקה"),
+            l("honor", "תואר", "לכבוד מורי ורבי"),
+            n("שם", "הגאון רבי", "פלוני", "שליט״א"),
+            l("praise", "דברי שבח", "אשר האיר את עיני בתורה, והדריכני בדרך ה׳\nבמסירות ובאהבה רבה"),
+            l("blessing", "ברכה", "יהי רצון שיזכה להמשיך להגדיל תורה ולהאדירה, מתוך בריות גופא ונהורא מעליא, עד ביאת גואל צדק"),
+            l("sign", "חתימה", "תלמידו המחבר"),
+        ],
+    },
+    KindSpec {
+        id: "nedava",
+        name: "נדבה ולזכות",
+        look: "rules",
+        ornament: "flourish",
+        lines: &[
+            l("top", "שורת פתיחה", "הספר יוצא לאור"),
+            l("body", "פתיחה", "בסיוע ובנדבת לבו הטוב של"),
+            n("שם", "הרה״ח ר׳", "פלוני פלוני", "הי״ו"),
+            l("joiner", "המשך", "ורעייתו מרת פלונית תחי׳"),
+            l("blessing", "ברכה", "יזכו לרוב נחת דקדושה מכל יוצאי חלציהם, ויתברכו בכל מילי דמיטב, בבני חיי ומזוני רוויחי"),
+        ],
+    },
+];
+
+pub fn kind_of(id: &str) -> &'static KindSpec {
+    KINDS.iter().find(|k| k.id == id).unwrap_or(&KINDS[0])
+}
+
+pub const LOOKS: &[(&str, &str)] = &[
+    ("soft", "עדין"),
+    ("classic", "קלאסי"),
+    ("ornate", "עיטורים"),
+    ("gate", "שער"),
+    ("rules", "קווים"),
+    ("none", "בלי מסגרת"),
+];
+
+pub const ORNAMENTS: &[(&str, &str)] = &[
+    ("ner", "נר נשמה"),
+    ("candle", "נר"),
+    ("crown", "כתר תורה"),
+    ("flourish", "עיטור"),
+    ("none", "בלי"),
+];
+
+/// What the form shows: the kinds with their default lines and labels, the looks, the ornaments.
+#[derive(Serialize)]
+pub struct Catalog {
+    kinds: Vec<KindOut>,
+    looks: Vec<(String, String)>,
+    ornaments: Vec<(String, String)>,
+}
+#[derive(Serialize)]
+struct KindOut {
+    id: String,
+    name: String,
+    lines: Vec<LineOut>,
+}
+#[derive(Serialize)]
+struct LineOut {
+    role: String,
+    label: String,
+}
+
+pub fn catalog() -> Catalog {
+    Catalog {
+        kinds: KINDS
+            .iter()
+            .map(|k| KindOut {
+                id: k.id.into(),
+                name: k.name.into(),
+                lines: k.lines.iter().map(|l| LineOut { role: l.role.into(), label: l.label.into() }).collect(),
+            })
+            .collect(),
+        looks: LOOKS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+        ornaments: ORNAMENTS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+    }
+}
+
+// ------------------------------------------------------------- typography
+
+const FRANK: &str = "Frank Ruhl Libre";
+const DAVID: &str = "David Libre";
+const RASHI: &str = "Noto Rashi Hebrew";
+
+/// Font, size, bold, space before (pt, before scaling), leading factor, tracking.
+fn role_style(role: &str) -> (&'static str, f32, bool, f32, f32, f32) {
+    match role {
+        "top" => (FRANK, 13.0, true, 0.0, 1.35, 0.02),
+        "intro" => (FRANK, 21.0, true, 6.0, 1.3, 0.04),
+        "honor" => (FRANK, 12.5, true, 14.0, 1.35, 0.0),
+        "name" => (FRANK, 30.0, true, 4.0, 1.25, 0.0),
+        "joiner" => (FRANK, 14.0, false, 8.0, 1.35, 0.0),
+        "praise" => (DAVID, 13.0, false, 16.0, 1.45, 0.0),
+        "quote" => (RASHI, 12.5, false, 12.0, 1.45, 0.0),
+        "relation" => (DAVID, 13.0, false, 14.0, 1.4, 0.0),
+        "date" => (DAVID, 13.0, false, 8.0, 1.4, 0.0),
+        "body" => (DAVID, 14.0, false, 8.0, 1.4, 0.0),
+        "blessing" => (RASHI, 12.5, false, 16.0, 1.5, 0.0),
+        "sign" => (FRANK, 13.0, true, 18.0, 1.35, 0.0),
+        "closing" => (FRANK, 17.0, true, 20.0, 1.3, 0.12),
+        _ => (DAVID, 13.0, false, 8.0, 1.4, 0.0),
+    }
+}
+
+fn next_idx(idx: &mut Option<FractionalIndex>) -> FractionalIndex {
+    let next = FractionalIndex::between(idx.as_ref(), None).unwrap_or_else(|_| FractionalIndex::initial());
+    *idx = Some(next.clone());
+    next
+}
+
+fn styled(text: &str, role: &str, s: f32, side: f32, first: bool, idx: &mut Option<FractionalIndex>) -> ParagraphNode {
+    let (font, size, bold, before, lead, track) = role_style(role);
+    let size = size * s;
+    let mut p = ParagraphNode::new(next_idx(idx), "copyright", text);
+    p.style_patches.push(StylePatch {
+        font_family: Some(font.into()),
+        font_size_pt: Some(size),
+        line_height_pt: Some((size * lead).max(size + 1.0)),
+        alignment: Some(TextAlignment::Center),
+        font_weight: Some(if bold { 700 } else { 400 }),
+        tracking_em: if track > 0.0 { Some(track) } else { None },
+        space_before_pt: Some(if first { 0.0 } else { before * s }),
+        space_after_pt: Some(0.0),
+        first_line_indent_pt: Some(0.0),
+        indent_start_pt: Some(side),
+        indent_end_pt: Some(side),
+        ..Default::default()
+    });
+    p
+}
+
+/// Ornament size (width, height in pt) for a text block `w` wide.
+fn ornament_size(id: &str, w: f32, s: f32) -> (f32, f32) {
+    let (fw, aspect) = match id {
+        "ner" => (0.34, 110.0 / 120.0),
+        "candle" => (0.13, 130.0 / 60.0),
+        "crown" => (0.26, 80.0 / 140.0),
+        "flourish" => (0.5, 24.0 / 200.0),
+        _ => (0.3, 1.0),
+    };
+    let width = (w * fw * s.clamp(0.6, 1.0)).max(12.0);
+    (width, width * aspect)
+}
+
+fn ornament_par(id: &str, w: f32, s: f32, space: f32, idx: &mut Option<FractionalIndex>) -> ParagraphNode {
+    let (ow, oh) = ornament_size(id, w, s);
+    let mut p = ParagraphNode::new(next_idx(idx), "copyright", "");
+    p.style_patches.push(StylePatch { space_before_pt: Some(space), space_after_pt: Some(0.0), ..Default::default() });
+    p.ornament = Some(OrnamentRef {
+        ornament_id: id.into(),
+        asset_path: Some(format!("tpl/orn/{id}")),
+        width_pt: ow,
+        height_pt: oh,
+        color: None,
+        placement: OrnamentPlacement::AfterParagraph,
+    });
+    p
+}
+
+/// The page's lines as paragraphs, at scale `s`, inset `side` from the text block.
+fn build(t: &PageTpl, s: f32, side: f32, text_w: f32) -> Vec<ParagraphNode> {
+    let mut idx = None;
+    let mut out = Vec::new();
+    let orn = t.ornament.as_str();
+    if orn == "crown" {
+        out.push(ornament_par(orn, text_w, s, 0.0, &mut idx));
+    }
+    let mut placed_flourish = false;
+    for line in &t.lines {
+        let has_name = line.role == "name" && !(line.text.trim().is_empty() && line.pre.trim().is_empty() && line.suf.trim().is_empty());
+        if line.role == "name" {
+            if !has_name {
+                continue;
+            }
+            let (pre, name, suf) = (line.pre.trim(), line.text.trim(), line.suf.trim());
+            let mut text = String::new();
+            let mut spans = Vec::new();
+            let (_, size, ..) = role_style("name");
+            let small = CharacterFormat { font_size_pt: Some(size * s * 0.48), font_weight: Some(700), ..Default::default() };
+            if !pre.is_empty() {
+                spans.push(TextSpan::new(0, pre.chars().count(), small.clone()));
+                text.push_str(pre);
+                text.push(' ');
+            }
+            text.push_str(name);
+            if !suf.is_empty() {
+                text.push(' ');
+                let a = text.chars().count();
+                text.push_str(suf);
+                spans.push(TextSpan::new(a, a + suf.chars().count(), small.clone()));
+            }
+            let mut p = styled(&text, "name", s, side, out.is_empty(), &mut idx);
+            let nchars = p.text.chars().count();
+            p.spans = tok_core::spans::normalize_spans(spans, nchars);
+            out.push(p);
+            if orn == "flourish" && !placed_flourish {
+                out.push(ornament_par(orn, text_w, s, 6.0 * s, &mut idx));
+                placed_flourish = true;
+            }
+            continue;
+        }
+        let rows: Vec<&str> = line.text.lines().map(str::trim).filter(|r| !r.is_empty()).collect();
+        for (i, r) in rows.iter().enumerate() {
+            let mut p = styled(r, &line.role, s, side, out.is_empty(), &mut idx);
+            if i > 0 {
+                if let Some(patch) = p.style_patches.last_mut() {
+                    patch.space_before_pt = Some(0.0);
+                }
+            }
+            out.push(p);
+        }
+    }
+    if orn == "flourish" && !placed_flourish {
+        out.push(ornament_par(orn, text_w, s, 14.0 * s, &mut idx));
+    }
+    if matches!(orn, "ner" | "candle") {
+        out.push(ornament_par(orn, text_w, s, 18.0 * s, &mut idx));
+    }
+    out
+}
+
+// --------------------------------------------------------------- geometry
+
+/// How far the frame reaches out from the text block into the margins.
+fn reach(meta: &UiMeta) -> f32 {
+    let d = &meta.design;
+    let least = d.margin_top.min(d.margin_bottom).min(d.margin_inner).min(d.margin_outer);
+    mm_to_pt((least - 7.0).clamp(0.0, 7.0))
+}
+
+/// Room the frame's drawing takes inside it: (side, top, bottom), in pt.
+fn padding(look: &str, w: f32, h: f32) -> (f32, f32, f32) {
+    match look {
+        "classic" => (26.0, 30.0, 30.0),
+        "ornate" => (34.0, 40.0, 40.0),
+        "soft" => (30.0, 34.0, 34.0),
+        "gate" => {
+            let g = gate_geometry(w, h);
+            (g.inner_side + 12.0, g.text_top, g.text_bottom)
+        }
+        "rules" => (6.0, 26.0, 26.0),
+        _ => (0.0, 0.0, 0.0),
+    }
+}
+
+fn frame_rect(content: &PhysicalRect, e: f32) -> PhysicalRect {
+    PhysicalRect { x: content.x - e, y: content.y - e, width: content.width + 2.0 * e, height: content.height + 2.0 * e }
+}
+
+/// Top of the text and bottom of its last line on the first page, from content top.
+fn measure(engine: &TypesettingEngine, doc: &DocumentRoot, content: &PhysicalRect) -> Option<(f32, f32, usize)> {
+    let pages = engine.typeset_document(doc);
+    let p = pages.iter().find(|p| !p.is_blank)?;
+    let mut top = f32::MAX;
+    let mut bottom = f32::MIN;
+    for f in &p.frames {
+        for line in &f.lines {
+            let base = f.rect.y + line.baseline_y;
+            top = top.min(base - line.height * 0.78);
+            bottom = bottom.max(base + line.height * 0.22);
+        }
+    }
+    (top < bottom).then(|| (top - content.y, bottom - content.y, pages.iter().filter(|p| !p.is_blank).count()))
+}
+
+/// Puts the generated lines in place of every template part's own text,
+/// sized to fit inside its frame and centered between the frame's top and bottom.
+pub fn fill(doc: &mut DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine) {
+    let content = engine.content_rect_for_side(SpreadSide::Recto);
+    let e = reach(meta);
+    let frame = frame_rect(&content, e);
+    for i in 0..doc.sections.len() {
+        let id = doc.sections[i].id.to_string();
+        let Some(t) = meta.parts.get(&id).and_then(|m| m.page.clone()) else { continue };
+        let (pad_side, pad_top, pad_bottom) = padding(&t.look, frame.width, frame.height);
+        let side = (pad_side - e).max(0.0) + 6.0;
+        let text_w = (content.width - 2.0 * side).max(40.0);
+        let start = (pad_top - e).max(0.0);
+        let avail = (frame.height - pad_top - pad_bottom).max(40.0);
+        // Larger pages get larger letters, within reason.
+        let mut s = (content.width / 300.0).clamp(0.75, 1.35);
+        let mut pars = build(&t, s, side, text_w);
+        let mut used = (0.0, 0.0);
+        for _ in 0..5 {
+            let mut mini = doc.clone();
+            let mut sec = mini.sections[i].clone();
+            if let Some(f) = sec.main_flow_mut() {
+                f.paragraphs = pars.clone();
+            }
+            sec.flows.retain(|f| f.flow_type == tok_core::model::FlowType::Main);
+            mini.sections = vec![sec];
+            let Some((top, bottom, n)) = measure(engine, &mini, &content) else { break };
+            used = (top, bottom);
+            let h = bottom - top;
+            if n <= 1 && h <= avail {
+                break;
+            }
+            let k = if n > 1 { 0.8 } else { (avail / h * 0.97).min(0.95) };
+            s = (s * k).max(0.4);
+            pars = build(&t, s, side, text_w);
+        }
+        // An invisible first line as tall as the space above the block
+        // (space at the top of a page is dropped).
+        let (top, bottom) = used;
+        let h = (bottom - top).max(0.0);
+        let push = start + ((avail - h) / 2.0).max(0.0) - top;
+        if push > 1.0 {
+            let mut idx = None;
+            let mut spacer = ParagraphNode::new(next_idx(&mut idx), "copyright", "\u{200B}");
+            spacer.style_patches.push(StylePatch {
+                line_height_pt: Some(push),
+                font_size_pt: Some(2.0),
+                space_before_pt: Some(0.0),
+                space_after_pt: Some(0.0),
+                ..Default::default()
+            });
+            pars.insert(0, spacer);
+            let mut idx = None;
+            for p in pars.iter_mut() {
+                p.index = next_idx(&mut idx);
+            }
+        }
+        let sec = &mut doc.sections[i];
+        sec.flows.retain(|f| f.flow_type == tok_core::model::FlowType::Main);
+        if let Some(f) = sec.main_flow_mut() {
+            f.paragraphs = pars;
+        }
+    }
+}
+
+/// Draws the frame on each page of a template part, under everything else.
+pub fn add_frames(pages: &mut [PageLayoutBox], page_part: &[String], meta: &UiMeta, engine: &TypesettingEngine) {
+    let e = reach(meta);
+    for (i, p) in pages.iter_mut().enumerate() {
+        if p.is_blank {
+            continue;
+        }
+        let Some(t) = page_part.get(i).and_then(|id| meta.parts.get(id)).and_then(|m| m.page.as_ref()) else { continue };
+        if t.look == "none" {
+            continue;
+        }
+        let side = if p.page_index % 2 == 0 { SpreadSide::Recto } else { SpreadSide::Verso };
+        let r = frame_rect(&engine.content_rect_for_side(side), e);
+        p.ornaments.insert(
+            0,
+            PlacedOrnamentBox {
+                ornament_id: format!("frame-{}", t.look),
+                asset_path: Some(format!("tpl/frame/{}/{:.2}x{:.2}", t.look, r.width, r.height)),
+                rect: r,
+                color: tok_core::styles::Color::Rgb { r: 0.0, g: 0.0, b: 0.0 },
+            },
+        );
+    }
+}
+
+// -------------------------------------------------------------------- art
+//
+// The drawings keep to what the PDF's SVG compiler reads: path (no arcs),
+// rect (no rounded corners), circle, ellipse, line, polygon, polyline, `g`
+// with translate/scale/matrix, solid colors. Grays are printed in black ink
+// alone (see ENGINE_PATCHES.md).
+
+/// The SVG for a template asset path, sized for frames from the path itself.
+pub fn svg_for(path: &str) -> Option<String> {
+    if let Some(rest) = path.strip_prefix("tpl/orn/") {
+        return ornament_svg(rest).map(str::to_string);
+    }
+    let rest = path.strip_prefix("tpl/frame/")?;
+    let (look, size) = rest.split_once('/')?;
+    let (w, h) = size.split_once('x')?;
+    frame_svg(look, w.parse().ok()?, h.parse().ok()?)
+}
+
+const INK: &str = "#000000";
+const MID: &str = "#7a7a7a";
+const LIGHT: &str = "#d4d4d4";
+const PALE: &str = "#ececec";
+
+fn corners(w: f32, h: f32, art: &str) -> String {
+    format!(
+        r#"<g>{art}</g><g transform="matrix(-1 0 0 1 {w} 0)">{art}</g><g transform="matrix(1 0 0 -1 0 {h})">{art}</g><g transform="matrix(-1 0 0 -1 {w} {h})">{art}</g>"#
+    )
+}
+
+fn rect(x: f32, y: f32, w: f32, h: f32, fill: &str, stroke: &str, sw: f32) -> String {
+    format!(r#"<rect x="{x:.2}" y="{y:.2}" width="{:.2}" height="{:.2}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"/>"#, w.max(0.1), h.max(0.1))
+}
+
+fn diamond(cx: f32, cy: f32, r: f32, fill: &str) -> String {
+    format!(r#"<polygon points="{:.2},{:.2} {:.2},{:.2} {:.2},{:.2} {:.2},{:.2}" fill="{fill}"/>"#, cx, cy - r, cx + r, cy, cx, cy + r, cx - r, cy)
+}
+
+pub fn frame_svg(look: &str, w: f32, h: f32) -> Option<String> {
+    let body = match look {
+        "classic" => classic(w, h),
+        "ornate" => ornate(w, h),
+        "soft" => soft(w, h),
+        "gate" => gate(w, h),
+        "rules" => rules(w, h),
+        _ => return None,
+    };
+    Some(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w:.2} {h:.2}">{body}</svg>"#))
+}
+
+/// A thick rule and a thin one inside it, with blocks at the corners and
+/// small diamonds halfway along each side.
+fn classic(w: f32, h: f32) -> String {
+    let mut s = String::new();
+    s += &rect(1.2, 1.2, w - 2.4, h - 2.4, "none", INK, 2.4);
+    s += &rect(6.0, 6.0, w - 12.0, h - 12.0, "none", INK, 0.7);
+    s += &rect(9.0, 9.0, w - 18.0, h - 18.0, "none", INK, 0.35);
+    let corner = format!(
+        "{}{}{}",
+        rect(0.0, 0.0, 16.0, 16.0, "#ffffff", INK, 1.2),
+        rect(3.5, 3.5, 9.0, 9.0, "none", INK, 0.5),
+        diamond(8.0, 8.0, 3.2, INK)
+    );
+    s += &corners(w, h, &corner);
+    for (cx, cy) in [(w / 2.0, 1.2), (w / 2.0, h - 1.2), (1.2, h / 2.0), (w - 1.2, h / 2.0)] {
+        s += &diamond(cx, cy, 7.0, "#ffffff");
+        s += &diamond(cx, cy, 5.0, INK);
+    }
+    s
+}
+
+/// Double rules that sweep round at the corners into a scroll with two leaves,
+/// and a small fleuron in the middle of the top and the bottom.
+fn ornate(w: f32, h: f32) -> String {
+    let mut s = String::new();
+    let c = 46.0;
+    // The rules, stopping short of the corners.
+    for (inset, sw) in [(4.0, 1.1), (9.0, 0.45)] {
+        s += &format!(
+            r#"<line x1="{a:.2}" y1="{inset}" x2="{b:.2}" y2="{inset}" stroke="{INK}" stroke-width="{sw}"/><line x1="{a:.2}" y1="{y2:.2}" x2="{b:.2}" y2="{y2:.2}" stroke="{INK}" stroke-width="{sw}"/><line x1="{inset}" y1="{a2:.2}" x2="{inset}" y2="{b2:.2}" stroke="{INK}" stroke-width="{sw}"/><line x1="{x2:.2}" y1="{a2:.2}" x2="{x2:.2}" y2="{b2:.2}" stroke="{INK}" stroke-width="{sw}"/>"#,
+            a = c,
+            b = w - c,
+            y2 = h - inset,
+            a2 = c,
+            b2 = h - c,
+            x2 = w - inset,
+        );
+    }
+    let corner = format!(
+        concat!(
+            // the rules turning in at the corner
+            r#"<path d="M4 {c} C4 30 10 20 18 18 C20 10 30 4 {c} 4" fill="none" stroke="{ink}" stroke-width="1.1"/>"#,
+            r#"<path d="M9 {c} C9 34 13 26 20 24 C22 15 30 9 {c} 9" fill="none" stroke="{ink}" stroke-width="0.45"/>"#,
+            // scroll
+            r#"<path d="M18 18 C26 24 34 26 40 22 C44 19 42 14 38 15 C35 16 35 19 37 20" fill="none" stroke="{ink}" stroke-width="0.9"/>"#,
+            r#"<path d="M18 18 C24 26 26 34 22 40 C19 44 14 42 15 38 C16 35 19 35 20 37" fill="none" stroke="{ink}" stroke-width="0.9"/>"#,
+            // leaves
+            r#"<path d="M24 24 C32 26 40 32 46 42 C36 40 28 34 24 24 Z" fill="{ink}"/>"#,
+            r##"<path d="M28 28 C34 34 37 38 42 42" fill="none" stroke="#ffffff" stroke-width="0.5"/>"##,
+            r##"<circle cx="16" cy="16" r="3.2" fill="{ink}"/><circle cx="16" cy="16" r="1.3" fill="#ffffff"/>"##,
+            r#"<circle cx="52" cy="4" r="1.6" fill="{ink}"/><circle cx="4" cy="52" r="1.6" fill="{ink}"/>"#,
+        ),
+        c = c,
+        ink = INK
+    );
+    s += &corners(w, h, &corner);
+    // fleurons, top and bottom
+    let fl = |cy: f32, dir: f32| {
+        format!(
+            concat!(
+                r##"<rect x="{x0:.2}" y="{ry:.2}" width="44" height="12" fill="#ffffff"/>"##,
+                r#"<path d="M{cx:.2} {a:.2} C{l1:.2} {b:.2} {l2:.2} {b:.2} {cx:.2} {d:.2} C{r2:.2} {b:.2} {r1:.2} {b:.2} {cx:.2} {a:.2} Z" fill="{ink}"/>"#,
+                r#"<path d="M{x1:.2} {cy:.2} C{x2:.2} {e:.2} {x3:.2} {e:.2} {x4:.2} {cy:.2} C{x3:.2} {f:.2} {x2:.2} {f:.2} {x1:.2} {cy:.2} Z" fill="none" stroke="{ink}" stroke-width="0.7"/>"#,
+                r#"<path d="M{y1:.2} {cy:.2} C{y2:.2} {e:.2} {y3:.2} {e:.2} {y4:.2} {cy:.2} C{y3:.2} {f:.2} {y2:.2} {f:.2} {y1:.2} {cy:.2} Z" fill="none" stroke="{ink}" stroke-width="0.7"/>"#,
+            ),
+            x0 = w / 2.0 - 22.0,
+            ry = cy - 6.0,
+            cx = w / 2.0,
+            a = cy - 6.0 * dir,
+            b = cy,
+            d = cy + 6.0 * dir,
+            l1 = w / 2.0 - 5.0,
+            l2 = w / 2.0 - 5.0,
+            r1 = w / 2.0 + 5.0,
+            r2 = w / 2.0 + 5.0,
+            x1 = w / 2.0 - 7.0,
+            x2 = w / 2.0 - 12.0,
+            x3 = w / 2.0 - 17.0,
+            x4 = w / 2.0 - 21.0,
+            y1 = w / 2.0 + 7.0,
+            y2 = w / 2.0 + 12.0,
+            y3 = w / 2.0 + 17.0,
+            y4 = w / 2.0 + 21.0,
+            e = cy - 3.5,
+            f = cy + 3.5,
+            cy = cy,
+            ink = INK,
+        )
+    };
+    s += &fl(6.5, 1.0);
+    s += &fl(h - 6.5, -1.0);
+    s
+}
+
+/// A soft gray band with a fine line on each edge, round rosettes at the
+/// corners with curls, and a thin line inside: the look of a printed
+/// memorial card.
+fn soft(w: f32, h: f32) -> String {
+    let mut s = String::new();
+    let band = 9.0;
+    s += &format!(
+        r#"<path d="M3 3 H{a:.2} V{b:.2} H3 Z M{i:.2} {i:.2} V{c:.2} H{d:.2} V{i:.2} Z" fill="{PALE}" fill-rule="evenodd"/>"#,
+        a = w - 3.0,
+        b = h - 3.0,
+        i = 3.0 + band,
+        c = h - 3.0 - band,
+        d = w - 3.0 - band,
+    );
+    s += &rect(3.0, 3.0, w - 6.0, h - 6.0, "none", MID, 0.7);
+    s += &rect(3.0 + band, 3.0 + band, w - 6.0 - 2.0 * band, h - 6.0 - 2.0 * band, "none", MID, 0.5);
+    s += &rect(17.0, 17.0, w - 34.0, h - 34.0, "none", LIGHT, 0.6);
+    let corner = format!(
+        concat!(
+            r#"<circle cx="7.5" cy="7.5" r="11" fill="{pale}" stroke="{mid}" stroke-width="0.7"/>"#,
+            r##"<circle cx="7.5" cy="7.5" r="6.5" fill="#ffffff" stroke="{mid}" stroke-width="0.5"/>"##,
+            r#"<circle cx="7.5" cy="7.5" r="2.4" fill="{mid}"/>"#,
+            r#"<path d="M18 7.5 C26 2 34 5 34 11 C34 15 29 16 28 13" fill="none" stroke="{mid}" stroke-width="0.7"/>"#,
+            r#"<path d="M7.5 18 C2 26 5 34 11 34 C15 34 16 29 13 28" fill="none" stroke="{mid}" stroke-width="0.7"/>"#,
+            r#"<path d="M17 17 C22 19 25 22 27 27 C22 25 19 22 17 17 Z" fill="{mid}"/>"#,
+        ),
+        pale = PALE,
+        mid = MID
+    );
+    s += &corners(w, h, &corner);
+    s
+}
+
+/// Rules only, above and below, each with a diamond and dots in the middle.
+fn rules(w: f32, h: f32) -> String {
+    let mut s = String::new();
+    for (y, dir) in [(4.0, 1.0), (h - 4.0, -1.0)] {
+        let y2 = y + 4.0 * dir;
+        s += &format!(
+            r#"<line x1="{a:.2}" y1="{y:.2}" x2="{b:.2}" y2="{y:.2}" stroke="{INK}" stroke-width="1.2"/><line x1="{c:.2}" y1="{y2:.2}" x2="{d:.2}" y2="{y2:.2}" stroke="{INK}" stroke-width="0.4"/>"#,
+            a = w * 0.12,
+            b = w * 0.88,
+            c = w * 0.2,
+            d = w * 0.8,
+        );
+        s += &rect(w / 2.0 - 16.0, y - 5.0, 32.0, 10.0, "#ffffff", "none", 0.0);
+        s += &diamond(w / 2.0, y, 4.5, INK);
+        for dx in [-10.0, 10.0] {
+            s += &format!(r#"<circle cx="{:.2}" cy="{y:.2}" r="1.6" fill="{INK}"/>"#, w / 2.0 + dx);
+        }
+        for x in [w * 0.12, w * 0.88] {
+            s += &diamond(x, y, 2.4, INK);
+        }
+    }
+    s
+}
+
+struct Gate {
+    pillar: f32,
+    inner_side: f32,
+    spring: f32,
+    apex: f32,
+    base: f32,
+    text_top: f32,
+    text_bottom: f32,
+}
+
+fn gate_geometry(w: f32, h: f32) -> Gate {
+    let pillar = (w * 0.085).clamp(14.0, 34.0);
+    let inner_side = 6.0 + pillar + 6.0;
+    let base = 22.0;
+    let half = (w - 2.0 * inner_side) / 2.0;
+    let rise = half * 0.62;
+    let spring = (rise + 26.0).min(h * 0.4);
+    let apex = spring - rise;
+    Gate { pillar, inner_side, spring, apex, base, text_top: apex + rise * 0.55 + 18.0, text_bottom: base + 18.0 }
+}
+
+/// A gate as on the title pages of old seforim: two fluted pillars on bases,
+/// an arch between their capitals with a keystone, and steps below.
+fn gate(w: f32, h: f32) -> String {
+    let g = gate_geometry(w, h);
+    let mut s = String::new();
+    let (p, top, bot) = (g.pillar, g.spring, h - g.base);
+    // steps
+    s += &rect(0.6, h - 10.0, w - 1.2, 9.4, PALE, INK, 1.0);
+    s += &rect(5.0, h - g.base, w - 10.0, g.base - 10.0, "#ffffff", INK, 0.8);
+    for x0 in [6.0, w - 6.0 - p] {
+        // shaft with flutes
+        s += &rect(x0, top + 10.0, p, bot - top - 20.0, "#ffffff", INK, 0.9);
+        for k in 1..4 {
+            let x = x0 + p * k as f32 / 4.0;
+            s += &format!(r#"<line x1="{x:.2}" y1="{:.2}" x2="{x:.2}" y2="{:.2}" stroke="{MID}" stroke-width="0.5"/>"#, top + 14.0, bot - 14.0);
+        }
+        // capital and base
+        s += &rect(x0 - 3.0, top + 4.0, p + 6.0, 6.0, PALE, INK, 0.9);
+        s += &rect(x0 - 5.0, top - 1.0, p + 10.0, 5.0, "#ffffff", INK, 0.9);
+        s += &rect(x0 - 3.0, bot - 10.0, p + 6.0, 6.0, PALE, INK, 0.9);
+        s += &rect(x0 - 5.0, bot - 4.0, p + 10.0, 4.0, "#ffffff", INK, 0.9);
+        // finial
+        let cx = x0 + p / 2.0;
+        s += &format!(
+            r#"<path d="M{a:.2} {y0:.2} C{a:.2} {y1:.2} {b:.2} {y1:.2} {b:.2} {y0:.2} Z" fill="{LIGHT}" stroke="{INK}" stroke-width="0.7"/><circle cx="{cx:.2}" cy="{y2:.2}" r="3" fill="{INK}"/>"#,
+            a = cx - p * 0.32,
+            b = cx + p * 0.32,
+            y0 = top - 1.0,
+            y1 = top - 1.0 - p * 0.5,
+            y2 = top - 4.0 - p * 0.5,
+        );
+    }
+    // the arch: two half-ellipses from capital to capital
+    let k = 0.5523;
+    for (inset, sw) in [(0.0, 1.4), (6.0, 0.6), (9.0, 0.3)] {
+        let x1 = g.inner_side - 6.0 + inset * 0.3;
+        let x2 = w - x1;
+        let cx = w / 2.0;
+        let rx = cx - x1;
+        let ry = top - g.apex - inset * 0.2;
+        let y = top + inset * 0.0;
+        let ty = y - ry + inset;
+        s += &format!(
+            r#"<path d="M{x1:.2} {y:.2} C{x1:.2} {c1:.2} {c2:.2} {ty:.2} {cx:.2} {ty:.2} C{c3:.2} {ty:.2} {x2:.2} {c1:.2} {x2:.2} {y:.2}" fill="none" stroke="{INK}" stroke-width="{sw}"/>"#,
+            c1 = y - k * (ry - inset),
+            c2 = cx - k * rx,
+            c3 = cx + k * rx,
+        );
+    }
+    // keystone
+    let cx = w / 2.0;
+    let ty = g.apex;
+    s += &format!(
+        r#"<polygon points="{:.2},{:.2} {:.2},{:.2} {:.2},{:.2} {:.2},{:.2}" fill="{PALE}" stroke="{INK}" stroke-width="0.9"/>"#,
+        cx - 8.0,
+        ty - 4.0,
+        cx + 8.0,
+        ty - 4.0,
+        cx + 5.0,
+        ty + 12.0,
+        cx - 5.0,
+        ty + 12.0
+    );
+    s += &diamond(cx, ty + 3.5, 2.6, INK);
+    s
+}
+
+pub fn ornament_svg(id: &str) -> Option<&'static str> {
+    Some(match id {
+        // An oil lamp with its flame, in grays.
+        "ner" => concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 110">"##,
+            r##"<ellipse cx="60" cy="34" rx="20" ry="30" fill="#f3f3f3"/>"##,
+            r##"<ellipse cx="60" cy="38" rx="13" ry="22" fill="#e6e6e6"/>"##,
+            r##"<path d="M60 8 C65 20 71 30 71 41 C71 50 66 56 60 56 C54 56 49 50 49 41 C49 30 55 20 60 8 Z" fill="#cfcfcf" stroke="#6e6e6e" stroke-width="0.7"/>"##,
+            r##"<path d="M60 26 C63 33 65 39 65 45 C65 50 63 53 60 53 C57 53 55 50 55 45 C55 39 57 33 60 26 Z" fill="#ffffff"/>"##,
+            r##"<line x1="60" y1="53" x2="60" y2="61" stroke="#333333" stroke-width="1.4"/>"##,
+            r##"<path d="M96 63 C104 61 110 58 115 53 C113 61 107 68 99 71 Z" fill="#d6d6d6" stroke="#5a5a5a" stroke-width="0.8"/>"##,
+            r##"<path d="M17 63 C21 86 39 98 60 98 C81 98 99 86 103 63 Z" fill="#d9d9d9" stroke="#5a5a5a" stroke-width="0.8"/>"##,
+            r##"<path d="M28 72 C34 84 44 90 56 92" fill="none" stroke="#f4f4f4" stroke-width="2.4"/>"##,
+            r##"<path d="M88 70 C84 80 78 86 70 90" fill="none" stroke="#bdbdbd" stroke-width="1.6"/>"##,
+            r##"<ellipse cx="60" cy="63" rx="43" ry="6.5" fill="#f0f0f0" stroke="#5a5a5a" stroke-width="0.8"/>"##,
+            r##"<ellipse cx="60" cy="63.5" rx="34" ry="3.6" fill="#bcbcbc"/>"##,
+            r##"<ellipse cx="60" cy="101" rx="21" ry="4.5" fill="#cfcfcf" stroke="#5a5a5a" stroke-width="0.7"/>"##,
+            r##"<ellipse cx="60" cy="106" rx="34" ry="2.2" fill="#ececec"/>"##,
+            r##"</svg>"##
+        ),
+        // A candle on a holder.
+        "candle" => concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 130">"##,
+            r##"<ellipse cx="30" cy="24" rx="16" ry="24" fill="#f2f2f2"/>"##,
+            r##"<path d="M30 4 C34 13 38 20 38 28 C38 34 34 38 30 38 C26 38 22 34 22 28 C22 20 26 13 30 4 Z" fill="#cfcfcf" stroke="#6e6e6e" stroke-width="0.6"/>"##,
+            r##"<path d="M30 17 C32 22 33.5 26 33.5 30 C33.5 33 32 35 30 35 C28 35 26.5 33 26.5 30 C26.5 26 28 22 30 17 Z" fill="#ffffff"/>"##,
+            r##"<line x1="30" y1="35" x2="30" y2="44" stroke="#333333" stroke-width="1.2"/>"##,
+            r##"<rect x="21" y="44" width="18" height="62" fill="#f4f4f4" stroke="#4a4a4a" stroke-width="0.8"/>"##,
+            r##"<path d="M21 44 L39 44 L39 50 C37 50 37 58 35 58 C33 58 33 50 31 50 L21 50 Z" fill="#e2e2e2" stroke="#4a4a4a" stroke-width="0.6"/>"##,
+            r##"<line x1="25" y1="56" x2="25" y2="102" stroke="#ffffff" stroke-width="1.6"/>"##,
+            r##"<path d="M8 106 L52 106 L46 114 L14 114 Z" fill="#d4d4d4" stroke="#4a4a4a" stroke-width="0.8"/>"##,
+            r##"<rect x="26" y="114" width="8" height="6" fill="#d4d4d4" stroke="#4a4a4a" stroke-width="0.7"/>"##,
+            r##"<ellipse cx="30" cy="123" rx="16" ry="4" fill="#d4d4d4" stroke="#4a4a4a" stroke-width="0.8"/>"##,
+            r##"</svg>"##
+        ),
+        // A Torah crown: five points with pearls, a jewelled band.
+        "crown" => concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 80">"##,
+            r##"<path d="M22 58 L12 22 L40 42 L54 14 L70 36 L86 14 L100 42 L128 22 L118 58 Z" fill="#000000"/>"##,
+            r##"<path d="M27 54 L21 32 L41 47 L54 24 L70 43 L86 24 L99 47 L119 32 L113 54 Z" fill="#ffffff"/>"##,
+            r##"<path d="M31 51 L27 39 L42 50 L54 31 L70 48 L86 31 L98 50 L113 39 L109 51 Z" fill="#000000"/>"##,
+            r##"<circle cx="12" cy="19" r="4" fill="#000000"/><circle cx="54" cy="10" r="4" fill="#000000"/><circle cx="86" cy="10" r="4" fill="#000000"/><circle cx="128" cy="19" r="4" fill="#000000"/>"##,
+            r##"<circle cx="70" cy="30" r="3.2" fill="#000000"/><circle cx="70" cy="22" r="2.2" fill="#000000"/>"##,
+            r##"<rect x="18" y="58" width="104" height="13" fill="#000000"/>"##,
+            r##"<rect x="21" y="61" width="98" height="7" fill="#ffffff"/>"##,
+            r##"<polygon points="70,60.5 74,64.5 70,68.5 66,64.5" fill="#000000"/>"##,
+            r##"<circle cx="52" cy="64.5" r="2.3" fill="#000000"/><circle cx="88" cy="64.5" r="2.3" fill="#000000"/><circle cx="34" cy="64.5" r="1.6" fill="#000000"/><circle cx="106" cy="64.5" r="1.6" fill="#000000"/>"##,
+            r##"<rect x="14" y="73" width="112" height="2.4" fill="#000000"/>"##,
+            r##"</svg>"##
+        ),
+        // A divider: a diamond and two leaves, with fine tails.
+        "flourish" => concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 24">"##,
+            r##"<polygon points="100,3 108,12 100,21 92,12" fill="#000000"/>"##,
+            r##"<polygon points="100,8 104,12 100,16 96,12" fill="#ffffff"/>"##,
+            r##"<circle cx="86" cy="12" r="1.8" fill="#000000"/><circle cx="114" cy="12" r="1.8" fill="#000000"/>"##,
+            r##"<path d="M82 12 C72 4 60 4 50 12 C60 20 72 20 82 12 Z" fill="#000000"/>"##,
+            r##"<path d="M118 12 C128 4 140 4 150 12 C140 20 128 20 118 12 Z" fill="#000000"/>"##,
+            r##"<path d="M78 12 L54 12" stroke="#ffffff" stroke-width="0.7"/><path d="M122 12 L146 12" stroke="#ffffff" stroke-width="0.7"/>"##,
+            r##"<path d="M50 12 C40 4 26 5 16 11 C12 13 10 9 13 8" fill="none" stroke="#000000" stroke-width="0.9"/>"##,
+            r##"<path d="M150 12 C160 4 174 5 184 11 C188 13 190 9 187 8" fill="none" stroke="#000000" stroke-width="0.9"/>"##,
+            r##"<path d="M46 14 C38 20 28 20 22 16" fill="none" stroke="#000000" stroke-width="0.6"/>"##,
+            r##"<path d="M154 14 C162 20 172 20 178 16" fill="none" stroke="#000000" stroke-width="0.6"/>"##,
+            r##"</svg>"##
+        ),
+        _ => return None,
+    })
+}

@@ -70,7 +70,7 @@ fn resolve_font(fm: &FontManager, family: Option<&str>) -> Option<Arc<FontData>>
 }
 
 /// Renders one page as a standalone SVG document in points.
-pub fn page_svg(page: &PageLayoutBox, fm: &FontManager, cache: &mut GlyphCache) -> String {
+pub fn page_svg(page: &PageLayoutBox, fm: &FontManager, cache: &mut GlyphCache, assets: &HashMap<String, Vec<u8>>) -> String {
     let w = page.dimensions.width;
     let h = page.dimensions.height;
     let mut defs = String::new();
@@ -120,6 +120,42 @@ pub fn page_svg(page: &PageLayoutBox, fm: &FontManager, cache: &mut GlyphCache) 
         }
     }
 
+    // Pictures, under the text, where the PDF puts them.
+    let mut pics = String::new();
+    for img in &page.images {
+        let Some(bytes) = assets.get(&img.asset_path) else { continue };
+        let r = &img.rect;
+        let _ = write!(
+            pics,
+            r#"<image href="{}" x="{:.3}" y="{:.3}" width="{:.3}" height="{:.3}" preserveAspectRatio="none"/>"#,
+            data_url(&img.asset_path, bytes),
+            r.x,
+            r.y,
+            r.width,
+            r.height
+        );
+    }
+
+    // Frames and ornaments: ready-made pages' own drawings, or the engine's.
+    for orn in &page.ornaments {
+        let art = orn
+            .asset_path
+            .as_deref()
+            .and_then(crate::pagetpl::svg_for)
+            .or_else(|| tok_pdf::BuiltinOrnaments::get_svg(&orn.ornament_id).map(str::to_string));
+        let Some(art) = art else { continue };
+        let r = &orn.rect;
+        let _ = write!(
+            pics,
+            r##"<svg x="{:.3}" y="{:.3}" width="{:.3}" height="{:.3}" color="#000"{}"##,
+            r.x,
+            r.y,
+            r.width,
+            r.height,
+            art.trim_start().strip_prefix("<svg").unwrap_or(&art)
+        );
+    }
+
     for (x1, y1, x2, y2) in &page.column_rules {
         let _ = write!(
             body,
@@ -128,6 +164,25 @@ pub fn page_svg(page: &PageLayoutBox, fm: &FontManager, cache: &mut GlyphCache) 
     }
 
     format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}pt" height="{h}pt"><rect width="{w}" height="{h}" fill="#fff"/><defs>{defs}</defs><g fill="#000">{body}</g></svg>"##
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}pt" height="{h}pt"><rect width="{w}" height="{h}" fill="#fff"/><defs>{defs}</defs>{pics}<g fill="#000">{body}</g></svg>"##
     )
+}
+
+/// Bytes of a stored picture as a `data:` URL.
+pub fn data_url(path: &str, bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mime = if path.to_ascii_lowercase().ends_with(".png") { "image/png" } else { "image/jpeg" };
+    let mut out = String::with_capacity(bytes.len() * 4 / 3 + 32);
+    out.push_str("data:");
+    out.push_str(mime);
+    out.push_str(";base64,");
+    for ch in bytes.chunks(3) {
+        let b = [ch[0], *ch.get(1).unwrap_or(&0), *ch.get(2).unwrap_or(&0)];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if ch.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if ch.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
 }

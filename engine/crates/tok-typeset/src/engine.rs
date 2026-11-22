@@ -684,6 +684,28 @@ impl TypesettingEngine {
             };
         }
 
+        // Side indents: every line is narrower, by the start indent on the side
+        // the text starts from and the end indent on the other.
+        let indent_start = base_style.map_or(0.0, |s| s.indent_start_pt).max(0.0);
+        let indent_end = base_style.map_or(0.0, |s| s.indent_end_pt).max(0.0);
+        if indent_start > 0.0 || indent_end > 0.0 {
+            let count = effective_profile.widths.len().max(1);
+            let mut widths = Vec::with_capacity(count);
+            let mut offsets = Vec::with_capacity(count);
+            for i in 0..count {
+                let w = effective_profile.width_for_line(i);
+                let x = effective_profile.offset_for_line(i);
+                widths.push((w - indent_start - indent_end).max(20.0));
+                offsets.push(x + if is_rtl { indent_end } else { indent_start });
+            }
+            effective_profile = MeasureProfile {
+                widths,
+                offsets,
+                repeat_last: effective_profile.repeat_last,
+                last_line_constraint: effective_profile.last_line_constraint,
+            };
+        }
+
         // An empty window under the first word: the next lines are indented by
         // the word's width (and the space after it), the first line is normal.
         let hang_lines = base_style.map_or(0, |s| s.hang_first_word_lines);

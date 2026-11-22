@@ -684,13 +684,19 @@ pub fn layout_info(st: State<'_, AppState>) -> Res<LayoutInfo> {
 
 #[tauri::command]
 pub fn page_svg(index: usize, st: State<'_, AppState>) -> Res<String> {
-    let (lay, engine) = with_book(&st, |b| {
+    let (lay, engine, assets) = with_book(&st, |b| {
         let l = b.layout.clone().ok_or("העימוד עדיין לא מוכן")?;
-        Ok((l, b.engine.clone()))
+        // Only the pictures on this page.
+        let assets: HashMap<String, Vec<u8>> = l
+            .pages
+            .get(index)
+            .map(|p| p.images.iter().filter_map(|i| b.pkg.assets.get(&i.asset_path).map(|v| (i.asset_path.clone(), v.clone()))).collect())
+            .unwrap_or_default();
+        Ok((l, b.engine.clone(), assets))
     })?;
     let page = lay.pages.get(index).ok_or("אין עמוד כזה")?;
     let mut cache = st.0.glyphs.lock().unwrap();
-    Ok(crate::svg::page_svg(page, &engine.font_manager, &mut cache))
+    Ok(crate::svg::page_svg(page, &engine.font_manager, &mut cache, &assets))
 }
 
 // ------------------------------------------------------------------- text
@@ -715,6 +721,64 @@ pub struct ParaInfo {
     style: String,
     text: String,
     spans: Vec<SpanIo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<ImageInfo>,
+}
+
+/// A picture in the text, as the editor shows it.
+#[derive(Serialize)]
+pub struct ImageInfo {
+    path: String,
+    /// The width as a part of the width of the text block, 0..1.
+    frac: f32,
+    /// "center" | "right" | "left"
+    align: String,
+    w_px: u32,
+    h_px: u32,
+    /// "" (in the text) | "margins" | "page": on a page of its own.
+    fill: String,
+    /// On a page of its own: stretched to the area, not in proportion.
+    stretch: bool,
+}
+
+fn fill_name(f: tok_core::model::ImagePageFill) -> &'static str {
+    use tok_core::model::ImagePageFill as F;
+    match f {
+        F::None => "",
+        F::Margins => "margins",
+        F::Page => "page",
+    }
+}
+
+fn image_info(p: &ParagraphNode, content_w: f32) -> Option<ImageInfo> {
+    let img = p.image.as_ref()?;
+    use tok_core::styles::TextAlignment as A;
+    Some(ImageInfo {
+        path: img.asset_path.clone(),
+        frac: if content_w > 0.0 { (img.width_pt / content_w).clamp(0.05, 1.0) } else { 1.0 },
+        align: match img.alignment {
+            A::Left => "left",
+            A::Right | A::Justified => "right",
+            A::Center => "center",
+        }
+        .into(),
+        w_px: img.intrinsic_width_px,
+        h_px: img.intrinsic_height_px,
+        fill: fill_name(img.page_fill).into(),
+        stretch: img.stretch,
+    })
+}
+
+fn content_width(b: &Book) -> f32 {
+    b.engine.content_rect_for_side(tok_typeset::multi_flow::SpreadSide::Recto).width
+}
+
+/// Sets a picture's size from a part of the text width, keeping its proportions.
+fn size_image(img: &mut tok_core::model::ImageAttachment, frac: f32, content_w: f32) {
+    let w = (frac.clamp(0.05, 1.0) * content_w).max(1.0);
+    let ratio = if img.intrinsic_width_px > 0 { img.intrinsic_height_px as f32 / img.intrinsic_width_px as f32 } else { 1.0 };
+    img.width_pt = w;
+    img.height_pt = (w * ratio).max(1.0);
 }
 
 fn spans_out(p: &ParagraphNode) -> Vec<SpanIo> {
@@ -754,9 +818,10 @@ fn spans_in(spans: &[SpanIo]) -> Vec<TextSpan> {
 #[tauri::command]
 pub fn part_paragraphs(part_id: String, st: State<'_, AppState>) -> Res<Vec<ParaInfo>> {
     with_book(&st, |b| {
+        let cw = content_width(b);
         Ok(b.main_paragraphs(&part_id)
             .into_iter()
-            .map(|p| ParaInfo { id: p.id.to_string(), style: p.style_id.clone(), text: p.text.clone(), spans: spans_out(p) })
+            .map(|p| ParaInfo { id: p.id.to_string(), style: p.style_id.clone(), text: p.text.clone(), spans: spans_out(p), image: image_info(p, cw) })
             .collect())
     })
 }
@@ -882,6 +947,230 @@ pub fn set_paragraph_style(
     Ok(())
 }
 
+// ----------------------------------------------------------------- images
+
+/// Puts a picture (PNG or JPEG) from a file into a part, as a paragraph of
+/// its own after `after` (or at the end of the part). Returns its id.
+#[tauri::command]
+pub fn insert_image(
+    part_id: String,
+    after: Option<String>,
+    path: String,
+    replace_empty: Option<bool>,
+    app: AppHandle,
+    st: State<'_, AppState>,
+) -> Res<String> {
+    let bytes = std::fs::read(&path).map_err(|e| format!("לא ניתן לקרוא את הקובץ ({e})"))?;
+    // The PDF has to read it too: refuse now what it could not.
+    let dec = tok_pdf::decode_image(&bytes)
+        .map_err(|_| "אפשר להוסיף רק תמונות PNG או JPEG רגילות. שמור את התמונה מחדש כ-PNG או JPEG ונסה שוב.".to_string())?;
+    let (w_px, h_px) = (dec.width, dec.height);
+    let ext = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { "png" } else { "jpg" };
+    // The name comes from the bytes, so the same picture is stored once.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for c in &bytes {
+        hash ^= u64::from(*c);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    let asset = format!("images/{hash:016x}.{ext}");
+    let id = with_book(&st, |b| {
+        if b.readonly {
+            return Err("הספר פתוח לקריאה בלבד.".into());
+        }
+        b.pkg.add_image_asset(&asset, bytes);
+        let cw = content_width(b);
+        b.edit("הוספת תמונה", |root, _| {
+            let sec = root.sections.iter_mut().find(|s| s.id.to_string() == part_id).ok_or("אין חלק כזה")?;
+            if sec.main_flow_mut().is_none() {
+                sec.flows.push(tok_core::model::Flow::new(tok_core::model::FlowId::main(), tok_core::model::FlowType::Main));
+            }
+            let flow = sec.main_flow_mut().ok_or("אין טקסט בחלק")?;
+            let mut at = after
+                .as_ref()
+                .and_then(|a| flow.paragraphs.iter().position(|p| p.id.to_string() == *a))
+                .map_or(flow.paragraphs.len(), |i| i + 1);
+            // The caret in an empty paragraph: the picture goes in its place,
+            // and the empty paragraph stays after it to go on typing.
+            if replace_empty == Some(true)
+                && at > 0
+                && flow.paragraphs[at - 1].text.trim().is_empty()
+                && flow.paragraphs[at - 1].image.is_none()
+                && flow.paragraphs[at - 1].ornament.is_none()
+            {
+                at -= 1;
+            }
+            let at_end = at == flow.paragraphs.len();
+            let prev = at.checked_sub(1).and_then(|i| flow.paragraphs.get(i)).map(|p| p.index.clone());
+            let next = flow.paragraphs.get(at).map(|p| p.index.clone());
+            let mut img = tok_core::model::ImageAttachment {
+                asset_path: asset.clone(),
+                width_pt: 0.0,
+                height_pt: 0.0,
+                intrinsic_width_px: w_px,
+                intrinsic_height_px: h_px,
+                alignment: tok_core::styles::TextAlignment::Center,
+                caption: None,
+                page_fill: Default::default(),
+                stretch: false,
+            };
+            size_image(&mut img, 1.0, cw);
+            let node = ParagraphNode::new(next_index(prev.as_ref(), next.as_ref()), "body", "").with_image(img);
+            let id = node.id.to_string();
+            let img_index = node.index.clone();
+            flow.paragraphs.insert(at, node);
+            if at_end {
+                // A picture at the end of the part: a paragraph after it to type into.
+                flow.paragraphs.push(ParagraphNode::new(next_index(Some(&img_index), None), "body", ""));
+            }
+            Ok::<_, String>(id)
+        })
+    })?;
+    schedule(&app, &st.0);
+    Ok(id)
+}
+
+/// Changes a picture's width (a part of the text width), its alignment, or
+/// puts it on a page of its own (`fill`: "" | "margins" | "page"), stretched
+/// or in proportion. A width takes it back into the text.
+#[tauri::command]
+pub fn set_image(
+    par_id: String,
+    frac: Option<f32>,
+    align: Option<String>,
+    fill: Option<String>,
+    stretch: Option<bool>,
+    app: AppHandle,
+    st: State<'_, AppState>,
+) -> Res<()> {
+    with_book(&st, |b| {
+        let cw = content_width(b);
+        b.edit("שינוי תמונה", |root, _| {
+            let p = root
+                .sections
+                .iter_mut()
+                .flat_map(|s| s.flows.iter_mut())
+                .flat_map(|f| f.paragraphs.iter_mut())
+                .find(|p| p.id.to_string() == par_id)
+                .ok_or("אין תמונה כזו")?;
+            let img = p.image.as_mut().ok_or("אין תמונה כזו")?;
+            if let Some(f) = frac {
+                size_image(img, f, cw);
+                img.page_fill = Default::default();
+            }
+            if let Some(f) = fill {
+                use tok_core::model::ImagePageFill as F;
+                img.page_fill = match f.as_str() {
+                    "margins" => F::Margins,
+                    "page" => F::Page,
+                    _ => F::None,
+                };
+            }
+            if let Some(s) = stretch {
+                img.stretch = s;
+            }
+            if let Some(a) = align {
+                use tok_core::styles::TextAlignment as A;
+                img.alignment = match a.as_str() {
+                    "left" => A::Left,
+                    "right" => A::Right,
+                    _ => A::Center,
+                };
+            }
+            Ok::<_, String>(())
+        })
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+/// A stored picture as a data URL, for the editor to show.
+#[tauri::command]
+pub fn image_data(path: String, st: State<'_, AppState>) -> Res<String> {
+    with_book(&st, |b| {
+        let bytes = b.pkg.assets.get(&path).ok_or("התמונה חסרה בקובץ הספר")?;
+        Ok(crate::svg::data_url(&path, bytes))
+    })
+}
+
+// ------------------------------------------------------- ready-made pages
+
+#[tauri::command]
+pub fn page_tpl_catalog() -> crate::pagetpl::Catalog {
+    crate::pagetpl::catalog()
+}
+
+/// A fresh ready-made page of a kind, with its own frame, ornament and sample lines.
+#[tauri::command]
+pub fn page_tpl_new(kind: String) -> crate::pagetpl::PageTpl {
+    crate::pagetpl::PageTpl::new(&kind)
+}
+
+/// Sets a part's ready-made page, or takes it away. Taken away with
+/// `to_text`, its lines become the part's paragraphs, so nothing is lost.
+#[tauri::command]
+pub fn set_page_tpl(
+    part_id: String,
+    tpl: Option<crate::pagetpl::PageTpl>,
+    to_text: Option<bool>,
+    app: AppHandle,
+    st: State<'_, AppState>,
+) -> Res<()> {
+    with_book(&st, |b| {
+        if b.readonly {
+            return Err("הספר פתוח לקריאה בלבד.".into());
+        }
+        let label = if tpl.is_some() { "דף הקדשה" } else { "טקסט חופשי" };
+        b.edit(label, |root, meta| {
+            let m = meta.parts.entry(part_id.clone()).or_default();
+            let old = m.page.take();
+            m.page = tpl;
+            if to_text == Some(true) {
+                if let (Some(old), Some(sec)) = (old, root.sections.iter_mut().find(|s| s.id.to_string() == part_id)) {
+                    if let Some(flow) = sec.main_flow_mut() {
+                        let mut idx = None;
+                        flow.paragraphs = old
+                            .lines
+                            .iter()
+                            .flat_map(|l| {
+                                let t = if l.role == "name" {
+                                    [l.pre.trim(), l.text.trim(), l.suf.trim()].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" ")
+                                } else {
+                                    l.text.clone()
+                                };
+                                t.lines().map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect::<Vec<_>>()
+                            })
+                            .map(|t| {
+                                let i = next_index(idx.as_ref(), None);
+                                idx = Some(i.clone());
+                                ParagraphNode::new(i, "copyright", &t)
+                            })
+                            .collect();
+                    }
+                }
+            }
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+/// A ready-made page as it would come out in this book's page size and
+/// margins, as SVG, for the form's gallery.
+#[tauri::command]
+pub fn page_tpl_preview(tpl: crate::pagetpl::PageTpl, st: State<'_, AppState>) -> Res<String> {
+    let (mut root, mut meta, engine) = with_book(&st, |b| Ok((b.root.clone(), b.meta.clone(), b.engine.clone())))?;
+    let sec = SectionNode::new("תצוגה", "page");
+    let mut pm = PartMeta::for_kind("dedication");
+    pm.page = Some(tpl);
+    meta.parts = HashMap::from([(sec.id.to_string(), pm)]);
+    root.sections = vec![sec];
+    let lay = compute_layout(&root, &meta, &engine, 0);
+    let page = lay.pages.iter().find(|p| !p.is_blank).ok_or("אין עמוד")?;
+    let mut cache = st.0.glyphs.lock().unwrap();
+    Ok(crate::svg::page_svg(page, &engine.font_manager, &mut cache, &HashMap::new()))
+}
+
 // ------------------------------------------------------------------ parts
 
 fn default_part_name(kind: &str) -> &'static str {
@@ -904,12 +1193,21 @@ fn default_part_name(kind: &str) -> &'static str {
 #[tauri::command]
 pub fn add_part(kind: String, after: Option<String>, app: AppHandle, st: State<'_, AppState>) -> Res<String> {
     let id = with_book(&st, |b| {
-        b.edit("הוספת חלק", |root, meta| {
+        let id = b.edit("הוספת חלק", |root, meta| {
             let mut sec = SectionNode::new(default_part_name(&kind), "page");
-            meta.parts.insert(sec.id.to_string(), PartMeta::for_kind(&kind));
-            if kind == "blank" {
-                // A page that is empty on purpose, for hand control of recto and verso.
-                sec.main_flow_mut().unwrap().paragraphs.clear();
+            let mut pm = PartMeta::for_kind(&kind);
+            if kind == "dedication" {
+                // Starts as a ready-made page; the form can turn it into free text.
+                pm.page = Some(crate::pagetpl::PageTpl::default());
+            }
+            meta.parts.insert(sec.id.to_string(), pm);
+            if let Some(flow) = sec.main_flow_mut() {
+                flow.paragraphs.clear();
+                if kind != "blank" {
+                    // One empty paragraph to type into. A blank page stays
+                    // empty on purpose, for hand control of recto and verso.
+                    flow.paragraphs.push(ParagraphNode::new(next_index(None, None), "body", ""));
+                }
             }
             let id = sec.id.to_string();
             let pos = match kind.as_str() {
@@ -923,7 +1221,7 @@ pub fn add_part(kind: String, after: Option<String>, app: AppHandle, st: State<'
             root.sections.insert(pos, sec);
             id
         });
-        Ok(b.root.sections.iter().find(|s| s.name == default_part_name(&kind)).map(|s| s.id.to_string()).unwrap_or_default())
+        Ok(id)
     })?;
     schedule(&app, &st.0);
     Ok(id)
@@ -1186,7 +1484,7 @@ pub fn template_preview(id: String, pages: usize, st: State<'_, AppState>) -> Re
     Ok(pages_out
         .iter()
         .take(pages.max(1))
-        .map(|p| (p.dimensions.width, p.dimensions.height, crate::svg::page_svg(p, &engine.font_manager, &mut cache)))
+        .map(|p| (p.dimensions.width, p.dimensions.height, crate::svg::page_svg(p, &engine.font_manager, &mut cache, &HashMap::new())))
         .collect())
 }
 
@@ -1453,7 +1751,7 @@ pub async fn wizard_preview(inp: NewBookIn, st: State<'_, AppState>) -> Res<Vec<
         .position(|pid| b.meta.parts.get(pid).is_some_and(|m| m.kind == "body"));
     for idx in [Some(0usize), body_page].into_iter().flatten() {
         if let Some(p) = lay.pages.get(idx) {
-            out.push((p.dimensions.width, p.dimensions.height, crate::svg::page_svg(p, &b.engine.font_manager, &mut cache)));
+            out.push((p.dimensions.width, p.dimensions.height, crate::svg::page_svg(p, &b.engine.font_manager, &mut cache, &HashMap::new())));
         }
     }
     Ok(out)
@@ -1935,4 +2233,60 @@ pub async fn fix_all(app: AppHandle, st: State<'_, AppState>) -> Res<FixAllResul
     }
     schedule(&app, &st.0);
     Ok(res)
+}
+
+#[cfg(test)]
+mod page_image_tests {
+    use super::*;
+
+    fn book_with_picture(fill: tok_core::model::ImagePageFill, stretch: bool) -> Book {
+        let inp: NewBookIn = serde_json::from_value(serde_json::json!({
+            "title": "בדיקה", "author": "", "kind": "iyun", "size": "17x24",
+            "custom_w": null, "custom_h": null, "text": "שורה ראשונה של טקסט\nשורה שנייה של טקסט\nשורה שלישית", "docx": null, "docx_map": null
+        }))
+        .unwrap();
+        let mut b = build_new_book(&inp, tok_typeset::font::FontManager::default(), None);
+        let flow = b.root.sections.iter_mut().flat_map(|s| s.flows.iter_mut()).find(|f| f.paragraphs.len() >= 3).expect("a flow with text");
+        let idx = tok_core::FractionalIndex::between(Some(&flow.paragraphs[0].index), Some(&flow.paragraphs[1].index)).unwrap();
+        let img = tok_core::model::ImageAttachment {
+            asset_path: "images/x.png".into(),
+            width_pt: 100.0,
+            height_pt: 50.0,
+            intrinsic_width_px: 1000,
+            intrinsic_height_px: 500,
+            alignment: tok_core::styles::TextAlignment::Center,
+            caption: None,
+            page_fill: fill,
+            stretch,
+        };
+        let style = flow.paragraphs[0].style_id.clone();
+        flow.paragraphs.insert(1, ParagraphNode::new(idx, style, "").with_image(img));
+        b.sync_meta();
+        b
+    }
+
+    #[test]
+    fn picture_takes_a_whole_page() {
+        for (fill, stretch) in [(tok_core::model::ImagePageFill::Page, true), (tok_core::model::ImagePageFill::Page, false), (tok_core::model::ImagePageFill::Margins, true)] {
+            let mut b = book_with_picture(fill, stretch);
+            let lay = b.relayout_now();
+            let (pi, page) = lay.pages.iter().enumerate().find(|(_, p)| !p.images.is_empty()).expect("picture placed");
+            let r = page.images[0].rect;
+            let (pw, ph) = (page.dimensions.width, page.dimensions.height);
+            println!("{fill:?} stretch={stretch} page {pi} of {} rect {:?} page {pw}x{ph}", lay.pages.len(), r);
+            let words: usize = page.frames.iter().flat_map(|f| f.lines.iter()).map(|l| l.glyphs.len()).sum();
+            assert_eq!(words, 0, "nothing else on the picture page (no text, head or number)");
+            match (fill, stretch) {
+                (tok_core::model::ImagePageFill::Page, true) => {
+                    assert!(r.x < 0.0 && r.y < 0.0 && r.width > pw && r.height > ph);
+                }
+                (tok_core::model::ImagePageFill::Page, false) => {
+                    assert!((r.width - pw).abs() < 0.5 && (r.height - pw / 2.0).abs() < 0.5);
+                }
+                _ => assert!(r.x > 0.0 && r.width < pw),
+            }
+            // Text before and after it on other pages.
+            assert!(pi > 0 && pi + 1 < lay.pages.len(), "text before and after the picture page");
+        }
+    }
 }

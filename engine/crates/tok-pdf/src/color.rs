@@ -200,6 +200,10 @@ impl ColorManagementEngine {
         if r >= 1.0 - 1e-4 && g >= 1.0 - 1e-4 && b >= 1.0 - 1e-4 {
             return CmykColor::WHITE;
         }
+        // Neutral gray: black ink alone, so it never shows a color cast.
+        if (r - g).abs() < 1e-3 && (g - b).abs() < 1e-3 {
+            return CmykColor::new(0.0, 0.0, 0.0, 1.0 - r);
+        }
 
         let c0 = 1.0 - r;
         let m0 = 1.0 - g;

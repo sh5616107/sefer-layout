@@ -53,6 +53,7 @@ export function mountPages() {
       { class: "float-top", id: "float-top" },
       h("button", { class: "pill small", id: "ft-note", text: "הערה", title: "הוספת הערת שוליים במקום הסמן (Ctrl+Alt+F)" }),
       h("button", { class: "pill small", id: "ft-char", text: "תו", title: "בחירת תו, ניקוד וטעמים" }),
+      h("button", { class: "pill small", id: "ft-image", text: "תמונה", title: "הוספת תמונה אחרי הפסקה שבה הסמן" }),
       h("button", { class: "pill small", id: "ft-style", text: "סגנון ▾", title: "סגנון הפסקה שבה הסמן", "aria-haspopup": "menu" }),
     ),
     stage,
@@ -75,7 +76,8 @@ export function mountPages() {
   );
   pageInput.addEventListener("change", () => goToText(pageInput.value));
   // These act on the caret in the text editor, so they must not take the focus from it.
-  for (const id of ["ft-note", "ft-char", "ft-style"]) $(id).addEventListener("mousedown", (e) => e.preventDefault());
+  for (const id of ["ft-note", "ft-char", "ft-style", "ft-image"]) $(id).addEventListener("mousedown", (e) => e.preventDefault());
+  $("ft-image").addEventListener("click", () => void editor.insertImage());
   $("ft-note").addEventListener("click", () => void insertFootnote());
   $("ft-char").addEventListener("click", () => openCharPicker());
   $("ft-style").addEventListener("click", (e) => {

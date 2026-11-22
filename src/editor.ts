@@ -1,6 +1,7 @@
-import { call, Para, ParaIn, Part, Span } from "./api";
+import { call, Para, ParaImage, ParaIn, Part, Span } from "./api";
 import { emit, goTo, mutate, S } from "./state";
 import { confirmBox, debounce, h, menu, toast } from "./ui";
+import { dedicationForm, offerTemplates } from "./dedication";
 
 /** Text of the book in editable blocks. Each paragraph is its own editable
  * block so a structural change is always an explicit command to the engine. */
@@ -213,6 +214,18 @@ function backForm(partId: string): HTMLElement {
   );
 }
 
+/** Pictures already fetched from the book, as data URLs, by asset path. */
+const imageUrls = new Map<string, Promise<string>>();
+function imageUrl(path: string): Promise<string> {
+  let p = imageUrls.get(path);
+  if (!p) {
+    p = call<string>("image_data", { path });
+    p.catch(() => imageUrls.delete(path));
+    imageUrls.set(path, p);
+  }
+  return p;
+}
+
 /** When the editor last told the backend that the user is typing. */
 let lastTypingPing = 0;
 
@@ -257,17 +270,28 @@ export class Editor {
       return;
     }
     if (part.kind === "toc") return this.renderToc(part);
+    if (part.page) {
+      this.el.replaceChildren(dedicationForm(partId, part.page, () => void this.load(partId)));
+      return;
+    }
+    const offer = part.kind === "dedication" && !part.words ? offerTemplates(partId, () => void this.load(partId)) : null;
     const paras = await call<Para[]>("part_paragraphs", { partId });
     if (my !== this.seq) return;
     this.el.replaceChildren();
+    if (offer) this.el.append(offer);
     if (!paras.length) {
       this.el.append(
         h(
           "div",
           { class: "empty-state" },
           h("p", { class: "strong", text: "החלק הזה ריק" }),
-          h("p", { class: "muted", text: "התחל להקליד, הדבק טקסט, או ייבא קובץ Word." }),
-          h("button", { class: "pill primary", text: "התחל לכתוב", onclick: () => void this.insertFirst() }),
+          h("p", { class: "muted", text: "התחל להקליד, הדבק טקסט, או הוסף תמונה (למשל סריקה של מכתב הסכמה)." }),
+          h(
+            "div",
+            { class: "row center" },
+            h("button", { class: "pill primary", text: "התחל לכתוב", onclick: () => void this.insertFirst() }),
+            S.st?.readonly ? null : h("button", { class: "pill", text: "הוסף תמונה", onclick: () => void this.insertImage() }),
+          ),
         ),
       );
       return;
@@ -309,7 +333,118 @@ export class Editor {
     return S.st?.styles.find((s) => s.id === id)?.name ?? id;
   }
 
+  /** Asks for a picture file and puts it after the paragraph at the caret
+   * (or at the end of the part). */
+  async insertImage() {
+    if (S.st?.readonly) return void toast("הספר פתוח לקריאה בלבד", { error: true });
+    const part = S.st?.parts.find((p) => p.id === this.partId);
+    if (!part || ["cover", "toc", "copyright"].includes(part.kind)) return void toast("בחר חלק עם טקסט כדי להוסיף בו תמונה");
+    if (part.page) return void toast("בדף מוכן אין מקום לתמונה. עבור לטקסט חופשי כדי להוסיף תמונה.");
+    await this.flushAll();
+    const path = await call<string | null>("pick_file", { title: "בחירת תמונה", exts: ["png", "jpg", "jpeg"] });
+    if (!path) return;
+    const cur = this.currentBlock();
+    const after = cur && this.el.contains(cur) ? cur.dataset.id ?? null : null;
+    // An empty paragraph at the caret takes the picture in its place; the
+    // backend keeps a paragraph after it to go on typing.
+    const id = await mutate(call<string>("insert_image", { partId: this.partId, after, path, replaceEmpty: true }));
+    await this.load(this.partId);
+    const b = this.el.querySelector<HTMLElement>(`.blk[data-id="${id}"]`);
+    b?.scrollIntoView({ block: "nearest" });
+    const t = b && this.textSibling(b, true)?.querySelector<HTMLElement>(".blk-text");
+    if (t) {
+      t.focus({ preventScroll: true });
+      setCaret(t, "start");
+    }
+    toast("התמונה נוספה. אפשר לשנות את הגודל והמיקום שלה מתחת לתמונה.", { action: "בטל", onAction: () => emit("undo-request") });
+  }
+
+  private makeImageBlock(p: Para, img: ParaImage): HTMLElement {
+    const pic = h("img", { class: "blk-pic", alt: "תמונה", draggable: false }) as HTMLImageElement;
+    if (img.w_px && img.h_px) pic.style.aspectRatio = `${img.w_px} / ${img.h_px}`;
+    void imageUrl(img.path).then((u) => (pic.src = u)).catch(() => (pic.alt = "התמונה חסרה בקובץ הספר"));
+    const frame = h("div", { class: "blk-pic-frame" }, pic);
+    const note = h("div", { class: "blk-pic-note muted small" });
+    const ro = !!S.st?.readonly;
+    const set = async (patch: { frac?: number; align?: string; fill?: ParaImage["fill"]; stretch?: boolean }) => {
+      await mutate(call("set_image", { parId: p.id, ...patch }));
+      if (patch.frac !== undefined) {
+        img.frac = patch.frac;
+        img.fill = "";
+      }
+      if (patch.align) img.align = patch.align as ParaImage["align"];
+      if (patch.fill !== undefined) img.fill = patch.fill;
+      if (patch.stretch !== undefined) img.stretch = patch.stretch;
+      sync();
+    };
+    const sizes: [number, string][] = [[1, "מלא"], [0.75, "¾"], [0.5, "½"], [0.33, "⅓"]];
+    const aligns: [string, string][] = [["right", "ימין"], ["center", "מרכז"], ["left", "שמאל"]];
+    const fills: [ParaImage["fill"], string, string][] = [
+      ["margins", "בתוך השוליים", "התמונה בעמוד משלה, על כל שטח הטקסט"],
+      ["page", "עד קצה הדף", "התמונה בעמוד משלה, על כל הדף עד הקצוות (עם גלישה לחיתוך)"],
+    ];
+    const fits: [boolean, string, string][] = [
+      [false, "שמור יחס", "התמונה גדלה עד שהיא נוגעת בקצה, בלי לעוות אותה"],
+      [true, "מתח", "התמונה נמתחת על כל השטח, גם אם היחס שלה משתנה"],
+    ];
+    const sizeBtns = sizes.map(([f, t]) => h("button", { class: "tool", text: t, title: `רוחב ${t === "מלא" ? "מלא" : t}`, onclick: () => void set({ frac: f }) }));
+    const alignBtns = aligns.map(([a, t]) => h("button", { class: "tool", text: t, title: `יישור ל${t}`, onclick: () => void set({ align: a }) }));
+    const fillBtns = fills.map(([f, t, tip]) => h("button", { class: "tool", text: t, title: tip, onclick: () => void set({ fill: f }) }));
+    const fitBtns = fits.map(([s, t, tip]) => h("button", { class: "tool", text: t, title: tip, onclick: () => void set({ stretch: s }) }));
+    const fitSep = h("span", { class: "sep" });
+    const sync = () => {
+      const onPage = img.fill !== "";
+      sizeBtns.forEach((b, i) => b.classList.toggle("on", !onPage && Math.abs(sizes[i][0] - img.frac) < 0.03));
+      alignBtns.forEach((b, i) => {
+        b.classList.toggle("on", aligns[i][0] === img.align);
+        b.classList.toggle("hide", onPage);
+      });
+      fillBtns.forEach((b, i) => b.classList.toggle("on", fills[i][0] === img.fill));
+      fitBtns.forEach((b, i) => {
+        b.classList.toggle("on", fits[i][0] === img.stretch);
+        b.classList.toggle("hide", !onPage);
+      });
+      fitSep.classList.toggle("hide", !onPage);
+      pic.style.width = onPage ? "100%" : `${Math.round(img.frac * 100)}%`;
+      pic.style.aspectRatio = onPage && img.stretch ? "" : img.w_px && img.h_px ? `${img.w_px} / ${img.h_px}` : "";
+      pic.style.height = onPage && img.stretch ? "160px" : "";
+      frame.className = `blk-pic-frame a-${onPage ? "center" : img.align}`;
+      note.textContent = onPage ? "התמונה בעמוד משלה, בלי כותרת ומספר עמוד. הטקסט ממשיך בעמוד הבא." : "";
+      note.hidden = !onPage;
+    };
+    sync();
+    const bar = ro
+      ? null
+      : h(
+          "div",
+          { class: "blk-pic-tools" },
+          h("span", { class: "muted small", text: "רוחב:" }),
+          ...sizeBtns,
+          h("span", { class: "sep" }),
+          ...alignBtns,
+          h("span", { class: "row-break" }),
+          h("span", { class: "muted small", text: "עמוד שלם:" }),
+          ...fillBtns,
+          fitSep,
+          ...fitBtns,
+          h("span", { class: "grow" }),
+          h("button", {
+            class: "tool danger",
+            text: "הסר",
+            title: "הסרת התמונה",
+            onclick: async () => {
+              await mutate(call("replace_paragraphs", { partId: this.partId, remove: [p.id], after: null, new: [], label: "הסרת תמונה" }));
+              blk.remove();
+              toast("התמונה הוסרה", { action: "בטל", onAction: () => emit("undo-request") });
+            },
+          }),
+        );
+    const blk = h("div", { class: "blk blk-img", dataset: { id: p.id, style: p.style, image: "1" } }, frame, note, bar);
+    return blk;
+  }
+
   private makeBlock(p: Para): HTMLElement {
+    if (p.image) return this.makeImageBlock(p, p.image);
     const text = h("div", {
       class: "blk-text",
       contentEditable: S.st?.readonly ? "false" : "true",
@@ -431,13 +566,41 @@ export class Editor {
       await this.split(blk, text);
     } else if (e.key === "Backspace" && this.atEdge(text, "start") && blk.previousElementSibling) {
       e.preventDefault();
-      await this.merge(blk.previousElementSibling as HTMLElement, blk);
+      const prev = blk.previousElementSibling as HTMLElement;
+      // A picture is not merged into: an empty paragraph after it just goes.
+      if (prev.dataset.image) {
+        if (!readText(text).text) await this.dropEmpty(blk, prev);
+        return;
+      }
+      await this.merge(prev, blk);
     } else if (e.key === "Delete" && this.atEdge(text, "end") && blk.nextElementSibling) {
       e.preventDefault();
-      await this.merge(blk, blk.nextElementSibling as HTMLElement);
+      const next = blk.nextElementSibling as HTMLElement;
+      if (next.dataset.image) return;
+      await this.merge(blk, next);
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       this.maybeCross(e, blk, text, e.key === "ArrowDown");
     }
+  }
+
+  /** Removes an empty paragraph and moves the caret to the nearest text. */
+  private async dropEmpty(blk: HTMLElement, near: HTMLElement) {
+    this.dirty.delete(blk.dataset.id!);
+    await mutate(call("replace_paragraphs", { partId: this.partId, remove: [blk.dataset.id], after: null, new: [], label: "מחיקת פסקה" }));
+    const target = this.textSibling(near, false) ?? this.textSibling(near, true);
+    blk.remove();
+    if (target) {
+      const t = target.querySelector(".blk-text") as HTMLElement;
+      t.focus();
+      setCaret(t, "end");
+    }
+  }
+
+  /** The nearest block with text before or after `blk`, past any pictures. */
+  private textSibling(blk: HTMLElement, down: boolean): HTMLElement | null {
+    let n = (down ? blk.nextElementSibling : blk.previousElementSibling) as HTMLElement | null;
+    while (n && n.dataset.image) n = (down ? n.nextElementSibling : n.previousElementSibling) as HTMLElement | null;
+    return n;
   }
 
   private atEdge(text: HTMLElement, edge: "start" | "end"): boolean {
@@ -454,7 +617,7 @@ export class Editor {
     const box = text.getBoundingClientRect();
     const lh = parseFloat(getComputedStyle(text).lineHeight) || 24;
     const edge = down ? box.bottom - rect.bottom < lh * 0.9 : rect.top - box.top < lh * 0.9;
-    const target = (down ? blk.nextElementSibling : blk.previousElementSibling) as HTMLElement | null;
+    const target = this.textSibling(blk, down);
     if (edge && target) {
       e.preventDefault();
       const t = target.querySelector(".blk-text") as HTMLElement;
@@ -575,13 +738,13 @@ export class Editor {
   async focusPar(parId: string) {
     const b = this.el.querySelector<HTMLElement>(`.blk[data-id="${parId}"]`);
     if (!b) return;
-    (b.querySelector(".blk-text") as HTMLElement).focus();
+    (b.querySelector(".blk-text") as HTMLElement | null)?.focus();
     b.scrollIntoView({ block: "center" });
   }
 
   format(kind: "bold" | "italic" | "underline" | "source") {
     const blk = this.currentBlock();
-    if (!blk) return;
+    if (!blk || blk.dataset.image) return;
     const text = blk.querySelector(".blk-text") as HTMLElement;
     text.focus();
     if (kind === "source") {

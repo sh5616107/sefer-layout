@@ -11,6 +11,8 @@ export interface InitInfo { settings: Settings; recents: Recent[]; engine_versio
 export interface Heading { id: string; depth: number; text: string }
 export interface PartMeta {
   kind: string; numbering: string; restart: boolean; start_odd: boolean; in_toc: boolean; hidden: boolean; columns: number;
+  /** A ready-made page (in memory of, dedication) built from a form. */
+  page?: import("./dedication").PageTpl;
 }
 export interface Part extends PartMeta { id: string; name: string; words: number; paragraphs: number; headings: Heading[] }
 export interface Cover { title: string; subtitle: string; author: string; place: string; year: string; back: string }
@@ -51,7 +53,18 @@ export interface LayoutInfo {
   ready: boolean; gen: number; current_gen: number; pages: PageInfo[]; headings: HeadingRef[]; diags: Diag[]; stable: boolean; ms: number; note_labels: Record<string, string>;
 }
 export interface Span { start: number; end: number; bold: boolean; italic: boolean; underline: boolean; cstyle?: string | null }
-export interface Para { id: string; style: string; text: string; spans: Span[] }
+export interface ParaImage {
+  path: string;
+  frac: number;
+  align: "center" | "right" | "left";
+  w_px: number;
+  h_px: number;
+  /** "" in the text, or on a page of its own: over the text block or the whole page. */
+  fill: "" | "margins" | "page";
+  /** On a page of its own: stretched to the area, not in proportion. */
+  stretch: boolean;
+}
+export interface Para { id: string; style: string; text: string; spans: Span[]; image?: ParaImage }
 export interface ParaIn { id?: string | null; style: string; text: string; spans: Span[] }
 export interface FontInfo { family: string; hebrew: boolean; niqqud: boolean; taamim: boolean; builtin: boolean }
 export interface Match { part_id: string; par_id: string; start: number; end: number; context: string }

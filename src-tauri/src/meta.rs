@@ -24,6 +24,9 @@ pub struct PartMeta {
     pub hidden: bool,
     /// 0 = use the book's default for this kind of part.
     pub columns: u8,
+    /// A ready-made page (in memory of, dedication) built from a form.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<crate::pagetpl::PageTpl>,
 }
 
 impl Default for PartMeta {
@@ -36,6 +39,7 @@ impl Default for PartMeta {
             in_toc: true,
             hidden: false,
             columns: 0,
+            page: None,
         }
     }
 }

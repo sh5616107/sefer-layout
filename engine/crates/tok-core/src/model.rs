@@ -57,6 +57,30 @@ pub struct ImageAttachment {
     pub alignment: crate::styles::TextAlignment,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caption: Option<String>,
+    /// A picture on a page of its own, over the text block or the whole page.
+    #[serde(default, skip_serializing_if = "ImagePageFill::is_none")]
+    pub page_fill: ImagePageFill,
+    /// With `page_fill`: stretched to the exact area, not kept in proportion.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stretch: bool,
+}
+
+/// Where a picture on a page of its own goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ImagePageFill {
+    /// In the text, as wide as asked.
+    #[default]
+    None,
+    /// The text block, inside the margins.
+    Margins,
+    /// The whole page, to the edges (and into the bleed).
+    Page,
+}
+
+impl ImagePageFill {
+    pub fn is_none(&self) -> bool {
+        *self == ImagePageFill::None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]

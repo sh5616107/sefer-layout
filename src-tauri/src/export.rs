@@ -43,7 +43,7 @@ fn sanitize(s: &str) -> String {
     s.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect::<String>().trim().to_string()
 }
 
-fn options(b: &crate::book::Book, o: &ExportOpts) -> PdfExportOptions {
+fn options(b: &crate::book::Book, o: &ExportOpts, pages: &[tok_typeset::geometry::PageLayoutBox]) -> PdfExportOptions {
     let print = o.kind == "print";
     let c = b.pkg.manifest.created_at.clone();
     PdfExportOptions {
@@ -55,6 +55,14 @@ fn options(b: &crate::book::Book, o: &ExportOpts) -> PdfExportOptions {
         draw_page_numbers: false,
         creation_date: Some(c.clone()),
         mod_date: Some(c),
+        image_assets: b.pkg.image_assets().into_iter().map(|(k, v)| (k.to_string(), v.to_vec())).collect(),
+        // The frames and ornaments of ready-made pages, drawn for their size.
+        ornament_assets: pages
+            .iter()
+            .flat_map(|p| p.ornaments.iter())
+            .filter_map(|o| o.asset_path.as_ref())
+            .filter_map(|a| crate::pagetpl::svg_for(a).map(|s| (a.clone(), s)))
+            .collect(),
         ..Default::default()
     }
 }
@@ -64,7 +72,7 @@ pub async fn export_preflight(opts: ExportOpts, st: State<'_, AppState>) -> Resu
     let mut g = st.0.book.lock().map_err(|e| e.to_string())?;
     let b = g.as_mut().ok_or("אין ספר פתוח")?;
     let lay = b.layout.clone().ok_or("העימוד עדיין לא מוכן")?;
-    let report = PreflightEngine::evaluate(&b.root, &lay.pages, &b.engine.font_manager, &options(b, &opts));
+    let report = PreflightEngine::evaluate(&b.root, &lay.pages, &b.engine.font_manager, &options(b, &opts, &lay.pages));
     let blocking = lay.diags.iter().filter(|d| d.severity == "error" && d.status != "waived").count();
     let waivers_active = lay.diags.iter().filter(|d| d.status == "waived").count();
     let book_waivers = b.meta.waivers.iter().filter(|w| w.scope != "page").count();
@@ -100,7 +108,7 @@ pub async fn export_pdf(opts: ExportOpts, st: State<'_, AppState>) -> Result<Str
             }
         }
         let path = opts.path.clone().map(PathBuf::from).unwrap_or_else(|| default_path(b, &opts.kind));
-        let o = options(b, &opts);
+        let o = options(b, &opts, &lay.pages);
         let pages = lay.pages.clone();
         let fm = b.engine.font_manager.clone();
         drop(g);

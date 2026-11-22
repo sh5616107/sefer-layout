@@ -103,6 +103,7 @@ export function mountParts() {
     h("span", { class: "sep" }),
     h("button", { class: "tool", title: "הוספת הערת שוליים (Ctrl+Alt+F)", text: "הערה", onmousedown: keep, onclick: () => void insertFootnote() }),
     h("button", { class: "tool", title: "בחירת תו, ניקוד וטעמים", text: "תו", onmousedown: keep, onclick: () => openCharPicker() }),
+    h("button", { class: "tool", title: "הוספת תמונה (PNG או JPEG) אחרי הפסקה שבה הסמן", text: "תמונה", onmousedown: keep, onclick: () => void editor.insertImage() }),
     h("button", { class: "tool", title: "חיפוש והחלפה (Ctrl+H)", "aria-label": "חיפוש והחלפה", onclick: () => emit("find") }, icon("search", 16)),
     h("span", { class: "sep" }),
     h("button", { class: "tool", title: "הורד שורה מהפסקה: צמצום קל של הריווח בפסקה הזאת בלבד", text: "−שורה", onmousedown: keep, onclick: () => void fitPar(-1) }),
@@ -115,6 +116,13 @@ export function mountParts() {
   root.replaceChildren(tabs, body, textWrap);
   on("structure", draw);
   on("layout", draw);
+  on("layout", () => {
+    if (pendingJump && hasPage(pendingJump)) {
+      const id = pendingJump;
+      pendingJump = "";
+      if (S.part === id) goTo(pageOf(id));
+    }
+  });
   on("structure", () => (document.getElementById("word-count")!.textContent = wordsOfPart()));
   on("goto", syncCurrent);
   on("current", syncCurrent);
@@ -166,22 +174,38 @@ export async function reloadEditor() {
   await editor.load(S.part);
 }
 
+/** A part chosen before the layout gave it a page: jump there once it has one. */
+let pendingJump = "";
+
 export function selectPart(id: string, jump = true) {
   S.part = id;
-  if (jump) goTo(pageOf(id));
+  pendingJump = "";
+  if (jump) {
+    // A part with no page yet (just added) must not jump to the first page:
+    // the panel would follow that page back to the part it belongs to.
+    if (hasPage(id)) goTo(pageOf(id));
+    else pendingJump = id;
+  }
   draw();
   if (S.rightTab === "text" || S.mode === "writing") void editor.load(id);
   emit("part");
 }
 
+function hasPage(id: string): boolean {
+  return !!S.lay?.pages.some((p) => p.part_id === id && !p.blank);
+}
+
 async function addPart(kind: string) {
   const id = await mutate(call<string>("add_part", { kind, after: S.part }));
-  S.part = id;
+  selectPart(id);
+  // Open it for typing: a new part starts empty.
+  if (kind !== "blank" && S.mode !== "writing") setTab("text");
 }
 
 function syncCurrent() {
   const l = S.lay;
   if (!l) return;
+  if (pendingJump) return;
   const p = l.pages[S.current];
   if (p && p.part_id && p.part_id !== S.part && S.rightTab === "parts") {
     S.part = p.part_id;

@@ -10,6 +10,7 @@ mod files;
 mod fonts;
 mod layout;
 mod meta;
+mod pagetpl;
 mod proof;
 mod svg;
 
@@ -86,6 +87,13 @@ pub fn run() {
             cmds::structure,
             cmds::layout_info,
             cmds::page_svg,
+            cmds::insert_image,
+            cmds::page_tpl_catalog,
+            cmds::page_tpl_new,
+            cmds::set_page_tpl,
+            cmds::page_tpl_preview,
+            cmds::set_image,
+            cmds::image_data,
             cmds::part_paragraphs,
             cmds::replace_paragraphs,
             cmds::set_paragraph_style,
@@ -353,7 +361,7 @@ pub fn debug_diags(path: &std::path::Path) -> Result<Vec<String>, String> {
         let mut cache = svg::GlyphCache::default();
         for i in [0usize, 2, 3, 6] {
             if let Some(p) = lay.pages.get(i) {
-                let svg = svg::page_svg(p, &b.engine.font_manager, &mut cache);
+                let svg = svg::page_svg(p, &b.engine.font_manager, &mut cache, &b.pkg.assets);
                 let _ = std::fs::write(format!("{dir}/page{}.svg", i + 1), svg);
             }
         }
@@ -378,4 +386,68 @@ pub fn debug_bench(path: &std::path::Path) -> Result<Vec<String>, String> {
         .unwrap_or_default();
     let b = files::open_path(path, &catalog)?.book;
     Ok(layout::debug_timing(&b.root, &b.meta, &b.engine))
+}
+
+/// Lays out every ready-made page (each kind in its own look, and the first
+/// kind in every look) and writes them as one PDF, to check them by eye.
+pub fn debug_page_templates(out: &std::path::Path, size: &str) -> Result<usize, String> {
+    let inp: cmds::NewBookIn = serde_json::from_value(serde_json::json!({
+        "title": "בדיקה", "author": "", "kind": "iyun", "size": size,
+        "custom_w": null, "custom_h": null, "text": "טקסט", "docx": null, "docx_map": null
+    }))
+    .map_err(|e| e.to_string())?;
+    let mut b = cmds::build_new_book(&inp, tok_typeset::font::FontManager::default(), None);
+    let mut tpls: Vec<pagetpl::PageTpl> = pagetpl::KINDS.iter().map(|k| pagetpl::PageTpl::new(k.id)).collect();
+    for (look, _) in pagetpl::LOOKS {
+        let mut t = pagetpl::PageTpl::new("ilui");
+        t.look = look.to_string();
+        tpls.push(t);
+    }
+    b.root.sections.clear();
+    b.meta.parts.clear();
+    for t in tpls {
+        let sec = tok_core::model::SectionNode::new("דף", "page");
+        let mut pm = meta::PartMeta::for_kind("dedication");
+        pm.page = Some(t);
+        b.meta.parts.insert(sec.id.to_string(), pm);
+        b.root.sections.push(sec);
+    }
+    b.sync_meta();
+    let lay = b.relayout_now();
+    let o = tok_pdf::PdfExportOptions {
+        draw_page_numbers: false,
+        ornament_assets: lay
+            .pages
+            .iter()
+            .flat_map(|p| p.ornaments.iter())
+            .filter_map(|o| o.asset_path.clone())
+            .filter_map(|a| pagetpl::svg_for(&a).map(|s| (a, s)))
+            .collect(),
+        ..Default::default()
+    };
+    let bytes = tok_pdf::PdfPrePressEngine::export_pdf_with_fonts(&lay.pages, &o, &b.engine.font_manager).map_err(|e| e.to_string())?;
+    std::fs::write(out, bytes).map_err(|e| e.to_string())?;
+    let mut cache = svg::GlyphCache::default();
+    if std::env::var("TPL_DUMP").is_ok() {
+        for (i, p) in lay.pages.iter().enumerate() {
+            for f in &p.frames {
+                for l in &f.lines {
+                    let fam = l.glyphs.first().and_then(|g| l.font_of(g)).unwrap_or("").to_string();
+                    if fam.contains("Rashi") {
+                        let minx = l.glyphs.iter().map(|g| g.x).fold(f32::MAX, f32::min);
+                        let maxx = l.glyphs.iter().map(|g| g.x + g.width).fold(f32::MIN, f32::max);
+                        println!("p{i} frame x={:.1} w={:.1} line w={:.1} glyphs {:.1}..{:.1} n={} fam={fam}", f.rect.x, f.rect.width, l.width, minx, maxx, l.glyphs.len());
+                    }
+                }
+            }
+        }
+    }
+    let mut html = String::from("<!doctype html><meta charset=utf-8><body style='background:#888;display:flex;flex-wrap:wrap;gap:12px'>");
+    for (i, p) in lay.pages.iter().enumerate() {
+        let name = format!("p{i}.svg");
+        let _ = std::fs::write(out.with_file_name(&name), svg::page_svg(p, &b.engine.font_manager, &mut cache, &std::collections::HashMap::new()));
+        html.push_str(&format!("<img src='{name}' style='width:420px;background:#fff'>"));
+    }
+    let _ = std::fs::write(out.with_extension("html"), html);
+    Ok(lay.pages.len())
 }

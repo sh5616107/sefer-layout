@@ -252,7 +252,9 @@ fn keep_empty_pages(doc: &mut DocumentRoot, meta: &UiMeta) {
     }
     for sec in doc.sections.iter_mut() {
         let kind = meta.parts.get(&sec.id.to_string()).map(|p| p.kind.clone()).unwrap_or_default();
-        if !matches!(kind.as_str(), "copyright" | "blank") {
+        // The generated parts fill themselves. Every other part keeps at
+        // least its page, so a part just added can be seen and reached.
+        if matches!(kind.as_str(), "cover" | "toc") {
             continue;
         }
         // The back of the title page filled in its form: those lines, low on
@@ -267,7 +269,12 @@ fn keep_empty_pages(doc: &mut DocumentRoot, meta: &UiMeta) {
             }
             continue;
         }
-        if sec.flows.iter().flat_map(|f| f.paragraphs.iter()).any(|p| !p.text.trim().is_empty()) {
+        if sec
+            .flows
+            .iter()
+            .flat_map(|f| f.paragraphs.iter())
+            .any(|p| !p.text.trim().is_empty() || p.image.is_some() || p.ornament.is_some())
+        {
             continue;
         }
         if sec.main_flow_mut().is_none() {
@@ -390,6 +397,98 @@ fn apply_openings(doc: &mut DocumentRoot, meta: &UiMeta) {
             prev_heading = is_heading;
         }
     }
+}
+
+/// Shrinks pictures, keeping their proportions, to the width of their column
+/// and a little under the height of the text block: the page size, the
+/// margins or the columns may have changed since a picture was put in, and
+/// one taller than the page would never be placed.
+fn fit_images(doc: &mut DocumentRoot, content_w: f32, content_h: f32) {
+    for sec in doc.sections.iter_mut() {
+        let cols = sec.column_count.unwrap_or(1).max(1) as f32;
+        let gutter = sec.column_gutter_pt.unwrap_or(0.0);
+        let col_w = ((content_w - gutter * (cols - 1.0)) / cols).max(10.0);
+        let max_h = (content_h * 0.94).max(10.0);
+        for flow in sec.flows.iter_mut() {
+            // A picture on a page of its own takes up the whole column, starts
+            // a page, and the text after it starts the next one. Where it is
+            // drawn is set after the layout (`place_page_images`).
+            let mut break_next = false;
+            for p in flow.paragraphs.iter_mut() {
+                if std::mem::take(&mut break_next) {
+                    force_break_before(p);
+                }
+                if p.image.as_ref().is_some_and(|i| !i.page_fill.is_none()) {
+                    let img = p.image.as_mut().unwrap();
+                    img.width_pt = col_w;
+                    img.height_pt = max_h;
+                    force_break_before(p);
+                    break_next = true;
+                    continue;
+                }
+                let Some(img) = p.image.as_mut() else { continue };
+                let (w, h) = (img.width_pt.max(1.0), img.height_pt.max(1.0));
+                let s = (col_w / w).min(max_h / h).min(1.0);
+                img.width_pt = w * s;
+                img.height_pt = h * s;
+            }
+        }
+    }
+}
+
+fn force_break_before(p: &mut ParagraphNode) {
+    let o = p.overrides.get_or_insert_with(Default::default);
+    o.force_page_break_before = true;
+    o.page_break_mode = PageBreakMode::Page;
+}
+
+/// Bleed past the trim for a picture to the edges of the page: 3 mm, what
+/// printers ask for.
+const PAGE_IMAGE_BLEED: f32 = 8.5;
+
+/// Moves each picture on a page of its own over the text block or the whole
+/// page, stretched or kept in proportion and centred. Returns the pages
+/// holding one, which get no running head or page number.
+fn place_page_images(pages: &mut [PageLayoutBox], doc: &DocumentRoot, engine: &TypesettingEngine) -> HashSet<usize> {
+    let mut fills: HashMap<NodeId, (tok_core::model::ImagePageFill, bool)> = HashMap::new();
+    for p in doc.sections.iter().flat_map(|s| s.flows.iter()).flat_map(|f| f.paragraphs.iter()) {
+        if let Some(img) = p.image.as_ref().filter(|i| !i.page_fill.is_none()) {
+            fills.insert(p.id, (img.page_fill, img.stretch));
+        }
+    }
+    let mut out = HashSet::new();
+    if fills.is_empty() {
+        return out;
+    }
+    for (i, page) in pages.iter_mut().enumerate() {
+        let (pw, ph) = (page.dimensions.width, page.dimensions.height);
+        let content = engine.content_rect_for_side(if i % 2 == 0 { SpreadSide::Recto } else { SpreadSide::Verso });
+        for img in page.images.iter_mut() {
+            let Some(&(fill, stretch)) = img.paragraph_id.as_ref().and_then(|id| fills.get(id)) else { continue };
+            out.insert(i);
+            let area = match fill {
+                tok_core::model::ImagePageFill::Page => {
+                    PhysicalRect::new(-PAGE_IMAGE_BLEED, -PAGE_IMAGE_BLEED, pw + 2.0 * PAGE_IMAGE_BLEED, ph + 2.0 * PAGE_IMAGE_BLEED)
+                }
+                _ => content,
+            };
+            let rect = if stretch || img.intrinsic_width_px == 0 || img.intrinsic_height_px == 0 {
+                area
+            } else {
+                // In proportion: as large as fits the trimmed page (not the
+                // bleed), centred.
+                let fit = if fill == tok_core::model::ImagePageFill::Page { PhysicalRect::new(0.0, 0.0, pw, ph) } else { content };
+                let ratio = img.intrinsic_height_px as f32 / img.intrinsic_width_px as f32;
+                let w = fit.width.min(fit.height / ratio);
+                let h = w * ratio;
+                PhysicalRect::new(fit.x + (fit.width - w) / 2.0, fit.y + (fit.height - h) / 2.0, w, h)
+            };
+            img.rect = rect;
+            img.effective_dpi_x = if rect.width > 0.0 { img.intrinsic_width_px as f32 * 72.0 / rect.width } else { 0.0 };
+            img.effective_dpi_y = if rect.height > 0.0 { img.intrinsic_height_px as f32 * 72.0 / rect.height } else { 0.0 };
+        }
+    }
+    out
 }
 
 fn prepare(doc: &mut DocumentRoot, meta: &UiMeta) {
@@ -597,12 +696,14 @@ fn layout_once(
     let t0 = std::time::Instant::now();
     let mut doc = root.clone();
     prepare(&mut doc, meta);
+    crate::pagetpl::fill(&mut doc, meta, engine);
+    let content = engine.content_rect_for_side(SpreadSide::Recto);
+    fit_images(&mut doc, content.width, content.height);
     let fn_numbers = prepare_footnotes(&mut doc, meta, note_pages);
     let has_toc = doc
         .sections
         .iter()
         .any(|s| meta.parts.get(&s.id.to_string()).is_some_and(|p| p.kind == "toc"));
-    let content = engine.content_rect_for_side(SpreadSide::Recto);
 
     let mut headings = collect_headings(&doc, meta);
     // A trial starts from the page numbers of the layout it is tried on.
@@ -662,13 +763,15 @@ fn layout_once(
     settle_drop_caps(&mut pages, usize::from(meta.design.dropcap_lines.clamp(2, 5)));
     let raw_gap: Vec<f32> = pages.iter().map(column_gap).collect();
     balance_columns(&mut pages, &meta.page_fill);
+    crate::pagetpl::add_frames(&mut pages, &page_part, meta, engine);
 
     let page_first_par: Vec<Option<String>> = pages
         .iter()
         .map(|p| page_pars(p).first().map(|i| i.to_string()))
         .collect();
 
-    add_headers(&mut pages, &doc, meta, engine, &page_part, &labels, &headings);
+    let picture_pages = place_page_images(&mut pages, &doc, engine);
+    add_headers(&mut pages, &doc, meta, engine, &page_part, &labels, &headings, &picture_pages);
     let mut diags = diagnose(&pages, &doc, meta, engine, &page_part, &part_of_par, base.map(|b| b.diags.as_slice()));
     if !stable {
         diags.push(DiagItem {
@@ -1284,6 +1387,7 @@ fn add_headers(
     page_part: &[String],
     labels: &[String],
     headings: &[HeadingRef],
+    picture_pages: &HashSet<usize>,
 ) {
     let d: &Design = &meta.design;
     let Some(style) = doc.paragraph_styles.iter().find(|s| s.id == "header").cloned() else {
@@ -1340,7 +1444,8 @@ fn add_headers(
             .find(|s| s.id.to_string() == *part_id)
             .map(|s| s.name.clone())
             .unwrap_or_default();
-        let plain = matches!(pm.kind.as_str(), "cover" | "copyright" | "blank");
+        // A page that is all picture gets no running head and no number.
+        let plain = matches!(pm.kind.as_str(), "cover" | "copyright" | "blank") || pm.page.is_some() || picture_pages.contains(&i);
         let show_header = d.header_on && !plain && !pages[i].is_blank && (!opens_chapter || d.header_on_openers) && pm.kind != "toc";
         // `header_recto` is the right-hand page's head, `header_verso` the left's.
         let right_hand = recto != d.binding_right;
