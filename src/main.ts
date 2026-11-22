@@ -16,6 +16,8 @@ import { emit, goTo, Mode, on, refreshLayout, refreshStructure, S, saveNow, wire
 import { $, confirmBox, h, menu, modal, toast } from "./ui";
 import { setIcon } from "./icons";
 import { mountSplitters } from "./resize";
+import { checkOnStartup } from "./update";
+import { browseLibrary } from "./library";
 
 let mounted = false;
 
@@ -25,6 +27,7 @@ async function boot() {
   await wireBackendEvents();
   S.mode = (S.init.settings.mode as Mode) || "normal";
   wireGlobal();
+  checkOnStartup();
   const last = S.init.settings.last_book;
   const known = S.init.recents.find((r) => r.path === last);
   if (last && known?.exists) {
@@ -240,6 +243,7 @@ function fileMenu(anchor: HTMLElement) {
     { label: "", sep: true, onClick: () => {} },
     { label: "חיפוש והחלפה", hint: "Ctrl+H", onClick: () => findDialog() },
     { label: "פלטת פקודות", hint: "Ctrl+K", onClick: () => runCommandPalette() },
+    { label: "ספריית עיטורים ומסגרות…", onClick: () => browseLibrary() },
     { label: "", sep: true, onClick: () => {} },
     { label: "הגדרות", onClick: () => openSettings() },
     { label: "אודות", onClick: () => openAbout() },

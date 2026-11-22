@@ -54,6 +54,10 @@ pub struct DiagItem {
     /// points from the page's top left), for the page to mark it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mark: Option<[f32; 4]>,
+    /// How big the problem is, for sorting the worst first (a line wider
+    /// than its column: by how many points).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f32>,
 }
 
 #[derive(Default)]
@@ -135,7 +139,7 @@ fn fill_generated(
             let measure = |s: &str, size: f32| session.shape(s, size, true).0.total_width_pt;
             let dot_w = measure(".", d.body_size).max(0.5);
             let avail_full = content_w / f32::from(d.toc_columns.max(1));
-            for h in headings.iter().filter(|h| h.depth <= d.toc_depth) {
+            for h in headings.iter().filter(|h| h.depth <= d.toc_depth && !meta.toc_hidden.contains(&h.id)) {
                 let label = labels_by_par.get(&h.id).cloned().unwrap_or_default();
                 let title = meta
                     .toc_overrides
@@ -698,6 +702,7 @@ fn layout_once(
     prepare(&mut doc, meta);
     crate::pagetpl::fill(&mut doc, meta, engine);
     let content = engine.content_rect_for_side(SpreadSide::Recto);
+    crate::pagetpl::chapter_ornaments(&mut doc, meta, content.width);
     fit_images(&mut doc, content.width, content.height);
     let fn_numbers = prepare_footnotes(&mut doc, meta, note_pages);
     let has_toc = doc
@@ -716,6 +721,7 @@ fn layout_once(
         None => HashMap::new(),
     };
     fill_generated(&mut doc, meta, &headings, &labels_by_par, engine, content.width);
+    crate::pagetpl::frame_cover(&mut doc, meta, engine);
 
     let mut pages = engine.typeset_document(&doc);
     let mut stable = true;
@@ -745,6 +751,7 @@ fn layout_once(
                 break;
             }
             fill_generated(&mut doc, meta, &headings, &labels_by_par, engine, content.width);
+            crate::pagetpl::frame_cover(&mut doc, meta, engine);
             pages = engine.typeset_document(&doc);
             part_of_par = par_to_section(&doc);
             let r = assign_parts(&pages, &doc, meta, &part_of_par);
@@ -790,6 +797,7 @@ fn layout_once(
             waiver_reason: None,
             waiver_scope: None,
             mark: None,
+            size: None,
             fix: "none".into(),
         });
     }
@@ -1802,6 +1810,7 @@ fn diagnose(
                 waiver_reason: None,
                 waiver_scope: None,
                 mark: None,
+                size: None,
                 fix: fix.into(),
             });
         }
@@ -1865,6 +1874,7 @@ fn diagnose(
                         // Only text the user wrote can be tightened; the table of
                         // contents is set by the program.
                         fix: if line_over && !generated(pi) { "fit_line" } else { "none" }.into(),
+                        size: line_over.then_some(over_pt),
                     });
                 }
                 last_body = Some((pid, style));
@@ -1889,6 +1899,7 @@ fn diagnose(
                     waiver_reason: None,
                     waiver_scope: None,
                     mark: None,
+                    size: None,
                     fix: "page_break".into(),
                 });
             }
@@ -1989,6 +2000,7 @@ fn missing_glyphs(
                 waiver_reason: None,
                 waiver_scope: None,
                 mark: None,
+                size: None,
                 fix: "none".into(),
             });
         }

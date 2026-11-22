@@ -1,5 +1,6 @@
 import { call, Design, FontInfo } from "./api";
 import { coverForm } from "./editor";
+import { LibImg, libSlot } from "./library";
 import { hidePreview, showPreview } from "./pages";
 import { mutate, on, S } from "./state";
 import { $, debounce, h, kindNames, MM_PER, unitLabel, uniqueSvg } from "./ui";
@@ -585,7 +586,26 @@ function stepHeads(b: HTMLElement) {
       slider("רווח מתחת", 0, 40, 0.5, d.head_space_after[i], (v) => `${v} נק׳`, (v) => setNum("head_space_after", v, "רווח כותרת"), "נק׳"),
       toggle("לרוחב כל הטורים (טור אחד מעל הטקסט)", at(d.head_span, i === 0), (v) => setAt("head_span", false, v, "כותרת לרוחב העמוד")),
       i === 0 ? toggle("כל פרק מתחיל בעמוד חדש", d.chapter_new_page, (v) => setD({ chapter_new_page: v }, "פרק בעמוד חדש", true)) : null,
+      i === 0 ? chapterOrnament() : null,
     ),
+  );
+}
+
+/** An ornament from the library at every chapter opening, above or below the heading. */
+function chapterOrnament(): HTMLElement {
+  const st = S.st!;
+  const set = async (img: LibImg | null, pos?: string) => {
+    await mutate(call("set_chapter_ornament", { img, pos: pos ?? null }));
+    draw();
+  };
+  return h(
+    "div",
+    { class: "lib-slots" },
+    h("div", { class: "lbl", text: "עיטור בפתיחת כל פרק" }),
+    libSlot("עיטור", "ornament", st.chapter_orn, (img) => set(img)),
+    st.chapter_orn
+      ? segmented([["before", "מעל הכותרת"], ["after", "מתחת לכותרת"]], st.chapter_orn_pos || "before", (v) => void set(st.chapter_orn, v))
+      : null,
   );
 }
 

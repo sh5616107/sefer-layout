@@ -36,6 +36,8 @@ pub struct Settings {
     pub proof_divine_name: bool,
     pub recent_reasons: Vec<String>,
     pub shortcuts: std::collections::HashMap<String, String>,
+    /// The ornaments library: a folder of the user's own frames and ornaments.
+    pub ornament_dir: Option<String>,
 }
 
 impl Default for Settings {
@@ -53,6 +55,7 @@ impl Default for Settings {
             proof_divine_name: false,
             recent_reasons: Vec::new(),
             shortcuts: Default::default(),
+            ornament_dir: None,
         }
     }
 }

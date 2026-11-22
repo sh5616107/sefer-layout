@@ -96,6 +96,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, [contenteditabl
 .workspace { position: relative; display: grid; grid-template-columns: var(--parts-w, var(--parts-def)) minmax(0, 1fr) var(--design-w, var(--design-def)); min-height: 0; }
 .panel { background: var(--paper); padding: 10px; overflow: auto; min-height: 0; }
 .parts { border-left: 1px solid var(--line); } .design { border-right: 1px solid var(--line); }
+/* The tabs stay in reach however long the list or the text: only the tab's body scrolls. */
+.panel.parts { display: flex; flex-direction: column; overflow: hidden; }
+.panel.parts > .tabs { flex-shrink: 0; }
+.panel.parts > .tab-body { flex: 1; min-height: 0; overflow: auto; }
+.panel.parts > .text-tab > .ed-tools { position: sticky; top: 0; z-index: 2; background: var(--paper); }
 .statusbar { display: flex; gap: 16px; align-items: center; padding: 3px 12px; font-size: 12px; background: var(--paper-2); border-top: 1px solid var(--line); color: var(--muted); }
 .statusbar kbd { font-size: 11px; padding: 0 4px; }
 .layout-state { display: inline-flex; align-items: center; gap: 6px; }
@@ -188,6 +193,10 @@ body[data-mode="writing"] .writing { position: relative; display: grid; grid-tem
 .editor .gen-form .lbl { line-height: 1.4; }
 .editor .empty-state p { font-family: "Segoe UI", "Arial Hebrew", Arial, sans-serif; font-size: 13px; line-height: 1.5; }
 .toc-row { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; }
+.toc-edit { align-items: center; gap: 6px; }
+.toc-edit .toc-text { flex: 1; min-width: 0; padding: 2px 6px; }
+.toc-edit.off .toc-text { opacity: .5; text-decoration: line-through; }
+.toc-edit .muted.small { white-space: nowrap; }
 
 /* pages */
 .pages { position: relative; background: var(--canvas); overflow: auto; min-height: 0; }
@@ -447,3 +456,14 @@ body.resizing iframe, body.resizing .pages { pointer-events: none; }
 .tpl-area { min-height: 48px; }
 .tpl-foot { margin-top: 12px; }
 .tpl-offer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; margin-bottom: 8px; border: 1px dashed var(--line-strong); border-radius: var(--radius); }
+
+/* ornaments library */
+.lib-bar { flex-wrap: wrap; margin: 8px 0; }
+.lib-bar .field:not(.sel) { flex: 1; min-width: 140px; width: auto; }
+.lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; max-height: min(60vh, 560px); overflow: auto; padding: 2px; }
+.lib-item { display: flex; flex-direction: column; gap: 4px; align-items: stretch; padding: 4px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--card); min-width: 0; }
+.lib-item:hover { border-color: var(--accent); }
+.lib-item img { width: 100%; aspect-ratio: 3 / 4; object-fit: contain; background: #fff; }
+.lib-chip { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-slots { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.lib-slot { display: flex; align-items: center; gap: 8px; }

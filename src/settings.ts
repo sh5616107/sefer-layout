@@ -1,6 +1,8 @@
 import { call } from "./api";
 import { S } from "./state";
+import { getVersion } from "@tauri-apps/api/app";
 import { h, modal, unitLabel } from "./ui";
+import { checkNow } from "./update";
 
 export function openSettings() {
   const s = S.init!.settings;
@@ -49,13 +51,16 @@ export function shortcuts(): [string, string][] {
 
 export function openAbout() {
   const m = modal("אודות", { width: 520 });
+  const ver = h("span", { text: "" });
+  void getVersion().then((v) => (ver.textContent = v));
   m.body.append(
-    h("h3", { text: "עימוד ספרים" }),
+    h("h3", { text: "כתר הספר" }),
     h("p", { class: "para", text: "ממשק עימוד לספרי קודש, מבוסס על TypesetOK." }),
-    h("p", { class: "muted small", text: `גרסת המנוע: ${S.init?.engine_version ?? ""}` }),
+    h("p", { class: "muted small" }, "גרסה ", ver, ` · גרסת המנוע: ${S.init?.engine_version ?? ""}`),
+    h("div", { class: "row" }, h("button", { class: "pill", text: "בדוק עדכונים", onclick: () => checkNow() })),
     h("p", { class: "para small", text: "הממשק מופץ תחת הרישיון TOK-NCCL 1.2, עם קוד המקור המלא. הזכויות במנוע שייכות ל-TypesetOK ולבעלי הזכויות בו." }),
     h("p", { class: "para small" }, "קוד המקור של המנוע: ", h("a", { href: "https://github.com/TypesetOK/typesetok", target: "_blank", text: "github.com/TypesetOK/typesetok" })),
     h("p", { class: "para small", text: "גופנים מובנים: Frank Ruhl Libre, David Libre, Noto Serif Hebrew, Noto Rashi Hebrew, תחת רישיון SIL OFL." }),
-    h("p", { class: "muted small", text: "אין בתוכנה טלמטריה, חשבונות או שירותי ענן." }),
+    h("p", { class: "muted small", text: "אין בתוכנה טלמטריה, חשבונות או שירותי ענן. התוכנה פונה לרשת רק כדי לבדוק אם יש גרסה חדשה." }),
   );
 }

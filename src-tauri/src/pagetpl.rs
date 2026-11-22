@@ -10,10 +10,11 @@ use tok_core::model::{DocumentRoot, OrnamentPlacement, OrnamentRef, ParagraphNod
 use tok_core::spans::TextSpan;
 use tok_core::styles::{CharacterFormat, StylePatch, TextAlignment};
 use tok_typeset::engine::TypesettingEngine;
-use tok_typeset::geometry::{PageLayoutBox, PhysicalRect, PlacedOrnamentBox};
+use tok_typeset::geometry::{PageLayoutBox, PhysicalRect, PlacedImageBox, PlacedOrnamentBox};
 use tok_typeset::multi_flow::SpreadSide;
 
 use crate::design::mm_to_pt;
+use crate::library::LibImg;
 use crate::meta::UiMeta;
 
 // ------------------------------------------------------------------ model
@@ -34,11 +35,17 @@ pub struct TplLine {
 pub struct PageTpl {
     /// ilui | ilui_isha | ilui_zug | hakdasha | nedava
     pub kind: String,
-    /// classic | ornate | gate | soft | rules | none
+    /// classic | ornate | gate | soft | rules | none | img (`frame_img`)
     pub look: String,
-    /// ner | candle | crown | flourish | none
+    /// ner | candle | crown | flourish | none | img (`orn_img`)
     pub ornament: String,
     pub lines: Vec<TplLine>,
+    /// A frame from the ornaments library.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_img: Option<LibImg>,
+    /// An ornament from the ornaments library.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orn_img: Option<LibImg>,
 }
 
 impl Default for PageTpl {
@@ -55,6 +62,8 @@ impl PageTpl {
             look: k.look.into(),
             ornament: k.ornament.into(),
             lines: k.lines.iter().map(|l| TplLine { role: l.role.into(), text: l.text.into(), pre: l.pre.into(), suf: l.suf.into() }).collect(),
+            frame_img: None,
+            orn_img: None,
         }
     }
 }
@@ -272,8 +281,42 @@ fn styled(text: &str, role: &str, s: f32, side: f32, first: bool, idx: &mut Opti
     p
 }
 
+/// Height over width of a library picture.
+fn img_aspect(i: &LibImg) -> f32 {
+    if i.w_px == 0 {
+        1.0
+    } else {
+        i.h_px as f32 / i.w_px as f32
+    }
+}
+
+/// Where the ornament goes: "top" (over the lines), "name" (after the
+/// name, a divider) or "bottom".
+fn slot(t: &PageTpl) -> &'static str {
+    match t.ornament.as_str() {
+        "crown" => "top",
+        "flourish" => "name",
+        "ner" | "candle" => "bottom",
+        "img" => match t.orn_img.as_ref() {
+            // A wide, low picture reads as a divider.
+            Some(i) if img_aspect(i) < 0.34 => "name",
+            Some(_) => "bottom",
+            None => "",
+        },
+        _ => "",
+    }
+}
+
 /// Ornament size (width, height in pt) for a text block `w` wide.
-fn ornament_size(id: &str, w: f32, s: f32) -> (f32, f32) {
+fn ornament_size(t: &PageTpl, w: f32, s: f32) -> (f32, f32) {
+    let id = t.ornament.as_str();
+    if let (true, Some(i)) = (id == "img", t.orn_img.as_ref()) {
+        let a = img_aspect(i);
+        // Wide pictures as wide as a divider; tall ones kept to a modest height.
+        let fw = if a < 0.34 { 0.5 } else { (0.3 / a.max(0.5)).min(0.36) };
+        let width = (w * fw * s.clamp(0.6, 1.0)).max(12.0);
+        return (width, width * a);
+    }
     let (fw, aspect) = match id {
         "ner" => (0.34, 110.0 / 120.0),
         "candle" => (0.13, 130.0 / 60.0),
@@ -285,13 +328,20 @@ fn ornament_size(id: &str, w: f32, s: f32) -> (f32, f32) {
     (width, width * aspect)
 }
 
-fn ornament_par(id: &str, w: f32, s: f32, space: f32, idx: &mut Option<FractionalIndex>) -> ParagraphNode {
-    let (ow, oh) = ornament_size(id, w, s);
+fn ornament_par(t: &PageTpl, w: f32, s: f32, space: f32, idx: &mut Option<FractionalIndex>) -> ParagraphNode {
+    let id = t.ornament.as_str();
+    let (ow, oh) = ornament_size(t, w, s);
+    // A library picture: the engine places it as an ornament, and
+    // `add_frames` puts the picture in its place.
+    let asset = match (id, t.orn_img.as_ref()) {
+        ("img", Some(i)) => format!("{LIB}{}", i.asset),
+        _ => format!("tpl/orn/{id}"),
+    };
     let mut p = ParagraphNode::new(next_idx(idx), "copyright", "");
     p.style_patches.push(StylePatch { space_before_pt: Some(space), space_after_pt: Some(0.0), ..Default::default() });
     p.ornament = Some(OrnamentRef {
         ornament_id: id.into(),
-        asset_path: Some(format!("tpl/orn/{id}")),
+        asset_path: Some(asset),
         width_pt: ow,
         height_pt: oh,
         color: None,
@@ -304,9 +354,9 @@ fn ornament_par(id: &str, w: f32, s: f32, space: f32, idx: &mut Option<Fractiona
 fn build(t: &PageTpl, s: f32, side: f32, text_w: f32) -> Vec<ParagraphNode> {
     let mut idx = None;
     let mut out = Vec::new();
-    let orn = t.ornament.as_str();
-    if orn == "crown" {
-        out.push(ornament_par(orn, text_w, s, 0.0, &mut idx));
+    let at = slot(t);
+    if at == "top" {
+        out.push(ornament_par(t, text_w, s, 0.0, &mut idx));
     }
     let mut placed_flourish = false;
     for line in &t.lines {
@@ -336,8 +386,8 @@ fn build(t: &PageTpl, s: f32, side: f32, text_w: f32) -> Vec<ParagraphNode> {
             let nchars = p.text.chars().count();
             p.spans = tok_core::spans::normalize_spans(spans, nchars);
             out.push(p);
-            if orn == "flourish" && !placed_flourish {
-                out.push(ornament_par(orn, text_w, s, 6.0 * s, &mut idx));
+            if at == "name" && !placed_flourish {
+                out.push(ornament_par(t, text_w, s, 6.0 * s, &mut idx));
                 placed_flourish = true;
             }
             continue;
@@ -353,11 +403,11 @@ fn build(t: &PageTpl, s: f32, side: f32, text_w: f32) -> Vec<ParagraphNode> {
             out.push(p);
         }
     }
-    if orn == "flourish" && !placed_flourish {
-        out.push(ornament_par(orn, text_w, s, 14.0 * s, &mut idx));
+    if at == "name" && !placed_flourish {
+        out.push(ornament_par(t, text_w, s, 14.0 * s, &mut idx));
     }
-    if matches!(orn, "ner" | "candle") {
-        out.push(ornament_par(orn, text_w, s, 18.0 * s, &mut idx));
+    if at == "bottom" {
+        out.push(ornament_par(t, text_w, s, 18.0 * s, &mut idx));
     }
     out
 }
@@ -372,8 +422,13 @@ fn reach(meta: &UiMeta) -> f32 {
 }
 
 /// Room the frame's drawing takes inside it: (side, top, bottom), in pt.
-fn padding(look: &str, w: f32, h: f32) -> (f32, f32, f32) {
-    match look {
+fn padding(t: &PageTpl, w: f32, h: f32) -> (f32, f32, f32) {
+    match t.look.as_str() {
+        "img" => match t.frame_img.as_ref().and_then(|i| i.opening) {
+            // The picture's own empty middle, and a little air inside it.
+            Some([l, top, r, b]) => (l.max(1.0 - r) * w + 10.0, top * h + 12.0, (1.0 - b) * h + 12.0),
+            None => (0.12 * w, 0.12 * h, 0.12 * h),
+        },
         "classic" => (26.0, 30.0, 30.0),
         "ornate" => (34.0, 40.0, 40.0),
         "soft" => (30.0, 34.0, 34.0),
@@ -415,7 +470,7 @@ pub fn fill(doc: &mut DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine) {
     for i in 0..doc.sections.len() {
         let id = doc.sections[i].id.to_string();
         let Some(t) = meta.parts.get(&id).and_then(|m| m.page.clone()) else { continue };
-        let (pad_side, pad_top, pad_bottom) = padding(&t.look, frame.width, frame.height);
+        let (pad_side, pad_top, pad_bottom) = padding(&t, frame.width, frame.height);
         let side = (pad_side - e).max(0.0) + 6.0;
         let text_w = (content.width - 2.0 * side).max(40.0);
         let start = (pad_top - e).max(0.0);
@@ -478,8 +533,35 @@ pub fn add_frames(pages: &mut [PageLayoutBox], page_part: &[String], meta: &UiMe
         if p.is_blank {
             continue;
         }
-        let Some(t) = page_part.get(i).and_then(|id| meta.parts.get(id)).and_then(|m| m.page.as_ref()) else { continue };
-        if t.look == "none" {
+        let t = page_part.get(i).and_then(|id| meta.parts.get(id)).and_then(|m| m.page.as_ref());
+        // Library ornaments: the picture where the engine put the ornament.
+        let mut k = 0;
+        while k < p.ornaments.len() {
+            let Some(asset) = p.ornaments[k].asset_path.as_deref().and_then(|a| a.strip_prefix(LIB)).map(str::to_string) else {
+                k += 1;
+                continue;
+            };
+            let o = p.ornaments.remove(k);
+            let px = lib_px(meta, &asset);
+            p.images.push(picture(asset, o.rect, px));
+        }
+        // The title page's frame.
+        let is_cover = page_part.get(i).and_then(|id| meta.parts.get(id)).is_some_and(|m| m.kind == "cover");
+        if let (true, Some(im)) = (is_cover, meta.cover.frame.as_ref()) {
+            let side = if p.page_index % 2 == 0 { SpreadSide::Recto } else { SpreadSide::Verso };
+            let r = frame_rect(&engine.content_rect_for_side(side), e);
+            p.images.insert(0, picture(im.asset.clone(), r, (im.w_px, im.h_px)));
+            continue;
+        }
+        let Some(t) = t else { continue };
+        if let ("img", Some(im)) = (t.look.as_str(), t.frame_img.as_ref()) {
+            let side = if p.page_index % 2 == 0 { SpreadSide::Recto } else { SpreadSide::Verso };
+            let r = frame_rect(&engine.content_rect_for_side(side), e);
+            // First, so it is drawn under any other picture on the page.
+            p.images.insert(0, picture(im.asset.clone(), r, (im.w_px, im.h_px)));
+            continue;
+        }
+        if t.look == "none" || t.look == "img" {
             continue;
         }
         let side = if p.page_index % 2 == 0 { SpreadSide::Recto } else { SpreadSide::Verso };
@@ -493,6 +575,166 @@ pub fn add_frames(pages: &mut [PageLayoutBox], page_part: &[String], meta: &UiMe
                 color: tok_core::styles::Color::Rgb { r: 0.0, g: 0.0, b: 0.0 },
             },
         );
+    }
+}
+
+/// Prefix of an ornament's asset path that stands for a library picture.
+const LIB: &str = "lib/";
+
+/// Pixel size of a library picture the book uses, wherever it is used.
+fn lib_px(meta: &UiMeta, asset: &str) -> (u32, u32) {
+    let tpl = meta.parts.values().filter_map(|m| m.page.as_ref()).flat_map(|t| [t.frame_img.as_ref(), t.orn_img.as_ref()]);
+    tpl.chain([meta.cover.frame.as_ref(), meta.cover.ornament.as_ref(), meta.chapter_orn.as_ref()])
+        .flatten()
+        .find(|i| i.asset == asset)
+        .map_or((0, 0), |i| (i.w_px, i.h_px))
+}
+
+/// A library picture as an ornament the engine places (see `add_frames`).
+fn lib_ornament(i: &LibImg, width: f32, placement: OrnamentPlacement) -> OrnamentRef {
+    OrnamentRef {
+        ornament_id: "img".into(),
+        asset_path: Some(format!("{LIB}{}", i.asset)),
+        width_pt: width,
+        height_pt: width * img_aspect(i),
+        color: None,
+        placement,
+    }
+}
+
+/// An ornament at every chapter opening (heading 1), above or below it.
+/// Wide, low pictures are set as dividers; others are kept small.
+pub fn chapter_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f32) {
+    let Some(img) = meta.chapter_orn.as_ref() else { return };
+    let cols = f32::from(meta.design.columns.max(1));
+    let span = meta.design.head_span.first().copied().unwrap_or(true);
+    let w = if span { content_w } else { content_w / cols };
+    let a = img_aspect(img);
+    let width = if a < 0.34 { w * 0.45 } else { (w * 0.12 / a.max(0.3)).clamp(24.0, w * 0.4) };
+    let place = if meta.chapter_orn_pos == "after" { OrnamentPlacement::AfterParagraph } else { OrnamentPlacement::BeforeParagraph };
+    for sec in doc.sections.iter_mut() {
+        let pm = meta.parts.get(&sec.id.to_string());
+        if pm.is_some_and(|m| m.page.is_some() || matches!(m.kind.as_str(), "cover" | "toc" | "copyright" | "blank")) {
+            continue;
+        }
+        let Some(flow) = sec.main_flow_mut() else { continue };
+        for p in flow.paragraphs.iter_mut() {
+            if p.style_id == "h1" && p.ornament.is_none() && p.image.is_none() && !p.text.trim().is_empty() {
+                p.ornament = Some(lib_ornament(img, width, place));
+            }
+        }
+    }
+}
+
+/// The title page with a library frame and ornament: the ornament under the
+/// title, and the lines brought inside the frame's opening (indented from
+/// its sides, the space between them cut if they do not fit, and centered
+/// between its top and bottom).
+pub fn frame_cover(doc: &mut DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine) {
+    let c = &meta.cover;
+    if c.frame.is_none() && c.ornament.is_none() {
+        return;
+    }
+    let Some(i) = doc.sections.iter().position(|s| meta.parts.get(&s.id.to_string()).is_some_and(|m| m.kind == "cover")) else { return };
+    let content = engine.content_rect_for_side(SpreadSide::Recto);
+    let Some(flow) = doc.sections[i].main_flow() else { return };
+    let mut pars = flow.paragraphs.clone();
+    if pars.is_empty() {
+        return;
+    }
+    if let Some(o) = c.ornament.as_ref() {
+        let a = img_aspect(o);
+        let width = if a < 0.34 { content.width * 0.5 } else { (content.width * 0.3 / a.max(0.5)).min(content.width * 0.4) };
+        let at = pars.iter().rposition(|p| p.style_id == "cover-title" || p.style_id == "cover-sub").map_or(0, |k| k + 1);
+        let mut p = ParagraphNode::new(FractionalIndex::initial(), "cover-sub", "");
+        p.style_patches.push(StylePatch { space_before_pt: Some(18.0), space_after_pt: Some(0.0), ..Default::default() });
+        p.ornament = Some(lib_ornament(o, width, OrnamentPlacement::AfterParagraph));
+        pars.insert(at, p);
+    }
+    if let Some(f) = c.frame.as_ref() {
+        let e = reach(meta);
+        let frame = frame_rect(&content, e);
+        let tpl = PageTpl { look: "img".into(), frame_img: Some(f.clone()), ..PageTpl::default() };
+        let (pad_side, pad_top, pad_bottom) = padding(&tpl, frame.width, frame.height);
+        let side = (pad_side - e).max(0.0) + 6.0;
+        let start = (pad_top - e).max(0.0);
+        let avail = (frame.height - pad_top - pad_bottom).max(40.0);
+        let base: Vec<f32> = pars
+            .iter()
+            .map(|p| {
+                p.style_patches.iter().rev().find_map(|s| s.space_before_pt).unwrap_or_else(|| {
+                    doc.paragraph_styles.iter().find(|s| s.id == p.style_id).map_or(0.0, |s| s.space_before_pt)
+                })
+            })
+            .collect();
+        let shaped = |k: f32| -> Vec<ParagraphNode> {
+            pars.iter()
+                .zip(&base)
+                .enumerate()
+                .map(|(n, (p, b))| {
+                    let mut p = p.clone();
+                    p.style_patches.push(StylePatch {
+                        indent_start_pt: Some(side),
+                        indent_end_pt: Some(side),
+                        space_before_pt: Some(if n == 0 { 0.0 } else { b * k }),
+                        ..Default::default()
+                    });
+                    p
+                })
+                .collect()
+        };
+        let mut used = None;
+        let mut out = shaped(1.0);
+        for k in [1.0, 0.7, 0.45, 0.25, 0.1, 0.0] {
+            out = shaped(k);
+            let mut mini = doc.clone();
+            let mut sec = mini.sections[i].clone();
+            if let Some(fl) = sec.main_flow_mut() {
+                fl.paragraphs = out.clone();
+            }
+            sec.flows.retain(|f| f.flow_type == tok_core::model::FlowType::Main);
+            mini.sections = vec![sec];
+            let Some((top, bottom, n)) = measure(engine, &mini, &content) else { break };
+            used = Some((top, bottom));
+            if n <= 1 && bottom - top <= avail {
+                break;
+            }
+        }
+        if let Some((top, bottom)) = used {
+            let push = start + ((avail - (bottom - top)) / 2.0).max(0.0) - top;
+            if push > 1.0 {
+                let mut spacer = ParagraphNode::new(FractionalIndex::initial(), "cover-sub", "\u{200B}");
+                spacer.style_patches.push(StylePatch {
+                    line_height_pt: Some(push),
+                    font_size_pt: Some(2.0),
+                    space_before_pt: Some(0.0),
+                    space_after_pt: Some(0.0),
+                    ..Default::default()
+                });
+                out.insert(0, spacer);
+            }
+        }
+        pars = out;
+    }
+    let mut idx = None;
+    for p in pars.iter_mut() {
+        p.index = next_idx(&mut idx);
+    }
+    if let Some(fl) = doc.sections[i].main_flow_mut() {
+        fl.paragraphs = pars;
+    }
+}
+
+fn picture(asset: String, rect: PhysicalRect, (w_px, h_px): (u32, u32)) -> PlacedImageBox {
+    let dpi = |px: u32, pt: f32| if pt > 0.0 { px as f32 / (pt / 72.0) } else { 0.0 };
+    PlacedImageBox {
+        asset_path: asset,
+        intrinsic_width_px: w_px,
+        intrinsic_height_px: h_px,
+        effective_dpi_x: dpi(w_px, rect.width),
+        effective_dpi_y: dpi(h_px, rect.height),
+        rect,
+        paragraph_id: None,
     }
 }
 

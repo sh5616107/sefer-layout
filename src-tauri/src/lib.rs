@@ -9,6 +9,7 @@ mod export;
 mod files;
 mod fonts;
 mod layout;
+mod library;
 mod meta;
 mod pagetpl;
 mod proof;
@@ -37,15 +38,31 @@ pub struct Inner {
 
 pub struct AppState(pub Arc<Inner>);
 
+/// Until 0.0.1 the app was called "typeset-ui" and kept its settings, recent
+/// books and font list under another folder. Copy them over once.
+fn migrate_old_data(dir: &std::path::Path) {
+    let Some(old) = dir.parent().map(|p| p.join("local.typeset-ui.app")) else { return };
+    if dir.exists() || !old.is_dir() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(dir);
+    for name in ["settings.json", "fonts.json"] {
+        let _ = std::fs::copy(old.join(name), dir.join(name));
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             use tauri::Manager;
             let dir = app
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("typeset-ui"));
+            migrate_old_data(&dir);
             let _ = std::fs::create_dir_all(&dir);
             let settings = files::load_settings(&dir);
             let cached: Vec<fonts::FontEntry> = std::fs::read_to_string(dir.join("fonts.json"))
@@ -127,6 +144,11 @@ pub fn run() {
             cmds::caret_box,
             cmds::hit_text,
             cmds::set_page_break,
+            cmds::set_toc_entry,
+            library::library_scan,
+            library::library_pick_dir,
+            library::library_use,
+            cmds::set_chapter_ornament,
             cmds::fit_paragraph,
             cmds::reset_paragraph_fit,
             cmds::paragraph_fits,

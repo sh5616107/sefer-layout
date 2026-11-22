@@ -6,9 +6,14 @@
 import { call } from "./api";
 import { mutate, S } from "./state";
 import { confirmBox, debounce, h } from "./ui";
+import { LibImg, openLibrary } from "./library";
 
 export interface TplLine { role: string; text: string; pre: string; suf: string }
-export interface PageTpl { kind: string; look: string; ornament: string; lines: TplLine[] }
+export interface PageTpl {
+  kind: string; look: string; ornament: string; lines: TplLine[];
+  /** A frame and an ornament from the ornaments library ("img"). */
+  frame_img?: LibImg | null; orn_img?: LibImg | null;
+}
 interface Catalog {
   kinds: { id: string; name: string; lines: { role: string; label: string }[] }[];
   looks: [string, string][];
@@ -78,6 +83,7 @@ export function dedicationForm(partId: string, tpl: PageTpl, onTextMode: () => v
   }
 
   function drawOrnaments() {
+    const lib = t.ornament === "img" && t.orn_img;
     ornRow.replaceChildren(
       ...cat!.ornaments.map(([id, name]) =>
         h("button", {
@@ -90,6 +96,23 @@ export function dedicationForm(partId: string, tpl: PageTpl, onTextMode: () => v
             changed();
           },
         }),
+      ),
+      h(
+        "button",
+        {
+          class: "chip lib-chip" + (lib ? " on" : ""),
+          disabled: ro,
+          title: lib ? `מהספרייה: ${t.orn_img!.name}. לחץ להחלפה` : "עיטור מתיקיית העיטורים שלך",
+          onclick: async () => {
+            const img = await openLibrary("ornament");
+            if (!img) return;
+            t.orn_img = img;
+            t.ornament = "img";
+            drawOrnaments();
+            changed();
+          },
+        },
+        lib ? `מהספרייה: ${t.orn_img!.name}` : "מהספרייה…",
       ),
     );
   }
@@ -114,13 +137,34 @@ export function dedicationForm(partId: string, tpl: PageTpl, onTextMode: () => v
           h("span", { class: "small", text: name }),
         ),
       ),
+      h(
+        "button",
+        {
+          class: "tpl-look" + (t.look === "img" ? " on" : ""),
+          dataset: { look: "img" },
+          title: t.frame_img ? `מהספרייה: ${t.frame_img.name}. לחץ להחלפה` : "מסגרת מתיקיית העיטורים שלך",
+          disabled: ro,
+          onclick: async () => {
+            const img = await openLibrary("frame");
+            if (!img) return;
+            t.frame_img = img;
+            t.look = "img";
+            drawLooks();
+            save();
+            void drawThumbs();
+          },
+        },
+        h("div", { class: "tpl-thumb" }, h("span", { class: "muted", text: t.frame_img ? "…" : "+" })),
+        h("span", { class: "small ellipsis", text: t.frame_img ? t.frame_img.name : "מהספרייה…" }),
+      ),
     );
   }
 
   /** Small pages of each frame with the current lines, one after another. */
   async function drawThumbs() {
     const my = ++thumbSeq;
-    for (const [id, name] of cat!.looks) {
+    const looks: [string, string][] = [...cat!.looks, ...(t.frame_img ? ([["img", t.frame_img.name]] as [string, string][]) : [])];
+    for (const [id, name] of looks) {
       if (my !== thumbSeq || !root.isConnected) return;
       const svg = await call<string>("page_tpl_preview", { tpl: { ...t, look: id } }).catch(() => "");
       if (my !== thumbSeq) return;

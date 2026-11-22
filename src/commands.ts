@@ -2,6 +2,7 @@ import { call, Design } from "./api";
 import { findDialog } from "./find";
 import { openExport } from "./export";
 import { openProof } from "./proof";
+import { browseLibrary } from "./library";
 import { openSettings, openAbout } from "./settings";
 import { editor } from "./editor";
 import { selectPart, setTab } from "./parts";
@@ -51,6 +52,7 @@ function commands(): Cmd[] {
     { label: "גופן הטקסט", words: "גופן", hint: "הגדרה", run: () => openField("גופן הטקסט") },
     { label: "חיפוש והחלפה", words: "חפש החלף", hint: "Ctrl+H", run: () => findDialog() },
     { label: "הגהה", words: "הגהה בדיקה איות", hint: "F7", run: () => openProof() },
+    { label: "ספריית עיטורים ומסגרות", words: "ספרייה עיטור עיטורים מסגרת מסגרות קישוט תמונה", run: () => browseLibrary() },
     { label: "ייצוא", words: "ייצוא pdf דפוס הגהה", hint: "Ctrl+E", run: () => openExport() },
     { label: "שגיאות", words: "שגיאות התראות", hint: "F8", run: () => { S.leftPanel = "errors"; emit("panel"); } },
     { label: "תצוגת פריסה כפולה", words: "פריסה כפולה שני עמודים", run: () => setView("spread") },

@@ -58,7 +58,7 @@ function render(root: HTMLElement) {
     h(
       "div",
       { class: "start-inner" },
-      h("h1", { class: "start-title", text: "עימוד ספרים" }),
+      h("h1", { class: "start-title", text: "כתר הספר" }),
       h("p", { class: "muted center", text: "עימוד ספרי קודש, בלי חשבון ובלי חיבור לרשת" }),
       h(
         "div",

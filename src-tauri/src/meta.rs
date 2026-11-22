@@ -78,6 +78,12 @@ pub struct Cover {
     /// The back of the title page: the author's details, "all rights
     /// reserved" and so on. One paragraph per line; an empty line is space.
     pub back: String,
+    /// A frame around the title page, from the ornaments library.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<crate::library::LibImg>,
+    /// An ornament under the title, from the ornaments library.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ornament: Option<crate::library::LibImg>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -131,7 +137,10 @@ pub struct UiMeta {
     /// Pages in the last accepted layout, for the "before and after" notices.
     pub last_page_count: usize,
     pub last_page: usize,
+    /// Text of a table of contents line typed by the user, by heading id.
     pub toc_overrides: HashMap<String, String>,
+    /// Headings left out of the table of contents by hand.
+    pub toc_hidden: Vec<String>,
     /// Paragraph tightness, by paragraph id: negative tightens (to lose a
     /// line), positive loosens (to gain one). One step = `layout::TIGHT_STEP`.
     pub par_tight: HashMap<String, i8>,
@@ -142,6 +151,10 @@ pub struct UiMeta {
     /// Pages (by their first paragraph) whose short columns may take as much
     /// extra space between lines and paragraphs as needed to end evenly.
     pub page_fill: Vec<String>,
+    /// An ornament at every chapter opening (each heading 1), from the
+    /// ornaments library, "before" or "after" the heading.
+    pub chapter_orn: Option<crate::library::LibImg>,
+    pub chapter_orn_pos: String,
 }
 
 impl Default for UiMeta {
@@ -161,9 +174,12 @@ impl Default for UiMeta {
             last_page_count: 0,
             last_page: 0,
             toc_overrides: HashMap::new(),
+            toc_hidden: Vec::new(),
             par_tight: HashMap::new(),
             par_space: HashMap::new(),
             page_fill: Vec::new(),
+            chapter_orn: None,
+            chapter_orn_pos: "before".into(),
         }
     }
 }

@@ -5,6 +5,8 @@ export interface Settings {
   recents: unknown[]; last_book: string | null; mode: string; parts_width: number; design_width: number;
   unit: string; reading_size: number; personal_dictionary: string[]; proof_spelling: boolean;
   proof_divine_name: boolean; recent_reasons: string[]; shortcuts: Record<string, string>;
+  /** The ornaments library folder. */
+  ornament_dir: string | null;
 }
 export interface InitInfo { settings: Settings; recents: Recent[]; engine_version: string; fonts_ready: number }
 
@@ -15,7 +17,11 @@ export interface PartMeta {
   page?: import("./dedication").PageTpl;
 }
 export interface Part extends PartMeta { id: string; name: string; words: number; paragraphs: number; headings: Heading[] }
-export interface Cover { title: string; subtitle: string; author: string; place: string; year: string; back: string }
+export interface Cover {
+  title: string; subtitle: string; author: string; place: string; year: string; back: string;
+  /** A frame and an ornament for the title page, from the ornaments library. */
+  frame?: import("./library").LibImg | null; ornament?: import("./library").LibImg | null;
+}
 export interface Notice { kind: string; text: string }
 export interface StyleInfo { id: string; name: string; base: boolean; size: number; font: string }
 export interface Waiver { id: string; code: string; scope: string; reason: string; created: string; anchor_paragraph: string | null; part_id: string | null }
@@ -38,6 +44,10 @@ export interface Structure {
   can_undo: boolean; can_redo: boolean; undo_label: string | null; redo_label: string | null; undo_list: string[];
   gen: number; parts: Part[]; cover: Cover; notices: Notice[]; steps_done: string[]; template: string;
   styles: StyleInfo[]; design: Design; waivers: Waiver[]; templates: [string, string, string][];
+  /** Table of contents lines typed by hand, and the ones left out, by heading id. */
+  toc_overrides: Record<string, string>; toc_hidden: string[];
+  /** The ornament at every chapter opening, and "before" or "after" the heading. */
+  chapter_orn: import("./library").LibImg | null; chapter_orn_pos: string;
 }
 
 export interface PageInfo { index: number; label: string; part_id: string; width: number; height: number; blank: boolean; errors: number; warnings: number }
@@ -48,6 +58,8 @@ export interface Diag {
   status: "open" | "waived" | "recheck"; waiver_reason: string | null; waiver_scope: string | null; fix: string;
   /** The spot on the page (x, y, width, height in points from its top left). */
   mark?: [number, number, number, number];
+  /** How big the problem is (a too-wide line: by how many points), for sorting. */
+  size?: number;
 }
 export interface LayoutInfo {
   ready: boolean; gen: number; current_gen: number; pages: PageInfo[]; headings: HeadingRef[]; diags: Diag[]; stable: boolean; ms: number; note_labels: Record<string, string>;

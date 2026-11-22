@@ -1055,6 +1055,56 @@ impl PdfPrePressEngine {
         let origin_y = page_boxes.trim_box[1];
         let page_h = p_box.dimensions.height;
 
+        // Pictures and drawings first, under the text: a frame (a scanned
+        // border with a white middle) must not hide the lines set inside it.
+        // Draw placed raster images using emitted XObject resources
+        for placed_img in &p_box.images {
+            if let Some((res_name, _)) = image_xobjects.get(&placed_img.asset_path) {
+                let w = placed_img.rect.width.max(1.0);
+                let h = placed_img.rect.height.max(1.0);
+                let pdf_x = origin_x + placed_img.rect.x;
+                let pdf_y = origin_y + (page_h - (placed_img.rect.y + h));
+                content
+                    .save_state()
+                    .transform([w, 0.0, 0.0, h, pdf_x, pdf_y])
+                    .x_object(Name(res_name.as_bytes()))
+                    .restore_state();
+            }
+        }
+
+        // Compile and emit placed vector ornaments (custom asset SVG or built-in sacred preset)
+        for orn in &p_box.ornaments {
+            let custom_svg = orn.asset_path.as_ref().and_then(|ap| {
+                let norm = ap.trim_start_matches('/').trim_start_matches("assets/");
+                ornament_assets
+                    .get(ap)
+                    .or_else(|| ornament_assets.get(norm))
+                    .or_else(|| ornament_assets.get(&format!("ornaments/{}", norm)))
+                    .map(String::as_str)
+            });
+            let svg_opt = custom_svg.or_else(|| BuiltinOrnaments::get_svg(&orn.ornament_id));
+            if let Some(svg) = svg_opt {
+                let w = orn.rect.width.max(1.0);
+                let h = orn.rect.height.max(1.0);
+                let pdf_x = origin_x + orn.rect.x;
+                let pdf_y = origin_y + (page_h - (orn.rect.y + h));
+                let _ = SvgVectorCompiler::compile_into_content(
+                    svg,
+                    pdf_x,
+                    pdf_y,
+                    w,
+                    h,
+                    &orn.color,
+                    color_profile,
+                    spot_colors,
+                    &mut content,
+                );
+            }
+        }
+
+        // A drawing may leave its own color set: the text starts again in black.
+        content.set_fill_cmyk(0.0, 0.0, 0.0, 1.0);
+
         // Draw vertical column separator rules computed by the layout engine
         for &(x1, y1, x2, y2) in &p_box.column_rules {
             content.set_line_width(0.5);
@@ -1276,51 +1326,6 @@ impl PdfPrePressEngine {
                     }
                     content.end_text();
                 }
-            }
-        }
-
-        // Draw placed raster images using emitted XObject resources
-        for placed_img in &p_box.images {
-            if let Some((res_name, _)) = image_xobjects.get(&placed_img.asset_path) {
-                let w = placed_img.rect.width.max(1.0);
-                let h = placed_img.rect.height.max(1.0);
-                let pdf_x = origin_x + placed_img.rect.x;
-                let pdf_y = origin_y + (page_h - (placed_img.rect.y + h));
-                content
-                    .save_state()
-                    .transform([w, 0.0, 0.0, h, pdf_x, pdf_y])
-                    .x_object(Name(res_name.as_bytes()))
-                    .restore_state();
-            }
-        }
-
-        // Compile and emit placed vector ornaments (custom asset SVG or built-in sacred preset)
-        for orn in &p_box.ornaments {
-            let custom_svg = orn.asset_path.as_ref().and_then(|ap| {
-                let norm = ap.trim_start_matches('/').trim_start_matches("assets/");
-                ornament_assets
-                    .get(ap)
-                    .or_else(|| ornament_assets.get(norm))
-                    .or_else(|| ornament_assets.get(&format!("ornaments/{}", norm)))
-                    .map(String::as_str)
-            });
-            let svg_opt = custom_svg.or_else(|| BuiltinOrnaments::get_svg(&orn.ornament_id));
-            if let Some(svg) = svg_opt {
-                let w = orn.rect.width.max(1.0);
-                let h = orn.rect.height.max(1.0);
-                let pdf_x = origin_x + orn.rect.x;
-                let pdf_y = origin_y + (page_h - (orn.rect.y + h));
-                let _ = SvgVectorCompiler::compile_into_content(
-                    svg,
-                    pdf_x,
-                    pdf_y,
-                    w,
-                    h,
-                    &orn.color,
-                    color_profile,
-                    spot_colors,
-                    &mut content,
-                );
             }
         }
 
@@ -1988,6 +1993,7 @@ mod tests {
             color_index: 1,
             underline: true,
             italic: false,
+            fake_bold: false,
         };
         let line = LineBox {
             line_index: 0,

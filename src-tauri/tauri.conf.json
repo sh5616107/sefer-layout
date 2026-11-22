@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "typeset-ui",
-  "version": "0.1.0",
-  "identifier": "local.typeset-ui.app",
+  "productName": "כתר הספר",
+  "version": "0.0.1",
+  "identifier": "com.keterhasefer.app",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "עימוד ספרים",
+        "title": "כתר הספר",
         "width": 1280,
         "height": 720,
         "maximized": true,
@@ -26,7 +26,37 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"]
-  }
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico"
+    ],
+    "createUpdaterArtifacts": true,
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "Hebrew",
+          "English"
+        ]
+      }
+    },
+    "shortDescription": "עימוד ספרי קודש",
+    "publisher": "כתר הספר"
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDMyRkFBQTBGNzdDRjJENkQKUldSdExjOTNENnI2TXJ3SmZoS2NsN0F5MDVjNzN6bUxEdzFpTnU5QXZQcFIyNDFscVAySVFnclIK",
+      "endpoints": [
+        "https://github.com/sh5616107/keter-hasefer/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
+  "mainBinaryName": "keter-hasefer"
 }

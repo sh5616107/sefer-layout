@@ -2,6 +2,7 @@ import { call, Para, ParaImage, ParaIn, Part, Span } from "./api";
 import { emit, goTo, mutate, S } from "./state";
 import { confirmBox, debounce, h, menu, toast } from "./ui";
 import { dedicationForm, offerTemplates } from "./dedication";
+import { libSlot } from "./library";
 
 /** Text of the book in editable blocks. Each paragraph is its own editable
  * block so a structural change is always an explicit command to the engine. */
@@ -157,6 +158,24 @@ export function coverForm(): HTMLElement {
   for (const [k, label] of fields) {
     form.append(h("label", { class: "lbl", text: label }, h("input", { class: "field", name: k, value: c[k], oninput: save, "aria-label": label })));
   }
+  // A frame and an ornament from the ornaments library, redrawn in place
+  // (the fields above keep their own state).
+  const lib = h("div", { class: "lib-slots" });
+  const drawLib = () => {
+    const cv = S.st!.cover;
+    const set = async (patch: Partial<typeof cv>) => {
+      save.flush();
+      await mutate(call("set_cover", { cover: { ...S.st!.cover, ...patch } }));
+      drawLib();
+    };
+    lib.replaceChildren(
+      h("div", { class: "lbl", text: "מהספרייה" }),
+      libSlot("מסגרת", "frame", cv.frame, (img) => set({ frame: img })),
+      libSlot("עיטור", "ornament", cv.ornament, (img) => set({ ornament: img })),
+    );
+  };
+  drawLib();
+  form.append(lib);
   return form;
 }
 
@@ -308,22 +327,57 @@ export class Editor {
     this.el.querySelector<HTMLElement>(`.blk[data-id="${ids[0]}"] .blk-text`)?.focus();
   }
 
+  /** The table of contents: built from the headings, and each line can be
+   * retyped by hand or left out. */
   private renderToc(_part: Part) {
     const hs = S.lay?.headings.filter((x) => x.depth <= S.st!.design.toc_depth) ?? [];
+    const ro = !!S.st?.readonly;
+    const row = (x: (typeof hs)[number]) => {
+      const own = () => S.st?.toc_overrides?.[x.id];
+      const out = () => !!S.st?.toc_hidden?.includes(x.id);
+      const input = h("input", { class: "field toc-text", value: own() ?? x.text, placeholder: x.text, "aria-label": `שורת תוכן: ${x.text}`, disabled: ro }) as HTMLInputElement;
+      const shown = h("input", { type: "checkbox", checked: !out(), disabled: ro, title: "מופיע בתוכן העניינים" }) as HTMLInputElement;
+      const reset = h("button", { class: "link small", text: "מקור", title: "החזר לטקסט של הכותרת" });
+      const el = h(
+        "div",
+        { class: "toc-row toc-edit", style: { paddingInlineStart: `${(x.depth - 1) * 16}px` } },
+        shown,
+        input,
+        reset,
+        h("span", { class: "muted small", text: `עמ׳ ${S.lay?.pages[x.page]?.label || x.page + 1}` }),
+      );
+      const sync = () => {
+        reset.hidden = own() === undefined;
+        el.classList.toggle("off", out());
+      };
+      const save = async (text: string | null) => {
+        const t = text?.trim();
+        await mutate(call("set_toc_entry", { parId: x.id, text: t && t !== x.text ? t : null, hidden: !shown.checked }));
+        sync();
+      };
+      input.addEventListener("change", () => void save(input.value));
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") input.blur();
+        if (e.key === "Escape") {
+          input.value = own() ?? x.text;
+          input.blur();
+        }
+      });
+      shown.addEventListener("change", () => void save(own() ?? null));
+      reset.addEventListener("click", () => {
+        input.value = x.text;
+        void save(null);
+      });
+      sync();
+      return el;
+    };
     this.el.replaceChildren(
       h(
         "div",
         { class: "gen-form" },
         h("h3", { text: "תוכן עניינים" }),
-        h("p", { class: "muted", text: "נבנה אוטומטית מהכותרות של הספר. את העומק והמראה משנים בפאנל העיצוב, בשלב ״תוכן״." }),
-        ...hs.map((x) =>
-          h(
-            "div",
-            { class: "toc-row", style: { paddingInlineStart: `${(x.depth - 1) * 16}px` } },
-            h("span", { class: "ellipsis", text: x.text }),
-            h("span", { class: "muted small", text: `עמ׳ ${S.lay?.pages[x.page]?.label || x.page + 1}` }),
-          ),
-        ),
+        h("p", { class: "muted", text: "נבנה אוטומטית מהכותרות של הספר. אפשר לשנות כאן את הנוסח של כל שורה או להוציא אותה מהתוכן; הכותרת בגוף הספר לא משתנה. את העומק והמראה משנים בפאנל העיצוב, בשלב ״תוכן״." }),
+        ...hs.map(row),
         !hs.length ? h("p", { class: "muted", text: "עדיין אין כותרות בספר. סמן פסקה ככותרת כדי שתופיע כאן." }) : null,
       ),
     );
@@ -335,13 +389,13 @@ export class Editor {
 
   /** Asks for a picture file and puts it after the paragraph at the caret
    * (or at the end of the part). */
-  async insertImage() {
+  async insertImage(file?: string) {
     if (S.st?.readonly) return void toast("הספר פתוח לקריאה בלבד", { error: true });
     const part = S.st?.parts.find((p) => p.id === this.partId);
     if (!part || ["cover", "toc", "copyright"].includes(part.kind)) return void toast("בחר חלק עם טקסט כדי להוסיף בו תמונה");
     if (part.page) return void toast("בדף מוכן אין מקום לתמונה. עבור לטקסט חופשי כדי להוסיף תמונה.");
     await this.flushAll();
-    const path = await call<string | null>("pick_file", { title: "בחירת תמונה", exts: ["png", "jpg", "jpeg"] });
+    const path = file ?? (await call<string | null>("pick_file", { title: "בחירת תמונה", exts: ["png", "jpg", "jpeg"] }));
     if (!path) return;
     const cur = this.currentBlock();
     const after = cur && this.el.contains(cur) ? cur.dataset.id ?? null : null;

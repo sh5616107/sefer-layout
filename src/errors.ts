@@ -81,15 +81,25 @@ function draw() {
   if (group === "type") {
     const by = new Map<string, Diag[]>();
     for (const d of list) by.set(d.code, [...(by.get(d.code) ?? []), d]);
-    for (const [, items] of by) {
+    for (const [code, items] of by) {
+      // A size to sort by (how far a line sticks out): the worst first.
+      if (items.some((d) => d.size !== undefined)) items.sort((a, b) => (b.size ?? 0) - (a.size ?? 0) || a.page - b.page);
+      const nFix = items.filter(fixable).length;
       root.append(
         h(
           "div",
           { class: "grp-head" },
           h("span", { class: "strong", text: `${items[0].title} (${items.length})` }),
-          items.some((d) => d.status === "open") && items.length > 1
-            ? h("button", { class: "link", text: "אשר את כולן", onclick: () => waiveDialog(items.filter((d) => d.status !== "waived")) })
-            : null,
+          h(
+            "span",
+            { class: "row grp-acts" },
+            nFix > 1 && !fixAll
+              ? h("button", { class: "link", text: "תקן את כולן", title: `תיקון אוטומטי של ${nFix} הבעיות מהסוג הזה`, onclick: () => void runFixAll(code) })
+              : null,
+            items.some((d) => d.status === "open") && items.length > 1
+              ? h("button", { class: "link", text: "אשר את כולן", onclick: () => waiveDialog(items.filter((d) => d.status !== "waived")) })
+              : null,
+          ),
         ),
         ...items.map(item),
       );
@@ -217,8 +227,9 @@ function fixAllRow(n: number): HTMLElement | null {
   );
 }
 
-/** Fixes every problem that has an automatic fix, page after page. */
-async function runFixAll() {
+/** Fixes every problem that has an automatic fix (or only those of one
+ * kind), page after page. */
+async function runFixAll(code?: string) {
   if (fixAll) return;
   fixAll = { text: "מתחיל…" };
   draw();
@@ -228,7 +239,7 @@ async function runFixAll() {
     if (S.leftPanel === "errors") draw();
   });
   try {
-    const r = await call<{ fixed: number; failed: number; left: string[]; stopped: boolean }>("fix_all");
+    const r = await call<{ fixed: number; failed: number; left: string[]; stopped: boolean }>("fix_all", { code: code ?? null });
     if (r.fixed) await mutate(Promise.resolve(r));
     const parts = [`תוקנו ${r.fixed} בעיות`];
     if (r.failed) parts.push(`ל-${r.failed} לא נמצא תיקון קל (עמודים ${r.left.join(", ")})`);

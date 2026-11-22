@@ -522,6 +522,10 @@ pub struct Structure {
     design: Design,
     waivers: Vec<Waiver>,
     templates: Vec<(String, String, String)>,
+    toc_overrides: std::collections::HashMap<String, String>,
+    toc_hidden: Vec<String>,
+    chapter_orn: Option<crate::library::LibImg>,
+    chapter_orn_pos: String,
 }
 
 const BASE_STYLES: &[&str] = &["body", "opening", "h1", "h2", "h3", "h4", "quote", "note"];
@@ -595,6 +599,10 @@ pub fn structure(st: State<'_, AppState>) -> Res<Structure> {
             design: b.meta.design.clone(),
             waivers: b.meta.waivers.clone(),
             templates: TEMPLATES.iter().map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())).collect(),
+            toc_overrides: b.meta.toc_overrides.clone(),
+            toc_hidden: b.meta.toc_hidden.clone(),
+            chapter_orn: b.meta.chapter_orn.clone(),
+            chapter_orn_pos: b.meta.chapter_orn_pos.clone(),
         })
     })
 }
@@ -1159,7 +1167,12 @@ pub fn set_page_tpl(
 /// margins, as SVG, for the form's gallery.
 #[tauri::command]
 pub fn page_tpl_preview(tpl: crate::pagetpl::PageTpl, st: State<'_, AppState>) -> Res<String> {
-    let (mut root, mut meta, engine) = with_book(&st, |b| Ok((b.root.clone(), b.meta.clone(), b.engine.clone())))?;
+    // The library pictures it uses, as the book keeps them.
+    let wanted: Vec<String> = [tpl.frame_img.as_ref(), tpl.orn_img.as_ref()].into_iter().flatten().map(|i| i.asset.clone()).collect();
+    let (mut root, mut meta, engine, assets) = with_book(&st, |b| {
+        let assets: HashMap<String, Vec<u8>> = wanted.iter().filter_map(|a| b.pkg.assets.get(a).map(|v| (a.clone(), v.clone()))).collect();
+        Ok((b.root.clone(), b.meta.clone(), b.engine.clone(), assets))
+    })?;
     let sec = SectionNode::new("תצוגה", "page");
     let mut pm = PartMeta::for_kind("dedication");
     pm.page = Some(tpl);
@@ -1168,7 +1181,7 @@ pub fn page_tpl_preview(tpl: crate::pagetpl::PageTpl, st: State<'_, AppState>) -
     let lay = compute_layout(&root, &meta, &engine, 0);
     let page = lay.pages.iter().find(|p| !p.is_blank).ok_or("אין עמוד")?;
     let mut cache = st.0.glyphs.lock().unwrap();
-    Ok(crate::svg::page_svg(page, &engine.font_manager, &mut cache, &HashMap::new()))
+    Ok(crate::svg::page_svg(page, &engine.font_manager, &mut cache, &assets))
 }
 
 // ------------------------------------------------------------------ parts
@@ -1390,6 +1403,23 @@ pub fn set_cover(cover: Cover, app: AppHandle, st: State<'_, AppState>) -> Res<(
     with_book(&st, |b| {
         b.edit("עריכת שער", |_, meta| {
             meta.cover = cover;
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+/// The ornament at every chapter opening (None takes it away), and where it
+/// goes: "before" or "after" the heading.
+#[tauri::command]
+pub fn set_chapter_ornament(img: Option<crate::library::LibImg>, pos: Option<String>, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        b.edit("עיטור בפתיחת פרק", |_, meta| {
+            meta.chapter_orn = img;
+            if let Some(p) = pos {
+                meta.chapter_orn_pos = p;
+            }
         });
         Ok(())
     })?;
@@ -1814,6 +1844,31 @@ pub fn set_page_break(part_id: String, par_id: String, on: bool, app: AppHandle,
 }
 
 
+/// Sets a table of contents line by hand: its own text (None or empty goes
+/// back to the heading's text) and whether it is left out.
+#[tauri::command]
+pub fn set_toc_entry(par_id: String, text: Option<String>, hidden: bool, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        b.edit("עריכת תוכן העניינים", |_, meta| {
+            match text.as_deref().map(str::trim) {
+                Some(t) if !t.is_empty() => {
+                    meta.toc_overrides.insert(par_id.clone(), t.to_string());
+                }
+                _ => {
+                    meta.toc_overrides.remove(&par_id);
+                }
+            }
+            meta.toc_hidden.retain(|x| *x != par_id);
+            if hidden {
+                meta.toc_hidden.push(par_id.clone());
+            }
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
 // ----------------------------------------------------------------- footnotes
 
 /// Ids of the footnotes the section's text refers to.
@@ -2153,7 +2208,8 @@ pub fn stop_fix_all() {
 /// column. Each fix is checked on the book as it stands after the ones before
 /// it. Reports progress as "fix-all-progress".
 #[tauri::command]
-pub async fn fix_all(app: AppHandle, st: State<'_, AppState>) -> Res<FixAllResult> {
+/// With `code`, only the problems of that kind.
+pub async fn fix_all(code: Option<String>, app: AppHandle, st: State<'_, AppState>) -> Res<FixAllResult> {
     FIX_ALL_STOP.store(false, Ordering::SeqCst);
     let mut tried: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut res = FixAllResult { fixed: 0, failed: 0, left: Vec::new(), stopped: false };
@@ -2170,6 +2226,7 @@ pub async fn fix_all(app: AppHandle, st: State<'_, AppState>) -> Res<FixAllResul
                 .diags
                 .iter()
                 .filter(|d| d.status != "waived" && (d.fix == "balance" || d.fix == "fit_line") && !tried.contains(&fix_key(d)))
+                .filter(|d| code.as_ref().is_none_or(|c| *c == d.code))
                 .collect();
             open.sort_by_key(|d| d.page);
             let total_left = open.len();
@@ -2288,5 +2345,110 @@ mod page_image_tests {
             // Text before and after it on other pages.
             assert!(pi > 0 && pi + 1 < lay.pages.len(), "text before and after the picture page");
         }
+    }
+}
+
+#[cfg(test)]
+mod library_page_tests {
+    use super::*;
+    use crate::library::LibImg;
+
+    fn new_book(text: &str) -> Book {
+        let inp: NewBookIn = serde_json::from_value(serde_json::json!({
+            "title": "שם הספר", "author": "המחבר", "kind": "iyun", "size": "17x24",
+            "custom_w": null, "custom_h": null, "text": text, "docx": null, "docx_map": null
+        }))
+        .unwrap();
+        build_new_book(&inp, tok_typeset::font::FontManager::default(), None)
+    }
+
+    /// The title page in a library frame, with an ornament under the title.
+    #[test]
+    fn cover_in_a_library_frame() {
+        let mut b = new_book("שורה ראשונה");
+        b.meta.cover.title = "שם הספר".into();
+        b.meta.cover.author = "המחבר".into();
+        b.meta.cover.place = "ירושלים".into();
+        b.meta.cover.frame = Some(LibImg { asset: "images/f.jpg".into(), w_px: 780, h_px: 1000, opening: Some([0.15, 0.15, 0.85, 0.85]), name: "f".into() });
+        b.meta.cover.ornament = Some(LibImg { asset: "images/o.png".into(), w_px: 400, h_px: 80, opening: None, name: "o".into() });
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let cover_id = b.meta.parts.iter().find(|(_, m)| m.kind == "cover").map(|(k, _)| k.clone()).expect("a cover");
+        let first = b.root.sections.iter().position(|s| s.id.to_string() == cover_id).unwrap();
+        let page = lay.pages.iter().filter(|p| !p.is_blank).nth(first).expect("cover page");
+        assert_eq!(page.images.first().map(|i| i.asset_path.as_str()), Some("images/f.jpg"));
+        let fr = page.images[0].rect;
+        let orn = page.images.iter().find(|i| i.asset_path == "images/o.png").expect("ornament");
+        assert!((orn.rect.height / orn.rect.width - 0.2).abs() < 0.01);
+        let (top, bottom) = (fr.y + fr.height * 0.15, fr.y + fr.height * 0.85);
+        let mut n = 0;
+        for f in &page.frames {
+            for l in f.lines.iter().filter(|l| !l.glyphs.is_empty()) {
+                let y = f.rect.y + l.baseline_y;
+                n += 1;
+                assert!(y > top && y < bottom + 2.0, "line at {y} outside {top}..{bottom}");
+            }
+        }
+        assert!(n >= 3, "title, author and place ({n})");
+    }
+
+    /// Every chapter heading gets the ornament above it.
+    #[test]
+    fn ornament_at_each_chapter() {
+        let mut b = new_book("פרק א
+טקסט של הפרק הראשון
+פרק ב
+טקסט של הפרק השני");
+        let body = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 4)).expect("text");
+        body.paragraphs[0].style_id = "h1".into();
+        body.paragraphs[2].style_id = "h1".into();
+        b.meta.chapter_orn = Some(LibImg { asset: "images/c.png".into(), w_px: 300, h_px: 60, opening: None, name: "c".into() });
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let imgs: Vec<_> = lay.pages.iter().flat_map(|p| p.images.iter()).filter(|i| i.asset_path == "images/c.png").collect();
+        assert_eq!(imgs.len(), 2, "one per chapter");
+        assert!(lay.pages.iter().all(|p| p.ornaments.iter().all(|o| !o.asset_path.as_deref().unwrap_or("").starts_with("lib/"))));
+    }
+
+    /// A dedication page with a frame and an ornament from the library: the
+    /// frame is a picture under the page, the ornament a picture where the
+    /// engine placed it, and the lines sit inside the frame's opening.
+    #[test]
+    fn library_frame_and_ornament() {
+        let inp: NewBookIn = serde_json::from_value(serde_json::json!({
+            "title": "בדיקה", "author": "", "kind": "iyun", "size": "17x24",
+            "custom_w": null, "custom_h": null, "text": "שורה", "docx": null, "docx_map": null
+        }))
+        .unwrap();
+        let b = build_new_book(&inp, tok_typeset::font::FontManager::default(), None);
+        let mut root = b.root.clone();
+        let mut meta = b.meta.clone();
+        let sec = SectionNode::new("הקדשה", "page");
+        let mut pm = PartMeta::for_kind("dedication");
+        let mut tpl = crate::pagetpl::PageTpl::default();
+        tpl.look = "img".into();
+        tpl.frame_img = Some(LibImg { asset: "images/f.jpg".into(), w_px: 780, h_px: 1000, opening: Some([0.2, 0.2, 0.8, 0.8]), name: "f".into() });
+        tpl.ornament = "img".into();
+        tpl.orn_img = Some(LibImg { asset: "images/o.png".into(), w_px: 300, h_px: 300, opening: None, name: "o".into() });
+        pm.page = Some(tpl);
+        meta.parts = HashMap::from([(sec.id.to_string(), pm)]);
+        root.sections = vec![sec];
+        let lay = compute_layout(&root, &meta, &b.engine, 0);
+        let page = lay.pages.iter().find(|p| !p.is_blank).expect("a page");
+        assert!(page.ornaments.iter().all(|o| !o.asset_path.as_deref().unwrap_or("").starts_with("lib/")), "{:?}", page.ornaments);
+        assert_eq!(page.images.first().map(|i| i.asset_path.as_str()), Some("images/f.jpg"), "frame first");
+        let frame = page.images[0].rect;
+        let orn = page.images.iter().find(|i| i.asset_path == "images/o.png").expect("ornament placed");
+        assert!((orn.rect.width - orn.rect.height).abs() < 0.5, "square ornament stays square: {:?}", orn.rect);
+        let inner = (frame.x + frame.width * 0.2, frame.y + frame.height * 0.2, frame.x + frame.width * 0.8, frame.y + frame.height * 0.8);
+        let n: usize = page.frames.iter().map(|f| f.lines.iter().filter(|l| !l.glyphs.is_empty()).count()).sum();
+        assert!(n >= 3, "the lines are set ({n})");
+        for f in &page.frames {
+            for l in f.lines.iter().filter(|l| !l.glyphs.is_empty()) {
+                let y = f.rect.y + l.baseline_y;
+                assert!(y > inner.1 && y < inner.3 + 2.0, "line at {y} outside the opening {inner:?}");
+            }
+        }
+        assert!(orn.rect.y > inner.1 && orn.rect.y + orn.rect.height < inner.3 + 2.0, "ornament inside: {:?}", orn.rect);
     }
 }
