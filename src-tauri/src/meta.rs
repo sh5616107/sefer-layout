@@ -155,6 +155,12 @@ pub struct UiMeta {
     /// ornaments library, "before" or "after" the heading.
     pub chapter_orn: Option<crate::library::LibImg>,
     pub chapter_orn_pos: String,
+    /// Its width, in percent of the heading's width (0: chosen by its shape).
+    #[serde(default)]
+    pub chapter_orn_size: f32,
+    /// Space between it and the heading, in points.
+    #[serde(default)]
+    pub chapter_orn_gap: f32,
 }
 
 impl Default for UiMeta {
@@ -180,6 +186,8 @@ impl Default for UiMeta {
             page_fill: Vec::new(),
             chapter_orn: None,
             chapter_orn_pos: "before".into(),
+            chapter_orn_size: 0.0,
+            chapter_orn_gap: 0.0,
         }
     }
 }

@@ -543,7 +543,7 @@ pub fn add_frames(pages: &mut [PageLayoutBox], page_part: &[String], meta: &UiMe
             };
             let o = p.ornaments.remove(k);
             let px = lib_px(meta, &asset);
-            p.images.push(picture(asset, o.rect, px));
+            p.images.push(picture(asset, gapped(&o.ornament_id, o.rect), px));
         }
         // The title page's frame.
         let is_cover = page_part.get(i).and_then(|id| meta.parts.get(id)).is_some_and(|m| m.kind == "cover");
@@ -581,6 +581,20 @@ pub fn add_frames(pages: &mut [PageLayoutBox], page_part: &[String], meta: &UiMe
 /// Prefix of an ornament's asset path that stands for a library picture.
 const LIB: &str = "lib/";
 
+/// The picture's place in the room kept for an ornament with space to its
+/// heading ("img:<gap>:top" keeps the space above the picture, ":bottom"
+/// below it).
+fn gapped(id: &str, mut r: PhysicalRect) -> PhysicalRect {
+    let mut it = id.split(':');
+    let (Some("img"), Some(g), Some(side)) = (it.next(), it.next().and_then(|g| g.parse::<f32>().ok()), it.next()) else { return r };
+    let g = g.min(r.height - 1.0).max(0.0);
+    if side == "top" {
+        r.y += g;
+    }
+    r.height -= g;
+    r
+}
+
 /// Pixel size of a library picture the book uses, wherever it is used.
 fn lib_px(meta: &UiMeta, asset: &str) -> (u32, u32) {
     let tpl = meta.parts.values().filter_map(|m| m.page.as_ref()).flat_map(|t| [t.frame_img.as_ref(), t.orn_img.as_ref()]);
@@ -610,8 +624,23 @@ pub fn chapter_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f32) 
     let span = meta.design.head_span.first().copied().unwrap_or(true);
     let w = if span { content_w } else { content_w / cols };
     let a = img_aspect(img);
-    let width = if a < 0.34 { w * 0.45 } else { (w * 0.12 / a.max(0.3)).clamp(24.0, w * 0.4) };
-    let place = if meta.chapter_orn_pos == "after" { OrnamentPlacement::AfterParagraph } else { OrnamentPlacement::BeforeParagraph };
+    let width = if meta.chapter_orn_size > 0.0 {
+        w * (meta.chapter_orn_size / 100.0).min(1.0)
+    } else if a < 0.34 {
+        w * 0.45
+    } else {
+        (w * 0.12 / a.max(0.3)).clamp(24.0, w * 0.4)
+    };
+    let after = meta.chapter_orn_pos == "after";
+    let place = if after { OrnamentPlacement::AfterParagraph } else { OrnamentPlacement::BeforeParagraph };
+    // The space to the heading goes into the room the engine keeps for the
+    // ornament; `add_frames` takes it off the picture again (see `gapped`).
+    let gap = meta.chapter_orn_gap.max(0.0);
+    let mut orn = lib_ornament(img, width, place);
+    if gap > 0.0 {
+        orn.height_pt += gap;
+        orn.ornament_id = format!("img:{gap}:{}", if after { "top" } else { "bottom" });
+    }
     for sec in doc.sections.iter_mut() {
         let pm = meta.parts.get(&sec.id.to_string());
         if pm.is_some_and(|m| m.page.is_some() || matches!(m.kind.as_str(), "cover" | "toc" | "copyright" | "blank")) {
@@ -620,7 +649,7 @@ pub fn chapter_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f32) 
         let Some(flow) = sec.main_flow_mut() else { continue };
         for p in flow.paragraphs.iter_mut() {
             if p.style_id == "h1" && p.ornament.is_none() && p.image.is_none() && !p.text.trim().is_empty() {
-                p.ornament = Some(lib_ornament(img, width, place));
+                p.ornament = Some(orn.clone());
             }
         }
     }

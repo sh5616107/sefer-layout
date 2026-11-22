@@ -594,17 +594,28 @@ function stepHeads(b: HTMLElement) {
 /** An ornament from the library at every chapter opening, above or below the heading. */
 function chapterOrnament(): HTMLElement {
   const st = S.st!;
-  const set = async (img: LibImg | null, pos?: string) => {
-    await mutate(call("set_chapter_ornament", { img, pos: pos ?? null }));
-    draw();
+  const set = async (img: LibImg | null, more: { pos?: string; size?: number; gap?: number } = {}, redraw = true) => {
+    await mutate(call("set_chapter_ornament", { img, pos: more.pos ?? null, size: more.size ?? null, gap: more.gap ?? null }));
+    if (redraw) draw();
   };
+  // Sliders send their value once the hand rests, without redrawing the step
+  // (which would take the slider from under the mouse).
+  const later = debounce((more: { size?: number; gap?: number }) => void set(S.st!.chapter_orn, more, false), 350);
+  const auto = !st.chapter_orn_size;
   return h(
     "div",
     { class: "lib-slots" },
     h("div", { class: "lbl", text: "עיטור בפתיחת כל פרק" }),
     libSlot("עיטור", "ornament", st.chapter_orn, (img) => set(img)),
     st.chapter_orn
-      ? segmented([["before", "מעל הכותרת"], ["after", "מתחת לכותרת"]], st.chapter_orn_pos || "before", (v) => void set(st.chapter_orn, v))
+      ? segmented([["before", "מעל הכותרת"], ["after", "מתחת לכותרת"]], st.chapter_orn_pos || "before", (v) => void set(st.chapter_orn, { pos: v }))
+      : null,
+    st.chapter_orn ? toggle("גודל אוטומטי לפי צורת העיטור", auto, (v) => void set(st.chapter_orn, { size: v ? 0 : 40 })) : null,
+    st.chapter_orn && !auto
+      ? slider("רוחב העיטור", 5, 100, 1, st.chapter_orn_size, (v) => `${v}%`, (v) => later({ size: v }), "% מרוחב הכותרת")
+      : null,
+    st.chapter_orn
+      ? slider("רווח בין העיטור לכותרת", 0, 48, 1, st.chapter_orn_gap || 0, (v) => `${v} נק׳`, (v) => later({ gap: v }), "נק׳")
       : null,
   );
 }

@@ -533,10 +533,40 @@ export class Editor {
   }
 
   private styleMenu(blk: HTMLElement, anchor: HTMLElement) {
-    menu(
-      anchor,
-      (S.st?.styles ?? []).map((s) => ({ label: s.name, hint: s.base ? "" : "מותאם", onClick: () => void this.setStyle(blk, s.id) })),
-    );
+    const ro = !!S.st?.readonly;
+    const style = blk.dataset.style ?? "body";
+    const empty = !blk.dataset.image && !readText(blk.querySelector(".blk-text") as HTMLElement).text;
+    menu(anchor, [
+      ...(S.st?.styles ?? []).map((s) => ({ label: s.name, hint: s.base ? "" : "מותאם", onClick: () => void this.setStyle(blk, s.id) })),
+      { label: "", sep: true, onClick: () => {} },
+      { label: "מחק את הפסקה", disabled: ro, onClick: () => void this.deleteBlock(blk) },
+      ...(empty
+        ? [{ label: `מחק את כל הפסקאות הריקות בסגנון ״${this.styleName(style)}״ בספר`, disabled: ro, onClick: () => void this.deleteEmptyOfStyle(style) }]
+        : []),
+    ]);
+  }
+
+  /** Deletes a whole paragraph (or picture), whatever is in it. */
+  private async deleteBlock(blk: HTMLElement) {
+    await this.flushAll();
+    const near = (blk.previousElementSibling ?? blk.nextElementSibling) as HTMLElement | null;
+    this.dirty.delete(blk.dataset.id!);
+    await mutate(call("replace_paragraphs", { partId: this.partId, remove: [blk.dataset.id], after: null, new: [], label: "מחיקת פסקה" }));
+    blk.remove();
+    const t = near?.querySelector(".blk-text") as HTMLElement | null;
+    if (t) {
+      t.focus();
+      setCaret(t, "end");
+    }
+    toast("הפסקה נמחקה", { action: "בטל", onAction: () => emit("undo-request") });
+  }
+
+  /** Deletes every empty paragraph of a style in the book. */
+  private async deleteEmptyOfStyle(style: string) {
+    await this.flushAll();
+    const n = await mutate(call<number>("delete_empty_paragraphs", { style }));
+    await this.load(this.partId);
+    toast(n ? `נמחקו ${n.toLocaleString("he-IL")} פסקאות ריקות` : "לא נמצאו פסקאות ריקות בסגנון הזה", n ? { action: "בטל", onAction: () => emit("undo-request") } : undefined);
   }
 
   async setStyle(blk: HTMLElement, style: string) {
@@ -621,15 +651,15 @@ export class Editor {
     } else if (e.key === "Backspace" && this.atEdge(text, "start") && blk.previousElementSibling) {
       e.preventDefault();
       const prev = blk.previousElementSibling as HTMLElement;
-      // A picture is not merged into: an empty paragraph after it just goes.
-      if (prev.dataset.image) {
-        if (!readText(text).text) await this.dropEmpty(blk, prev);
-        return;
-      }
+      // An empty paragraph just goes (after a picture too, which is not merged into).
+      if (!readText(text).text) return void (await this.dropEmpty(blk, prev));
+      if (prev.dataset.image) return;
       await this.merge(prev, blk);
     } else if (e.key === "Delete" && this.atEdge(text, "end") && blk.nextElementSibling) {
       e.preventDefault();
       const next = blk.nextElementSibling as HTMLElement;
+      // An empty paragraph goes, and the next one keeps its own style.
+      if (!readText(text).text) return void (await this.dropEmpty(blk, next, true));
       if (next.dataset.image) return;
       await this.merge(blk, next);
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -638,15 +668,15 @@ export class Editor {
   }
 
   /** Removes an empty paragraph and moves the caret to the nearest text. */
-  private async dropEmpty(blk: HTMLElement, near: HTMLElement) {
+  private async dropEmpty(blk: HTMLElement, near: HTMLElement, forward = false) {
     this.dirty.delete(blk.dataset.id!);
     await mutate(call("replace_paragraphs", { partId: this.partId, remove: [blk.dataset.id], after: null, new: [], label: "מחיקת פסקה" }));
-    const target = this.textSibling(near, false) ?? this.textSibling(near, true);
+    const target = near.dataset.image ? this.textSibling(near, forward) ?? this.textSibling(near, !forward) : near;
     blk.remove();
     if (target) {
       const t = target.querySelector(".blk-text") as HTMLElement;
       t.focus();
-      setCaret(t, "end");
+      setCaret(t, forward ? "start" : "end");
     }
   }
 

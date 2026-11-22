@@ -149,6 +149,7 @@ pub fn run() {
             library::library_pick_dir,
             library::library_use,
             cmds::set_chapter_ornament,
+            cmds::delete_empty_paragraphs,
             cmds::fit_paragraph,
             cmds::reset_paragraph_fit,
             cmds::paragraph_fits,

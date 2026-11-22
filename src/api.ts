@@ -48,6 +48,8 @@ export interface Structure {
   toc_overrides: Record<string, string>; toc_hidden: string[];
   /** The ornament at every chapter opening, and "before" or "after" the heading. */
   chapter_orn: import("./library").LibImg | null; chapter_orn_pos: string;
+  /** Its width in percent of the heading's (0: by its shape), and the space to the heading in points. */
+  chapter_orn_size: number; chapter_orn_gap: number;
 }
 
 export interface PageInfo { index: number; label: string; part_id: string; width: number; height: number; blank: boolean; errors: number; warnings: number }

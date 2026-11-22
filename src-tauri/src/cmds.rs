@@ -526,6 +526,8 @@ pub struct Structure {
     toc_hidden: Vec<String>,
     chapter_orn: Option<crate::library::LibImg>,
     chapter_orn_pos: String,
+    chapter_orn_size: f32,
+    chapter_orn_gap: f32,
 }
 
 const BASE_STYLES: &[&str] = &["body", "opening", "h1", "h2", "h3", "h4", "quote", "note"];
@@ -603,6 +605,8 @@ pub fn structure(st: State<'_, AppState>) -> Res<Structure> {
             toc_hidden: b.meta.toc_hidden.clone(),
             chapter_orn: b.meta.chapter_orn.clone(),
             chapter_orn_pos: b.meta.chapter_orn_pos.clone(),
+            chapter_orn_size: b.meta.chapter_orn_size,
+            chapter_orn_gap: b.meta.chapter_orn_gap,
         })
     })
 }
@@ -1410,21 +1414,68 @@ pub fn set_cover(cover: Cover, app: AppHandle, st: State<'_, AppState>) -> Res<(
     Ok(())
 }
 
-/// The ornament at every chapter opening (None takes it away), and where it
-/// goes: "before" or "after" the heading.
+/// The ornament at every chapter opening (None takes it away), where it
+/// goes ("before" or "after" the heading), its width in percent (0: by its
+/// shape) and the space between it and the heading in points.
 #[tauri::command]
-pub fn set_chapter_ornament(img: Option<crate::library::LibImg>, pos: Option<String>, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+pub fn set_chapter_ornament(
+    img: Option<crate::library::LibImg>,
+    pos: Option<String>,
+    size: Option<f32>,
+    gap: Option<f32>,
+    app: AppHandle,
+    st: State<'_, AppState>,
+) -> Res<()> {
     with_book(&st, |b| {
         b.edit("עיטור בפתיחת פרק", |_, meta| {
             meta.chapter_orn = img;
             if let Some(p) = pos {
                 meta.chapter_orn_pos = p;
             }
+            if let Some(s) = size {
+                meta.chapter_orn_size = s.clamp(0.0, 100.0);
+            }
+            if let Some(g) = gap {
+                meta.chapter_orn_gap = g.clamp(0.0, 144.0);
+            }
         });
         Ok(())
     })?;
     schedule(&app, &st.0);
     Ok(())
+}
+
+/// Deletes every empty paragraph of a style, in the whole book (such as the
+/// empty paragraphs an ornament stood in, in the Word file). Returns how
+/// many went.
+#[tauri::command]
+pub fn delete_empty_paragraphs(style: String, app: AppHandle, st: State<'_, AppState>) -> Res<usize> {
+    let n = with_book(&st, |b| {
+        if b.readonly {
+            return Err("הספר פתוח לקריאה בלבד.".into());
+        }
+        let empty = |p: &ParagraphNode| p.style_id == style && p.text.trim().is_empty() && p.image.is_none() && p.ornament.is_none();
+        let count: usize = b.root.sections.iter().filter_map(|s| s.main_flow()).map(|f| f.paragraphs.iter().filter(|p| empty(p)).count()).sum();
+        if count == 0 {
+            return Ok(0);
+        }
+        b.edit("מחיקת פסקאות ריקות", |root, _| {
+            for sec in root.sections.iter_mut() {
+                let Some(flow) = sec.main_flow_mut() else { continue };
+                // A part is not left with no paragraph at all.
+                if flow.paragraphs.iter().all(|p| empty(p)) {
+                    flow.paragraphs.truncate(1);
+                    continue;
+                }
+                flow.paragraphs.retain(|p| !empty(p));
+            }
+        });
+        Ok(count)
+    })?;
+    if n > 0 {
+        schedule(&app, &st.0);
+    }
+    Ok(n)
 }
 
 #[tauri::command]
@@ -2408,6 +2459,30 @@ mod library_page_tests {
         let imgs: Vec<_> = lay.pages.iter().flat_map(|p| p.images.iter()).filter(|i| i.asset_path == "images/c.png").collect();
         assert_eq!(imgs.len(), 2, "one per chapter");
         assert!(lay.pages.iter().all(|p| p.ornaments.iter().all(|o| !o.asset_path.as_deref().unwrap_or("").starts_with("lib/"))));
+    }
+
+    /// The chapter ornament's width and its space to the heading, set by hand.
+    #[test]
+    fn chapter_ornament_size_and_gap() {
+        let place = |size: f32, gap: f32| {
+            let mut b = new_book("פרק א\nטקסט של הפרק הראשון");
+            let body = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 2)).expect("text");
+            body.paragraphs[0].style_id = "h1".into();
+            b.meta.chapter_orn = Some(LibImg { asset: "images/c.png".into(), w_px: 300, h_px: 60, opening: None, name: "c".into() });
+            b.meta.chapter_orn_pos = "after".into();
+            b.meta.chapter_orn_size = size;
+            b.meta.chapter_orn_gap = gap;
+            b.sync_meta();
+            let lay = b.relayout_now();
+            lay.pages.iter().flat_map(|p| p.images.iter()).find(|i| i.asset_path == "images/c.png").expect("ornament").rect
+        };
+        let a = place(50.0, 0.0);
+        let b = place(50.0, 20.0);
+        let c = place(25.0, 0.0);
+        assert!((b.y - a.y - 20.0).abs() < 0.5, "the gap moves it down: {a:?} {b:?}");
+        assert!((b.height - a.height).abs() < 0.5 && (b.width - a.width).abs() < 0.5, "the gap keeps its size: {a:?} {b:?}");
+        assert!((a.width - 2.0 * c.width).abs() < 1.0, "half the width: {a:?} {c:?}");
+        assert!((a.width / a.height - 5.0).abs() < 0.1, "in proportion: {a:?}");
     }
 
     /// A dedication page with a frame and an ornament from the library: the
