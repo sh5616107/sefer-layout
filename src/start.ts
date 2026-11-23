@@ -1,4 +1,4 @@
-import { call, DocxPreview, Recent } from "./api";
+import { call, DocxPreview, ImpHead, Recent } from "./api";
 import { S } from "./state";
 import { $, fmtDate, h, kindNames, modal, toast, confirmBox, uniqueSvg } from "./ui";
 
@@ -170,6 +170,7 @@ export function newBookWizard(wordFirst = false, droppedPath?: string) {
     docx: droppedPath ?? "",
     map: [] as string[],
     preview: null as DocxPreview | null,
+    heads: [] as ImpHead[],
   };
   const title = h("input", { class: "field", placeholder: "שם הספר", "aria-label": "שם הספר" }) as HTMLInputElement;
   const author = h("input", { class: "field", placeholder: "שם המחבר", "aria-label": "שם המחבר" }) as HTMLInputElement;
@@ -253,8 +254,54 @@ export function newBookWizard(wordFirst = false, droppedPath?: string) {
       });
       const rep = h("div", { class: "report" });
       for (const r of p.report) rep.append(h("div", { class: "rep " + r.kind }, h("span", { class: "dot" }), r.text));
-      srcBody.append(tbl, h("div", { class: "strong small", text: "מה נשמר" }), rep);
+      srcBody.append(...(p.heads.length ? [headsTable()] : []), tbl, h("div", { class: "strong small", text: "מה נשמר" }), rep);
     }
+  };
+
+  // The Word file's own heading styles ("כותרת חבורה", "שם הכותב"): each keeps
+  // its name; here the user picks its level, whether it opens a chapter, and
+  // whether it goes into the table of contents.
+  const headsTable = () => {
+    const box = h("div", { class: "map heads-map" });
+    box.append(h("div", { class: "muted small", text: "סגנונות כותרת מהקובץ. כל סגנון נשמר בשמו, ואפשר לעצב אותו בנפרד בשלב ״כותרות״:" }));
+    st.heads.forEach((hd) => {
+      const lvl = h("select", { class: "field sel", "aria-label": `רמה עבור ${hd.name}` }) as HTMLSelectElement;
+      for (const n of [1, 2, 3, 4]) lvl.append(h("option", { value: String(n), text: `רמה ${n}`, selected: hd.level === n }));
+      lvl.addEventListener("change", () => {
+        hd.level = Number(lvl.value);
+        if (hd.level !== 1) hd.chapter = false;
+        void reloadPreview();
+      });
+      const check = (label: string, v: boolean, set: (v: boolean) => void, disabled = false) => {
+        const c = h("input", { type: "checkbox", checked: v, disabled }) as HTMLInputElement;
+        c.addEventListener("change", () => { set(c.checked); void reloadPreview(); });
+        return h("label", { class: "small row tight" }, c, label);
+      };
+      box.append(
+        h("div", { class: "map-row" },
+          h("span", { class: "ellipsis strong", text: hd.name, title: hd.name }),
+          h("span", { class: "muted small", text: `${hd.count} פעמים` }),
+          lvl,
+          check("פותח פרק", hd.chapter, (v) => (hd.chapter = v), hd.level !== 1),
+          check("בתוכן העניינים", hd.in_toc, (v) => (hd.in_toc = v)),
+        ),
+      );
+    });
+    return box;
+  };
+  // A choice above can change how the file splits into parts: read it again.
+  const reloadPreview = async () => {
+    if (!st.docx) return;
+    try {
+      const prevKinds = new Map(st.preview?.chapters.map((c, i) => [c.title, st.map[i]]) ?? []);
+      st.preview = await call<DocxPreview>("docx_preview", { path: st.docx, heads: st.heads });
+      st.heads = st.preview.heads;
+      st.map = st.preview.chapters.map((c) => prevKinds.get(c.title) ?? c.kind);
+    } catch (e) {
+      toast((e as Error).message, { error: true });
+    }
+    drawSource();
+    refreshPreview();
   };
 
   const pickWord = async () => {
@@ -264,12 +311,14 @@ export function newBookWizard(wordFirst = false, droppedPath?: string) {
   const setDocx = async (p: string) => {
     st.docx = p;
     try {
-      st.preview = await call<DocxPreview>("docx_preview", { path: p });
+      st.preview = await call<DocxPreview>("docx_preview", { path: p, heads: null });
       st.map = st.preview.chapters.map((c) => c.kind);
+      st.heads = st.preview.heads;
       if (!title.value) title.value = p.split("\\").pop()!.replace(/\.[^.]+$/, "");
       st.title = title.value;
     } catch (e) {
       st.preview = null;
+      st.heads = [];
       st.docx = "";
       toast((e as Error).message, { error: true });
     }
@@ -287,6 +336,7 @@ export function newBookWizard(wordFirst = false, droppedPath?: string) {
     text: st.source === "paste" && real ? st.text : st.source === "paste" ? st.text || SAMPLE : null,
     docx: st.source === "word" && st.docx ? st.docx : null,
     docx_map: st.source === "word" && st.docx ? st.map : null,
+    docx_heads: st.source === "word" && st.docx ? st.heads : null,
     empty: false,
   });
 
@@ -301,6 +351,7 @@ export function newBookWizard(wordFirst = false, droppedPath?: string) {
       p.text = null;
       p.docx = null;
       p.docx_map = null;
+      p.docx_heads = null;
     }
     create.disabled = true;
     try {

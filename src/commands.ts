@@ -72,6 +72,10 @@ function commands(): Cmd[] {
     { label: "עמוד ראשון", words: "התחלה ראשון", run: () => goTo(0) },
     { label: "עמוד אחרון", words: "סוף אחרון", run: () => goTo((S.lay?.pages.length ?? 1) - 1) },
   ];
+  // The book's own heading styles (from Word, or added in the headings step).
+  for (const e of S.st!.design.extra_heads ?? []) {
+    list.push({ label: `סגנון: ${e.name}`, words: `סגנון כותרת ${e.name}`, run: () => (setTab("text"), editor.setCurrentStyle(e.id)) });
+  }
   for (const [id, name] of S.st!.templates) {
     list.push({ label: `תבנית: ${name}`, words: "תבנית עיצוב " + name, run: () => void mutate(call("apply_template", { id })) });
   }

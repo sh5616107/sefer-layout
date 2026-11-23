@@ -121,6 +121,9 @@ pub fn run() {
             cmds::update_part,
             cmds::get_design,
             cmds::set_design,
+            cmds::add_head_style,
+            cmds::set_head_level,
+            cmds::remove_head_style,
             cmds::apply_template,
             cmds::set_cover,
             cmds::list_fonts,
@@ -179,7 +182,7 @@ pub fn run() {
 
 /// Developer aid: opens a book and lists what the layout found.
 pub fn debug_docx(path: &std::path::Path) -> Result<Vec<String>, String> {
-    let imp = docx::import(path)?;
+    let imp = docx::import(path, None)?;
     let mut out = vec![format!("chapters={} footnotes={} words={}", imp.chapters.len(), imp.footnotes, imp.words)];
     for r in &imp.report {
         out.push(format!("{}: {}", r.kind, r.text));

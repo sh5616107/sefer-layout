@@ -112,6 +112,55 @@ pub struct Design {
     pub toc_columns: u8,
     // Layout profile: "strict" | "balanced" | "loose"
     pub profile: String,
+    /// Heading styles of the user's own, beside the four levels: a Word
+    /// style such as "כותרת חבורה" keeps its name and its look.
+    pub extra_heads: Vec<HeadStyle>,
+}
+
+/// A named heading style at one of the four levels. Its id is
+/// `h{level}-…`, so everything that asks "is this a heading, and at what
+/// depth" reads it from the id alone (see `book::heading_depth`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct HeadStyle {
+    pub id: String,
+    pub name: String,
+    /// Opens a chapter: a new page when chapters start on one, the chapter
+    /// ornament, the chapter in the running head, notes restart.
+    pub chapter: bool,
+    /// Listed in the table of contents and the running head.
+    pub in_toc: bool,
+    pub font: String,
+    pub size: f32,
+    pub align: String,
+    pub bold: bool,
+    pub space_before: f32,
+    pub space_after: f32,
+    pub span: bool,
+}
+
+impl Default for HeadStyle {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            chapter: false,
+            in_toc: true,
+            font: String::new(),
+            size: 0.0,
+            align: String::new(),
+            bold: true,
+            space_before: 0.0,
+            space_after: 0.0,
+            span: false,
+        }
+    }
+}
+
+impl HeadStyle {
+    pub fn level(&self) -> u8 {
+        crate::book::heading_depth(&self.id).unwrap_or(1)
+    }
 }
 
 impl Default for Design {
@@ -185,6 +234,7 @@ impl Design {
             toc_leader: "dots".into(),
             toc_columns: 1,
             profile: "balanced".into(),
+            extra_heads: Vec::new(),
         };
         match id {
             "shut" => {
@@ -339,6 +389,35 @@ impl Design {
             styles.push(h);
         }
 
+        for e in &self.extra_heads {
+            let i = usize::from(e.level().clamp(1, 4) - 1);
+            let level = styles.iter().find(|s| s.id == format!("h{}", i + 1)).cloned().unwrap_or_default();
+            let font = if e.font.is_empty() { level.font_family.clone() } else { e.font.clone() };
+            let size = if e.size > 0.0 { e.size } else { level.font_size_pt };
+            let mut h = ParagraphStyle {
+                id: e.id.clone(),
+                name: e.name.clone(),
+                font_family: font,
+                font_weight: Self::weight(e.bold),
+                font_size_pt: size,
+                line_height_pt: (size * 1.3).round(),
+                space_before_pt: e.space_before,
+                space_after_pt: e.space_after,
+                alignment: if e.align.is_empty() { level.alignment } else { Self::align(&e.align) },
+                column_span: if e.span {
+                    tok_core::styles::ColumnSpanMode::SpanAllColumns
+                } else {
+                    tok_core::styles::ColumnSpanMode::SingleColumn
+                },
+                break_before: PageBreakMode::default(),
+                ..level
+            };
+            if e.chapter && self.chapter_new_page {
+                h.break_before = PageBreakMode::Page;
+            }
+            styles.push(h);
+        }
+
         styles.push(ParagraphStyle {
             id: "quote".into(),
             name: "ציטוט".into(),
@@ -425,6 +504,41 @@ impl Design {
             ..Default::default()
         });
         styles
+    }
+
+    /// The extra heading style with this id.
+    pub fn extra_head(&self, id: &str) -> Option<&HeadStyle> {
+        self.extra_heads.iter().find(|e| e.id == id)
+    }
+
+    /// Whether paragraphs of this style open a chapter: heading 1, and the
+    /// user's heading styles marked so.
+    pub fn opens_chapter(&self, style: &str) -> bool {
+        style == "h1" || self.extra_head(style).is_some_and(|e| e.chapter)
+    }
+
+    /// Whether headings of this style go into the table of contents and the
+    /// running head.
+    pub fn head_in_toc(&self, style: &str) -> bool {
+        self.extra_head(style).map_or(true, |e| e.in_toc)
+    }
+
+    /// A new extra heading style at `level`, looking like that level does now.
+    pub fn new_extra_head(&self, name: &str, level: u8, key: &str) -> HeadStyle {
+        let i = usize::from(level.clamp(1, 4) - 1);
+        HeadStyle {
+            id: format!("h{}-{key}", i + 1),
+            name: name.to_string(),
+            chapter: i == 0,
+            in_toc: true,
+            font: self.head_fonts.get(i).filter(|f| !f.is_empty()).unwrap_or(&self.head_font).clone(),
+            size: self.head_sizes[i],
+            align: self.head_aligns.get(i).filter(|a| !a.is_empty()).unwrap_or(&self.head_align).clone(),
+            bold: self.head_bold.get(i).copied().unwrap_or(true),
+            space_before: self.head_space_before[i],
+            space_after: self.head_space_after[i],
+            span: self.head_span.get(i).copied().unwrap_or(i == 0),
+        }
     }
 
     /// Writes the design into the document: base styles (user styles are

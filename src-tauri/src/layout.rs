@@ -177,7 +177,7 @@ fn collect_headings(doc: &DocumentRoot, meta: &UiMeta) -> Vec<HeadingRef> {
         let Some(flow) = sec.main_flow() else { continue };
         let mut had = false;
         for p in &flow.paragraphs {
-            if let Some(depth) = heading_depth(&p.style_id) {
+            if let Some(depth) = heading_depth(&p.style_id).filter(|_| meta.design.head_in_toc(&p.style_id)) {
                 had = true;
                 out.push(HeadingRef {
                     id: p.id.to_string(),
@@ -569,7 +569,7 @@ fn prepare(doc: &mut DocumentRoot, meta: &UiMeta) {
         // part opening with a heading must not add a second break.
         if let Some(flow) = sec.main_flow_mut() {
             if let Some(first) = flow.paragraphs.first_mut() {
-                if first.style_id == "h1" {
+                if meta.design.opens_chapter(&first.style_id) {
                     first.overrides = None;
                 }
             }
@@ -967,7 +967,7 @@ fn prepare_footnotes(
         let mut order: Vec<String> = Vec::new();
         if let Some(main) = sec.main_flow_mut() {
             for p in main.paragraphs.iter_mut() {
-                if d.note_restart == "chapter" && p.style_id == "h1" {
+                if d.note_restart == "chapter" && d.opens_chapter(&p.style_id) {
                     counter = 0;
                 }
                 let chars: Vec<char> = p.text.chars().collect();
@@ -2356,7 +2356,7 @@ fn page_ends_flow(root: &DocumentRoot, meta: &UiMeta, lay: &Layout, page: usize)
     }
     let first = next.frames.iter().filter(|f| f.frame_id.contains("_col_")).flat_map(|f| f.lines.iter()).find_map(|l| l.paragraph_id)?;
     let par = find_par(root, &first.to_string())?;
-    let forced = (par.style_id == "h1" && meta.design.chapter_new_page)
+    let forced = (meta.design.opens_chapter(&par.style_id) && meta.design.chapter_new_page)
         || par.overrides.as_ref().is_some_and(|o| o.page_break_mode == PageBreakMode::Page);
     forced.then_some(last)
 }
