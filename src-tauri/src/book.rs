@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use tok_core::id::FractionalIndex;
@@ -21,6 +22,16 @@ pub struct Snapshot {
     pub label: String,
     pub root: DocumentRoot,
     pub at: std::time::Instant,
+}
+
+/// The layout generation counter, shared by every book opened in this run.
+/// The window caches drawn pages by generation, so two books must never share
+/// one: a fresh per-book counter made a newly opened book show the pages
+/// (the title page first) still cached from the book open before it.
+static NEXT_GEN: AtomicU64 = AtomicU64::new(1);
+
+fn next_gen() -> u64 {
+    NEXT_GEN.fetch_add(1, Ordering::Relaxed)
 }
 
 pub struct Book {
@@ -93,7 +104,7 @@ impl Book {
             redo: Vec::new(),
             dirty: false,
             readonly: false,
-            gen: 1,
+            gen: next_gen(),
             layout: None,
             engine,
             engine_key: key,
@@ -155,7 +166,7 @@ impl Book {
         let r = f(&mut self.root, &mut self.meta);
         self.sync_meta();
         self.dirty = true;
-        self.gen += 1;
+        self.gen = next_gen();
         r
     }
 
@@ -187,7 +198,7 @@ impl Book {
         self.meta = meta::load(&self.root.metadata.document_settings);
         self.sync_meta();
         self.dirty = true;
-        self.gen += 1;
+        self.gen = next_gen();
     }
 
     pub fn relayout_now(&mut self) -> Arc<Layout> {
