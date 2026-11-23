@@ -4,7 +4,7 @@ import { LibImg, libSlot } from "./library";
 import { hidePreview, showPreview } from "./pages";
 import { mutate, on, S } from "./state";
 import { icon } from "./icons";
-import { $, debounce, h, kindNames, MM_PER, unitLabel, uniqueSvg } from "./ui";
+import { $, debounce, h, kindNames, MM_PER, unitLabel } from "./ui";
 
 /** The design panel (spec 5.0): step by step with visual cards, or exact settings. */
 
@@ -298,7 +298,10 @@ function setThumb(el: HTMLElement, packed: string) {
   const i = packed.indexOf("|");
   const j = packed.indexOf("|", i + 1);
   el.style.aspectRatio = `${packed.slice(0, i)} / ${packed.slice(i + 1, j)}`;
-  el.innerHTML = uniqueSvg(packed.slice(j + 1));
+  // As a picture, not inline SVG: a page of text is thousands of glyphs, and
+  // inline they are drawn again on every scroll and hover. A picture is drawn
+  // once and then only moved.
+  el.replaceChildren(h("img", { class: "tpl-thumb-img", alt: "", decoding: "async", src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(packed.slice(j + 1)) }));
 }
 
 // 2. page

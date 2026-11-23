@@ -305,11 +305,16 @@ body.readonly .float-top { display: none; }
 .step-body .step-nav { margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--line); }
 .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; } .cards.three { grid-template-columns: repeat(3, 1fr); }
 .card { position: relative; border: 1px solid var(--line); background: var(--surface); border-radius: var(--radius); padding: 10px 8px 8px; text-align: center; display: flex; flex-direction: column; gap: 4px; align-items: center; box-shadow: var(--shadow-sm); }
-.card:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); box-shadow: var(--shadow-md); transform: translateY(-1px); }
+/* Only the border answers the pointer: moving or shadowing a card on hover
+   repaints its page thumbnail, which made scrolling the panel crawl. */
+.card { transition: border-color var(--fast) var(--ease); }
+.card:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.card:active:not(:disabled) { transform: none; }
 .card.sel { border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface)); box-shadow: 0 0 0 1px var(--accent), var(--shadow-sm); }
 .card.sel::after { content: ""; position: absolute; top: 6px; inset-inline-end: 6px; width: 16px; height: 16px; border-radius: 50%; background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23fff8ee' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 10.5l3.2 3L15 6.5'/%3E%3C/svg%3E") center / 12px no-repeat; }
 .tpl-thumb { width: 100%; background: #fff; border-radius: 2px; min-height: 70px; overflow: hidden; box-shadow: 0 0 0 1px rgba(58, 46, 34, .08), 0 2px 6px rgba(58, 46, 34, .08); }
-.tpl-thumb svg { display: block; width: 100%; height: auto; }
+.tpl-thumb svg, .tpl-thumb > .tpl-thumb-img { display: block; width: 100%; height: auto; }
+.tpl-thumb { contain: content; }
 .size-vis { width: 34px; border: 1.5px solid var(--ink); background: #fff; }
 .mg-vis { width: 38px; height: 50px; border: 1.5px solid var(--ink); position: relative; background: #fff; }
 .mg-in { position: absolute; background: var(--accent-soft); border: 1px dashed var(--accent); }
