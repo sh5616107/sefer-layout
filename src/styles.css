@@ -116,6 +116,7 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: default; }
 .seg button, .seg-btn { border: 0; background: transparent; padding: 4px 14px; border-radius: var(--radius-sm); color: var(--muted); }
 .seg button:hover:not(.on), .seg-btn:hover:not(.on) { color: var(--ink); background: color-mix(in srgb, var(--surface) 55%, transparent); }
 .seg button.on, .seg-btn.on { background: var(--surface); color: var(--accent-deep); font-weight: 600; box-shadow: var(--shadow-sm), 0 0 0 1px rgba(58, 46, 34, .05); }
+.seg.wide.tight button { padding-inline: 6px; white-space: nowrap; } .seg-note { margin: 6px 0 10px; }
 .seg.small button { padding: 2px 9px; font-size: 12px; } .seg.wide { display: flex; } .seg.wide button { flex: 1; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .chip { border: 1px solid var(--line-strong); background: var(--surface); border-radius: 999px; padding: 4px 12px; }

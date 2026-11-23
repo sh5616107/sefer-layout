@@ -366,6 +366,7 @@ function stepPage(b: HTMLElement) {
   const cols = h("div", { class: "cards three" });
   for (const n of [1, 2, 3]) cols.append(card(n === 1 ? "טור אחד" : n === 2 ? "שני טורים" : "שלושה טורים", "", d.columns === n, () => setD({ columns: n }, "מספר טורים", true), colsVis(n)));
   b.append(h("div", { class: "lbl", text: "טורים בגוף הספר" }), cols);
+  if (d.columns > 1) b.append(h("div", { class: "muted small", text: "הקדמה, הסכמות והקדשה נשארות בטור אחד. לכל חלק אפשר לבחור אחרת בהגדרות החלק (גלגל השיניים ליד שמו)." }));
   if (d.columns > 1) {
     b.append(
       slider("מרווח בין הטורים", 2, 15, 0.5, d.gutter_mm, (v) => `${v} מ״מ`, (v) => setD({ gutter_mm: v }, "מרווח בין טורים"), "מ״מ"),

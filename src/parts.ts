@@ -229,7 +229,8 @@ function partDetail(p: Part): string {
   if (p.kind === "toc") bits.push("נבנה אוטומטית");
   else if (p.kind === "cover") bits.push("נבנה משדות השער");
   if (p.numbering === "none" && !p.hidden) bits.push("בלי מספור");
-  if (p.columns > 1 || (p.kind === "body" && S.st!.design.columns > 1)) bits.push(`${p.columns || S.st!.design.columns} טורים`);
+  const cols = partColumns(p.kind, p.columns);
+  if (cols > 1 && !["cover", "copyright", "toc", "blank"].includes(p.kind) && !p.page) bits.push(`${cols} טורים`);
   if (!bits.length && p.words) bits.push(`${p.words.toLocaleString("he-IL")} מילים`);
   return bits.join(" · ");
 }
@@ -321,13 +322,59 @@ async function thumbs() {
   }
 }
 
+const colNames = ["", "טור אחד", "שני טורים", "שלושה טורים", "ארבעה טורים"];
+/** Parts that carry the running text follow the book's columns; the rest
+ * (preface, approvals...) are set in one column unless chosen otherwise. */
+const followsBook = (kind: string) => ["body", "appendix", "index"].includes(kind);
+/** The columns a part is set in, as the layout does it. */
+export function partColumns(kind: string, own: number): number {
+  return Math.min(4, Math.max(1, own > 0 ? own : followsBook(kind) ? S.st!.design.columns : 1));
+}
+/** Kinds the user may give a part by hand (the title page, its back and the
+ * table of contents are built by the program). */
+const pickKinds = ["body", "preface", "approvals", "dedication", "appendix", "index", "notes", "other"];
+
 function partSettings(p: Part) {
   const m = modal(`הגדרות: ${p.name}`, { width: 440 });
   const name = h("input", { class: "field", value: p.name, "aria-label": "שם החלק" }) as HTMLInputElement;
   const num = h("select", { class: "field", "aria-label": "סגנון מספור" }) as HTMLSelectElement;
   for (const [v, t] of [["none", "בלי מספור"], ["hebrew", "אותיות עבריות"], ["digits", "ספרות"]]) num.append(h("option", { value: v, text: t, selected: p.numbering === v }));
-  const cols = h("select", { class: "field", "aria-label": "מספר טורים" }) as HTMLSelectElement;
-  for (const [v, t] of [[0, "לפי העיצוב"], [1, "טור אחד"], [2, "שני טורים"], [3, "שלושה טורים"], [4, "ארבעה טורים"]]) cols.append(h("option", { value: String(v), text: String(t), selected: p.columns === v }));
+  // What kind of part this is: it decides the columns and numbering it gets
+  // by default (an introduction stays in one column in a two-column book).
+  const builtIn = !pickKinds.includes(p.kind) || !!p.page;
+  const kind = h("select", { class: "field", "aria-label": "סוג החלק" }) as HTMLSelectElement;
+  for (const k of pickKinds) kind.append(h("option", { value: k, text: kindNames[k], selected: p.kind === k }));
+  // Columns: the default for the kind, or one, two or three of its own.
+  let colChoice = p.columns;
+  const colSeg = h("div", { class: "seg wide tight", role: "group", "aria-label": "מספר טורים" });
+  const colNote = h("div", { class: "muted small seg-note" });
+  const drawCols = () => {
+    const k = builtIn ? p.kind : kind.value;
+    const opts = [0, 1, 2, 3, ...(colChoice === 4 ? [4] : [])];
+    colSeg.replaceChildren(
+      ...opts.map((v) =>
+        h("button", {
+          type: "button",
+          class: v === colChoice ? "on" : "",
+          "aria-pressed": String(v === colChoice),
+          text: v === 0 ? "אוטומטי" : colNames[v],
+          onclick: () => {
+            colChoice = v;
+            drawCols();
+          },
+        }),
+      ),
+    );
+    const auto = partColumns(k, 0);
+    colNote.textContent =
+      colChoice === 0
+        ? followsBook(k)
+          ? `כמו בעיצוב הספר: ${colNames[auto]}.`
+          : `${kindNames[k] ?? "חלק כזה"} מעומד בטור אחד גם כשהספר בכמה טורים.`
+        : `החלק הזה תמיד ב${colNames[colChoice]}, בלי קשר לעיצוב הספר.`;
+  };
+  kind.addEventListener("change", drawCols);
+  drawCols();
   const restart = h("select", { class: "field", "aria-label": "מתחיל מחדש או ממשיך" }) as HTMLSelectElement;
   for (const [v, t] of [["1", "מתחיל מחדש מ-1"], ["0", "ממשיך את החלק הקודם"]]) restart.append(h("option", { value: v, text: t, selected: String(p.restart ? 1 : 0) === v }));
   const chk = (label: string, v: boolean) => {
@@ -341,7 +388,7 @@ function partSettings(p: Part) {
     h("label", { class: "lbl", text: "שם" }, name),
     h("label", { class: "lbl", text: "סגנון מספור עמודים" }, num),
     h("label", { class: "lbl", text: "מספור" }, restart),
-    h("label", { class: "lbl", text: "טורים" }, cols),
+    ...(builtIn ? [] : [h("label", { class: "lbl", text: "סוג החלק" }, kind), h("div", { class: "lbl", text: "טורים" }), colSeg, colNote]),
     odd.row,
     toc.row,
     hid.row,
@@ -376,7 +423,7 @@ function partSettings(p: Part) {
                 name: name.value.trim() || p.name,
                 numbering: num.value,
                 restart: restart.value === "1",
-                columns: Number(cols.value),
+                ...(builtIn ? {} : { kind: kind.value, columns: colChoice }),
                 start_odd: odd.c.checked,
                 in_toc: toc.c.checked,
                 hidden: hid.c.checked,

@@ -554,14 +554,7 @@ fn prepare(doc: &mut DocumentRoot, meta: &UiMeta) {
     }
     for (i, sec) in doc.sections.iter_mut().enumerate() {
         let pm: PartMeta = meta.parts.get(&sec.id.to_string()).cloned().unwrap_or_default();
-        let cols = if pm.columns > 0 {
-            pm.columns
-        } else if matches!(pm.kind.as_str(), "body" | "appendix" | "index") {
-            d.columns
-        } else {
-            1
-        };
-        sec.column_count = Some(usize::from(cols.clamp(1, 4)));
+        sec.column_count = Some(usize::from(pm.columns_in(d.columns)));
         sec.column_gutter_pt = Some(mm_to_pt(d.gutter_mm));
         sec.draw_column_rule = d.column_rule;
         sec.page_break_mode = if i == 0 {
@@ -1518,14 +1511,7 @@ fn add_headers(
             // The outer places stand over the page's outer columns, each
             // centered on its column (over each half of a one-column page);
             // the middle one is centered on the page, between them.
-            let cols = if pm.columns > 0 {
-                pm.columns
-            } else if matches!(pm.kind.as_str(), "body" | "appendix" | "index") {
-                d.columns
-            } else {
-                1
-            }
-            .clamp(1, 4) as f32;
+            let cols = f32::from(pm.columns_in(d.columns));
             let gutter = if cols > 1.0 { mm_to_pt(d.gutter_mm) } else { 0.0 };
             let col_w = if cols > 1.0 { (content.width - gutter * (cols - 1.0)) / cols } else { content.width / 2.0 };
             let right_col = (content.x + content.width - col_w, col_w);
