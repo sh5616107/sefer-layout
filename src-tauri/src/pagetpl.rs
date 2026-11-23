@@ -424,10 +424,14 @@ fn reach(meta: &UiMeta) -> f32 {
 /// Room the frame's drawing takes inside it: (side, top, bottom), in pt.
 fn padding(t: &PageTpl, w: f32, h: f32) -> (f32, f32, f32) {
     match t.look.as_str() {
-        "img" => match t.frame_img.as_ref().and_then(|i| i.opening) {
+        "img" => match t.frame_img.as_ref().and_then(|i| i.inset.map(|k| k * w.min(h))) {
+            // A frame from the program's library, built for this size.
+            Some(s) => (s + 10.0, s + 12.0, s + 12.0),
+            None => match t.frame_img.as_ref().and_then(|i| i.opening) {
             // The picture's own empty middle, and a little air inside it.
             Some([l, top, r, b]) => (l.max(1.0 - r) * w + 10.0, top * h + 12.0, (1.0 - b) * h + 12.0),
             None => (0.12 * w, 0.12 * h, 0.12 * h),
+            },
         },
         "classic" => (26.0, 30.0, 30.0),
         "ornate" => (34.0, 40.0, 40.0),
@@ -541,6 +545,14 @@ pub fn add_frames(pages: &mut [PageLayoutBox], page_part: &[String], meta: &UiMe
                 k += 1;
                 continue;
             };
+            // A drawing from the program's library stays a drawing (vector),
+            // in the room left once the space to its heading is taken off.
+            if crate::libpack::is_vector(&asset) {
+                let id = p.ornaments[k].ornament_id.clone();
+                p.ornaments[k].rect = gapped(&id, p.ornaments[k].rect);
+                k += 1;
+                continue;
+            }
             let o = p.ornaments.remove(k);
             let px = lib_px(meta, &asset);
             p.images.push(picture(asset, gapped(&o.ornament_id, o.rect), px));
@@ -550,15 +562,14 @@ pub fn add_frames(pages: &mut [PageLayoutBox], page_part: &[String], meta: &UiMe
         if let (true, Some(im)) = (is_cover, meta.cover.frame.as_ref()) {
             let side = if p.page_index % 2 == 0 { SpreadSide::Recto } else { SpreadSide::Verso };
             let r = frame_rect(&engine.content_rect_for_side(side), e);
-            p.images.insert(0, picture(im.asset.clone(), r, (im.w_px, im.h_px)));
+            place_frame(p, im, r);
             continue;
         }
         let Some(t) = t else { continue };
         if let ("img", Some(im)) = (t.look.as_str(), t.frame_img.as_ref()) {
             let side = if p.page_index % 2 == 0 { SpreadSide::Recto } else { SpreadSide::Verso };
             let r = frame_rect(&engine.content_rect_for_side(side), e);
-            // First, so it is drawn under any other picture on the page.
-            p.images.insert(0, picture(im.asset.clone(), r, (im.w_px, im.h_px)));
+            place_frame(p, im, r);
             continue;
         }
         if t.look == "none" || t.look == "img" {
@@ -578,8 +589,43 @@ pub fn add_frames(pages: &mut [PageLayoutBox], page_part: &[String], meta: &UiMe
     }
 }
 
+/// A library frame under everything on the page: a picture, or a frame from
+/// the program's library drawn for this size.
+fn place_frame(p: &mut PageLayoutBox, im: &LibImg, r: PhysicalRect) {
+    if crate::libpack::is_vector(&im.asset) {
+        p.ornaments.insert(
+            0,
+            PlacedOrnamentBox {
+                ornament_id: "libframe".into(),
+                asset_path: Some(format!("{LIBFRAME}{}/{:.2}x{:.2}", im.asset, r.width, r.height)),
+                rect: r,
+                color: tok_core::styles::Color::Rgb { r: 0.0, g: 0.0, b: 0.0 },
+            },
+        );
+    } else {
+        // First, so it is drawn under any other picture on the page.
+        p.images.insert(0, picture(im.asset.clone(), r, (im.w_px, im.h_px)));
+    }
+}
+
 /// Prefix of an ornament's asset path that stands for a library picture.
 const LIB: &str = "lib/";
+/// Prefix of a frame from the program's library, with the size it is drawn for.
+const LIBFRAME: &str = "libframe/";
+
+/// The SVG for an ornament's asset path, the book's own drawings included.
+pub fn svg_for_book(path: &str, assets: &std::collections::HashMap<String, Vec<u8>>) -> Option<String> {
+    let text = |a: &str| assets.get(a).and_then(|b| String::from_utf8(b.clone()).ok());
+    if let Some(a) = path.strip_prefix(LIB) {
+        return crate::libpack::is_vector(a).then(|| text(a)).flatten();
+    }
+    if let Some(rest) = path.strip_prefix(LIBFRAME) {
+        let (a, size) = rest.rsplit_once('/')?;
+        let (w, h) = size.split_once('x')?;
+        return Some(crate::libpack::compose(&text(a)?, w.parse().ok()?, h.parse().ok()?));
+    }
+    svg_for(path)
+}
 
 /// The picture's place in the room kept for an ornament with space to its
 /// heading ("img:<gap>:top" keeps the space above the picture, ":bottom"
@@ -598,7 +644,7 @@ fn gapped(id: &str, mut r: PhysicalRect) -> PhysicalRect {
 /// Pixel size of a library picture the book uses, wherever it is used.
 fn lib_px(meta: &UiMeta, asset: &str) -> (u32, u32) {
     let tpl = meta.parts.values().filter_map(|m| m.page.as_ref()).flat_map(|t| [t.frame_img.as_ref(), t.orn_img.as_ref()]);
-    tpl.chain([meta.cover.frame.as_ref(), meta.cover.ornament.as_ref(), meta.chapter_orn.as_ref()])
+    tpl.chain([meta.cover.frame.as_ref(), meta.cover.ornament.as_ref(), meta.chapter_orn.as_ref(), meta.chapter_end_orn.as_ref()])
         .flatten()
         .find(|i| i.asset == asset)
         .map_or((0, 0), |i| (i.w_px, i.h_px))
@@ -650,6 +696,72 @@ pub fn chapter_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f32) 
         for p in flow.paragraphs.iter_mut() {
             if p.style_id == "h1" && p.ornament.is_none() && p.image.is_none() && !p.text.trim().is_empty() {
                 p.ornament = Some(orn.clone());
+            }
+        }
+    }
+}
+
+/// Heading level of a paragraph style ("h2" is 2), or None.
+fn head_level(style: &str) -> Option<u8> {
+    style.strip_prefix('h').and_then(|n| n.parse().ok()).filter(|n| (1..=6).contains(n))
+}
+
+/// An ornament at the end of every section (חבורה): after the last line
+/// before each heading of `chapter_end_level` or above, and at the end of
+/// every part with text.
+pub fn chapter_end_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f32) {
+    let Some(img) = meta.chapter_end_orn.as_ref() else { return };
+    let level = meta.chapter_end_level.clamp(1, 4);
+    let cols = f32::from(meta.design.columns.max(1));
+    let w = content_w / cols;
+    let a = img_aspect(img);
+    let width = if meta.chapter_end_size > 0.0 {
+        w * (meta.chapter_end_size / 100.0).min(1.0)
+    } else if a < 0.34 {
+        w * 0.4
+    } else {
+        (w * 0.16 / a.max(0.4)).clamp(24.0, w * 0.3)
+    };
+    let gap = 10.0;
+    let mut orn = lib_ornament(img, width, OrnamentPlacement::AfterParagraph);
+    orn.height_pt += gap;
+    orn.ornament_id = format!("img:{gap}:top");
+    for sec in doc.sections.iter_mut() {
+        let pm = meta.parts.get(&sec.id.to_string());
+        if pm.is_some_and(|m| m.page.is_some() || matches!(m.kind.as_str(), "cover" | "toc" | "copyright" | "blank")) {
+            continue;
+        }
+        let Some(flow) = sec.main_flow_mut() else { continue };
+        let pars = &mut flow.paragraphs;
+        let has_text = |p: &ParagraphNode| !p.text.trim().is_empty() && p.image.is_none();
+        // The paragraphs that close a section: the last with text before each
+        // heading that opens a new one, and the last in the part.
+        let mut ends = Vec::new();
+        let mut last: Option<usize> = None;
+        let mut seen_text = false;
+        for (i, p) in pars.iter().enumerate() {
+            match head_level(&p.style_id) {
+                Some(l) if l <= level => {
+                    if let (Some(k), true) = (last, seen_text) {
+                        ends.push(k);
+                    }
+                    last = None;
+                    seen_text = false;
+                }
+                Some(_) => {}
+                None if has_text(p) => {
+                    last = Some(i);
+                    seen_text = true;
+                }
+                None => {}
+            }
+        }
+        if let (Some(k), true) = (last, seen_text) {
+            ends.push(k);
+        }
+        for k in ends {
+            if pars[k].ornament.is_none() {
+                pars[k].ornament = Some(orn.clone());
             }
         }
     }

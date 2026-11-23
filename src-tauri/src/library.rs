@@ -33,8 +33,17 @@ pub struct LibItem {
     /// The frame's empty middle: left, top, right, bottom, as parts of the
     /// picture's width and height.
     pub opening: Option<[f32; 4]>,
-    /// A small JPEG on white, as a `data:` URL.
+    /// A small JPEG on white, as a `data:` URL (an SVG for the program's own library).
     pub thumb: String,
+    /// From the program's own ornaments library (`libpack`), not the user's folder.
+    #[serde(default)]
+    pub pack: bool,
+    /// Its kind there: "divider", "end" or "frame".
+    #[serde(default)]
+    pub cat: String,
+    /// What a frame suits ("הקדשה", "לעילוי נשמת").
+    #[serde(default)]
+    pub use_for: String,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -163,6 +172,9 @@ fn look_at(root: &Path, p: &Path) -> Option<LibItem> {
         h,
         opening: o,
         thumb: crate::svg::data_url("t.jpg", &jpg),
+        pack: false,
+        cat: String::new(),
+        use_for: String::new(),
     })
 }
 
@@ -170,19 +182,23 @@ fn look_at(root: &Path, p: &Path) -> Option<LibItem> {
 pub struct LibScan {
     dir: Option<String>,
     items: Vec<LibItem>,
+    /// The program's own library, when it was downloaded.
+    pack: Vec<LibItem>,
 }
 
 /// Every picture in the library folder (looked at once, then from the cache).
 /// Reports "library-progress" { done, total } while it works.
 #[tauri::command]
 pub async fn library_scan(app: AppHandle, st: State<'_, AppState>) -> Res<LibScan> {
-    let Some(dir) = st.0.settings.lock().unwrap().ornament_dir.clone() else {
-        return Ok(LibScan { dir: None, items: Vec::new() });
-    };
     let data = st.0.data_dir.clone();
+    let pack = crate::libpack::items(&data);
+    let Some(dir) = st.0.settings.lock().unwrap().ornament_dir.clone() else {
+        return Ok(LibScan { dir: None, items: Vec::new(), pack });
+    };
     let root = PathBuf::from(&dir);
     if !root.is_dir() {
-        return Err(format!("התיקייה {dir} לא נמצאה. בחר את תיקיית העיטורים מחדש."));
+        // The program's own library still shows; the folder is asked for again.
+        return Ok(LibScan { dir: Some(dir), items: Vec::new(), pack });
     }
     let items = tauri::async_runtime::spawn_blocking(move || {
         let mut cache: Cache = std::fs::read(cache_path(&data)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -234,7 +250,7 @@ pub async fn library_scan(app: AppHandle, st: State<'_, AppState>) -> Res<LibSca
     })
     .await
     .map_err(|e| e.to_string())?;
-    Ok(LibScan { dir: Some(dir), items })
+    Ok(LibScan { dir: Some(dir), items, pack })
 }
 
 /// Asks for the library folder and keeps it in the settings.
@@ -265,6 +281,11 @@ pub struct LibImg {
     pub opening: Option<[f32; 4]>,
     /// The file it came from, for the form to show.
     pub name: String,
+    /// A frame from the program's own library: how far in its drawing
+    /// reaches, as a part of the frame's short side (it is built for each
+    /// page's size, see `libpack::compose`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inset: Option<f32>,
 }
 
 /// Puts a library picture into the open book (once, by its bytes) and says
@@ -272,6 +293,14 @@ pub struct LibImg {
 /// unusual PNG) is saved again as a plain PNG.
 #[tauri::command]
 pub fn library_use(path: String, st: State<'_, AppState>) -> Res<LibImg> {
+    if let Some(id) = path.strip_prefix(crate::libpack::PREFIX) {
+        let mut g = st.0.book.lock().map_err(|e| e.to_string())?;
+        let b = g.as_mut().ok_or("אין ספר פתוח")?;
+        if b.readonly {
+            return Err("הספר פתוח לקריאה בלבד.".into());
+        }
+        return crate::libpack::take(&st.0.data_dir, id, &mut b.pkg);
+    }
     let mut bytes = std::fs::read(&path).map_err(|e| format!("לא ניתן לקרוא את הקובץ ({e})"))?;
     let img = decode(&bytes).ok_or("התמונה לא נקראת. שמור אותה מחדש כ-PNG או JPEG.")?;
     let o = opening(&gray_on_white(&img.thumbnail(400, 400)));
@@ -297,7 +326,7 @@ pub fn library_use(path: String, st: State<'_, AppState>) -> Res<LibImg> {
     if !b.pkg.assets.contains_key(&asset) {
         b.pkg.add_image_asset(&asset, bytes);
     }
-    Ok(LibImg { asset, w_px: img.width(), h_px: img.height(), opening: o, name: pretty(Path::new(&path)) })
+    Ok(LibImg { asset, w_px: img.width(), h_px: img.height(), opening: o, name: pretty(Path::new(&path)), inset: None })
 }
 
 #[cfg(test)]

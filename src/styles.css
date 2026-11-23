@@ -572,6 +572,18 @@ body.resizing iframe, body.resizing .pages { pointer-events: none; }
 .lib-item { display: flex; flex-direction: column; gap: 4px; align-items: stretch; padding: 4px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--card); min-width: 0; }
 .lib-item:hover { border-color: var(--accent); }
 .lib-item img { width: 100%; aspect-ratio: 3 / 4; object-fit: contain; background: #fff; }
+.lib-top { align-items: center; gap: 12px; flex-wrap: wrap; }
+.lib-head { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 200px; }
+.lib-item { position: relative; transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease); }
+.lib-item:hover { background: var(--surface); }
+.lib-item.wide { grid-column: span 2; }
+.lib-item.wide img { aspect-ratio: 5 / 1; padding: 6px 4px; }
+.lib-item.tall img { aspect-ratio: 7 / 10; padding: 6px; }
+.lib-tag { position: absolute; top: 8px; inset-inline-start: 8px; font-size: 10px; padding: 0 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-deep); }
+.lib-welcome { max-width: 520px; margin: 0 auto; grid-column: 1 / -1; }
+.lib-welcome p { margin: 6px 0; }
+.lib-welcome .row { margin-top: 14px; gap: 14px; }
+.lib-welcome-art { color: var(--accent); margin-bottom: 6px; }
 .lib-chip { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lib-slots { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .lib-slot { display: flex; align-items: center; gap: 8px; }

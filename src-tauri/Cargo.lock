@@ -4705,8 +4705,10 @@ name = "typeset-ui"
 version = "0.0.1"
 dependencies = [
  "image",
+ "pdf-writer",
  "quick-xml 0.37.5",
  "regex",
+ "reqwest",
  "rfd",
  "serde",
  "serde_json",

@@ -30,6 +30,11 @@ tauri-plugin-updater = { version = "2", default-features = false, features = ["n
 tauri-plugin-process = "2"
 # Thumbnails of the ornaments library, and pictures the PDF cannot read as they are.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Downloads the program's ornaments library (already used by the updater).
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
+
+[dev-dependencies]
+pdf-writer = "0.12"
 
 
 [profile.dev]

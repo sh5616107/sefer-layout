@@ -141,7 +141,7 @@ pub fn page_svg(page: &PageLayoutBox, fm: &FontManager, cache: &mut GlyphCache, 
         let art = orn
             .asset_path
             .as_deref()
-            .and_then(crate::pagetpl::svg_for)
+            .and_then(|a| crate::pagetpl::svg_for_book(a, assets))
             .or_else(|| tok_pdf::BuiltinOrnaments::get_svg(&orn.ornament_id).map(str::to_string));
         let Some(art) = art else { continue };
         let r = &orn.rect;
@@ -170,8 +170,13 @@ pub fn page_svg(page: &PageLayoutBox, fm: &FontManager, cache: &mut GlyphCache, 
 
 /// Bytes of a stored picture as a `data:` URL.
 pub fn data_url(path: &str, bytes: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mime = if path.to_ascii_lowercase().ends_with(".png") { "image/png" } else { "image/jpeg" };
+    data_url_typed(mime, bytes)
+}
+
+/// Bytes as a `data:` URL of the given type.
+pub fn data_url_typed(mime: &str, bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len() * 4 / 3 + 32);
     out.push_str("data:");
     out.push_str(mime);
