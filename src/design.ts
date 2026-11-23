@@ -3,6 +3,7 @@ import { coverForm } from "./editor";
 import { LibImg, libSlot } from "./library";
 import { hidePreview, showPreview } from "./pages";
 import { mutate, on, S } from "./state";
+import { icon } from "./icons";
 import { $, debounce, h, kindNames, MM_PER, unitLabel, uniqueSvg } from "./ui";
 
 /** The design panel (spec 5.0): step by step with visual cards, or exact settings. */
@@ -78,44 +79,99 @@ function draw() {
 
 // ------------------------------------------------------------- step by step
 
+/** A short line under a step's name: what is chosen in it now. */
+function stepSummary(id: string): string {
+  const d = D();
+  const cm = (v: number) => String(Math.round(v) / 10);
+  switch (id) {
+    case "template":
+      return S.st!.templates.find((t) => t[0] === S.st!.template)?.[1] ?? "";
+    case "page":
+      return `${cm(d.page_w)}×${cm(d.page_h)} ס״מ`;
+    case "running":
+      return d.header_on ? "מופעלת" : "כבויה";
+    case "fonts":
+      return `${d.body_font} · ${d.body_size} נק׳`;
+    case "notes":
+      return `${d.note_size} נק׳`;
+    case "cover":
+      return S.st!.cover.title || "";
+    default:
+      return "";
+  }
+}
+
+let shownStep: string | null = null;
+
 function stepsView(): HTMLElement {
   const done = S.st!.steps_done;
-  const idx = STEPS.findIndex((s) => s[0] === step);
+  const total = STEPS.length;
+  const doneCount = STEPS.filter(([id]) => done.includes(id)).length;
   const root = h("div", { class: "steps-view" });
   root.append(
     h(
       "div",
-      { class: "progress" },
-      h("span", { class: "ring", text: `${done.length}/${STEPS.length}` }),
-      h("div", null, h("div", { class: "strong", text: STEPS[idx][1] === "עיצוב" ? "בחר עיצוב לספר" : `שלב: ${STEPS[idx][1]}` }), h("div", { class: "muted small", text: "אפשר לשנות כל דבר אחר כך" })),
-    ),
-    h(
-      "div",
-      { class: "steps" },
-      ...STEPS.map(([id, label]) =>
-        h("button", { class: "pill small" + (id === step ? " on" : "") + (done.includes(id) && id !== step ? " done" : ""), text: (done.includes(id) ? "✓ " : "") + label, onclick: () => { step = id; draw(); } }),
-      ),
+      { class: "step-progress" },
+      h("div", { class: "row between" }, h("span", { class: "strong", text: "עיצוב הספר" }), h("span", { class: "muted small", text: `${doneCount} מתוך ${total} שלבים` })),
+      h("div", { class: "step-bar", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(total), "aria-valuenow": String(doneCount) }, h("span", { style: { width: `${(doneCount / total) * 100}%` } })),
+      h("div", { class: "muted small", text: "אפשר לשנות כל דבר אחר כך" }),
     ),
   );
-  const body = h("div", { class: "step-body" });
-  ({ template: stepTemplate, page: stepPage, running: stepRunning, fonts: stepFonts, heads: stepHeads, notes: stepNotes, cover: stepCover, toc: stepToc } as Record<string, (b: HTMLElement) => void>)[step](body);
-  root.append(
-    body,
-    h(
-      "div",
-      { class: "row between step-nav" },
-      h("button", { class: "link", text: "דלג", onclick: () => { step = STEPS[Math.min(STEPS.length - 1, idx + 1)][0]; draw(); } }),
-      h("button", {
-        class: "pill primary",
-        text: idx === STEPS.length - 1 ? "סיום" : "הבא",
+  const entering = shownStep !== step;
+  shownStep = step;
+  const list = h("ol", { class: "step-list" });
+  STEPS.forEach(([id, label], i) => {
+    const isOpen = id === step;
+    const isDone = done.includes(id);
+    const sum = stepSummary(id);
+    const num = h("span", { class: "step-num" });
+    if (isDone) num.append(icon("check", 14));
+    else num.textContent = String(i + 1);
+    const head = h(
+      "button",
+      {
+        class: "step-head",
+        "aria-expanded": String(isOpen),
         onclick: () => {
-          markDone(step);
-          step = STEPS[Math.min(STEPS.length - 1, idx + 1)][0];
+          step = isOpen ? "" : id;
           draw();
+          if (!isOpen) requestAnimationFrame(() => panel.querySelector(".step-item.open")?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
         },
-      }),
-    ),
-  );
+      },
+      num,
+      h("span", { class: "step-label" }, h("span", { class: "step-name", text: label }), sum && !isOpen ? h("span", { class: "step-sum", dir: "auto", text: sum }) : null),
+      h("span", { class: "step-chev" }, icon("next", 14)),
+    );
+    const item = h("li", { class: "step-item" + (isOpen ? " open" : "") + (isDone ? " done" : "") }, head);
+    if (isOpen) {
+      const body = h("div", { class: "step-body" + (entering ? " enter" : "") });
+      ({ template: stepTemplate, page: stepPage, running: stepRunning, fonts: stepFonts, heads: stepHeads, notes: stepNotes, cover: stepCover, toc: stepToc } as Record<string, (b: HTMLElement) => void>)[id](body);
+      const last = i === total - 1;
+      const go = (to: string) => {
+        step = to;
+        draw();
+        requestAnimationFrame(() => panel.querySelector(".step-item.open")?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+      };
+      body.append(
+        h(
+          "div",
+          { class: "row between step-nav" },
+          last ? h("span") : h("button", { class: "link", text: "דלג", onclick: () => go(STEPS[i + 1][0]) }),
+          h("button", {
+            class: "pill primary",
+            text: last ? "סיום" : "הבא",
+            onclick: () => {
+              markDone(id);
+              go(last ? "" : STEPS[i + 1][0]);
+            },
+          }),
+        ),
+      );
+      item.append(body);
+    }
+    list.append(item);
+  });
+  root.append(list);
   return root;
 }
 
