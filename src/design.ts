@@ -681,6 +681,7 @@ function stepHeads(b: HTMLElement) {
       toggle("לרוחב כל הטורים (טור אחד מעל הטקסט)", at(d.head_span, i === 0), (v) => setAt("head_span", false, v, "כותרת לרוחב העמוד")),
       i === 0 ? toggle("כל פרק מתחיל בעמוד חדש", d.chapter_new_page, (v) => setD({ chapter_new_page: v }, "פרק בעמוד חדש", true)) : null,
       i === 0 ? chapterOrnament() : null,
+      i === 0 ? chapterEndOrnament() : null,
     ),
   );
 }
@@ -711,6 +712,29 @@ function chapterOrnament(): HTMLElement {
     st.chapter_orn
       ? slider("רווח בין העיטור לכותרת", 0, 48, 1, st.chapter_orn_gap || 0, (v) => `${v} נק׳`, (v) => later({ gap: v }), "נק׳")
       : null,
+  );
+}
+
+/** An ornament from the library at the end of every section (חבורה). */
+function chapterEndOrnament(): HTMLElement {
+  const st = S.st!;
+  const set = async (img: LibImg | null, more: { level?: number; size?: number } = {}, redraw = true) => {
+    await mutate(call("set_chapter_end_ornament", { img, level: more.level ?? null, size: more.size ?? null }));
+    if (redraw) draw();
+  };
+  const later = debounce((size: number) => void set(S.st!.chapter_end_orn, { size }, false), 350);
+  const cur = st.chapter_end_orn;
+  const auto = !st.chapter_end_size;
+  return h(
+    "div",
+    { class: "lib-slots" },
+    h("div", { class: "lbl", text: "עיטור בסוף כל חבורה" }),
+    libSlot("עיטור", "ornament", cur, (img) => set(img)),
+    cur
+      ? segmented([["1", "בסוף כל פרק"], ["2", "גם בסוף כל סעיף"]], String(st.chapter_end_level || 1), (v) => void set(cur, { level: Number(v) }))
+      : null,
+    cur ? toggle("גודל אוטומטי לפי צורת העיטור", auto, (v) => void set(cur, { size: v ? 0 : 30 })) : null,
+    cur && !auto ? slider("רוחב העיטור", 5, 100, 1, st.chapter_end_size, (v) => `${v}%`, (v) => later(v), "% מרוחב הטור") : null,
   );
 }
 

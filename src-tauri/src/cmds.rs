@@ -528,6 +528,9 @@ pub struct Structure {
     chapter_orn_pos: String,
     chapter_orn_size: f32,
     chapter_orn_gap: f32,
+    chapter_end_orn: Option<crate::library::LibImg>,
+    chapter_end_level: u8,
+    chapter_end_size: f32,
 }
 
 const BASE_STYLES: &[&str] = &["body", "opening", "h1", "h2", "h3", "h4", "quote", "note"];
@@ -607,6 +610,9 @@ pub fn structure(st: State<'_, AppState>) -> Res<Structure> {
             chapter_orn_pos: b.meta.chapter_orn_pos.clone(),
             chapter_orn_size: b.meta.chapter_orn_size,
             chapter_orn_gap: b.meta.chapter_orn_gap,
+            chapter_end_orn: b.meta.chapter_end_orn.clone(),
+            chapter_end_level: b.meta.chapter_end_level.max(1),
+            chapter_end_size: b.meta.chapter_end_size,
         })
     })
 }
@@ -1410,6 +1416,32 @@ pub fn set_cover(cover: Cover, app: AppHandle, st: State<'_, AppState>) -> Res<(
     with_book(&st, |b| {
         b.edit("עריכת שער", |_, meta| {
             meta.cover = cover;
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+/// The ornament at the end of every section (None takes it away), the
+/// heading level that opens a section (1 or 2), and its width in percent.
+#[tauri::command]
+pub fn set_chapter_end_ornament(
+    img: Option<crate::library::LibImg>,
+    level: Option<u8>,
+    size: Option<f32>,
+    app: AppHandle,
+    st: State<'_, AppState>,
+) -> Res<()> {
+    with_book(&st, |b| {
+        b.edit("עיטור בסוף חבורה", |_, meta| {
+            meta.chapter_end_orn = img;
+            if let Some(l) = level {
+                meta.chapter_end_level = l.clamp(1, 4);
+            }
+            if let Some(s) = size {
+                meta.chapter_end_size = s.clamp(0.0, 100.0);
+            }
         });
         Ok(())
     })?;
@@ -2526,8 +2558,8 @@ mod library_page_tests {
         b.meta.cover.title = "שם הספר".into();
         b.meta.cover.author = "המחבר".into();
         b.meta.cover.place = "ירושלים".into();
-        b.meta.cover.frame = Some(LibImg { asset: "images/f.jpg".into(), w_px: 780, h_px: 1000, opening: Some([0.15, 0.15, 0.85, 0.85]), name: "f".into() });
-        b.meta.cover.ornament = Some(LibImg { asset: "images/o.png".into(), w_px: 400, h_px: 80, opening: None, name: "o".into() });
+        b.meta.cover.frame = Some(LibImg { asset: "images/f.jpg".into(), w_px: 780, h_px: 1000, opening: Some([0.15, 0.15, 0.85, 0.85]), name: "f".into(), inset: None });
+        b.meta.cover.ornament = Some(LibImg { asset: "images/o.png".into(), w_px: 400, h_px: 80, opening: None, name: "o".into(), inset: None });
         b.sync_meta();
         let lay = b.relayout_now();
         let cover_id = b.meta.parts.iter().find(|(_, m)| m.kind == "cover").map(|(k, _)| k.clone()).expect("a cover");
@@ -2559,7 +2591,7 @@ mod library_page_tests {
         let body = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 4)).expect("text");
         body.paragraphs[0].style_id = "h1".into();
         body.paragraphs[2].style_id = "h1".into();
-        b.meta.chapter_orn = Some(LibImg { asset: "images/c.png".into(), w_px: 300, h_px: 60, opening: None, name: "c".into() });
+        b.meta.chapter_orn = Some(LibImg { asset: "images/c.png".into(), w_px: 300, h_px: 60, opening: None, name: "c".into(), inset: None });
         b.sync_meta();
         let lay = b.relayout_now();
         let imgs: Vec<_> = lay.pages.iter().flat_map(|p| p.images.iter()).filter(|i| i.asset_path == "images/c.png").collect();
@@ -2574,7 +2606,7 @@ mod library_page_tests {
             let mut b = new_book("פרק א\nטקסט של הפרק הראשון");
             let body = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 2)).expect("text");
             body.paragraphs[0].style_id = "h1".into();
-            b.meta.chapter_orn = Some(LibImg { asset: "images/c.png".into(), w_px: 300, h_px: 60, opening: None, name: "c".into() });
+            b.meta.chapter_orn = Some(LibImg { asset: "images/c.png".into(), w_px: 300, h_px: 60, opening: None, name: "c".into(), inset: None });
             b.meta.chapter_orn_pos = "after".into();
             b.meta.chapter_orn_size = size;
             b.meta.chapter_orn_gap = gap;
@@ -2608,9 +2640,9 @@ mod library_page_tests {
         let mut pm = PartMeta::for_kind("dedication");
         let mut tpl = crate::pagetpl::PageTpl::default();
         tpl.look = "img".into();
-        tpl.frame_img = Some(LibImg { asset: "images/f.jpg".into(), w_px: 780, h_px: 1000, opening: Some([0.2, 0.2, 0.8, 0.8]), name: "f".into() });
+        tpl.frame_img = Some(LibImg { asset: "images/f.jpg".into(), w_px: 780, h_px: 1000, opening: Some([0.2, 0.2, 0.8, 0.8]), name: "f".into(), inset: None });
         tpl.ornament = "img".into();
-        tpl.orn_img = Some(LibImg { asset: "images/o.png".into(), w_px: 300, h_px: 300, opening: None, name: "o".into() });
+        tpl.orn_img = Some(LibImg { asset: "images/o.png".into(), w_px: 300, h_px: 300, opening: None, name: "o".into(), inset: None });
         pm.page = Some(tpl);
         meta.parts = HashMap::from([(sec.id.to_string(), pm)]);
         root.sections = vec![sec];
@@ -2631,5 +2663,125 @@ mod library_page_tests {
             }
         }
         assert!(orn.rect.y > inner.1 && orn.rect.y + orn.rect.height < inner.3 + 2.0, "ornament inside: {:?}", orn.rect);
+    }
+
+    const VFRAME: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" data-keter-frame="1" data-corner="50" data-tile="20" data-mid="0" data-side-mid="0" data-bands="10:2" data-inner="80"><g id="corner"><circle cx="20" cy="20" r="10" fill="#000000"/></g><g id="edge"></g><g id="mid"></g></svg>"##;
+    const VORN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 60"><circle cx="300" cy="30" r="20" fill="#000000"/></svg>"##;
+
+    /// A dedication page with a frame and a divider from the program's own
+    /// library: both stay drawings (vector) on the page and in the PDF, the
+    /// frame drawn for the page's own size, the lines inside it.
+    #[test]
+    fn vector_frame_and_ornament() {
+        let inp: NewBookIn = serde_json::from_value(serde_json::json!({
+            "title": "בדיקה", "author": "", "kind": "iyun", "size": "17x24",
+            "custom_w": null, "custom_h": null, "text": "שורה", "docx": null, "docx_map": null
+        }))
+        .unwrap();
+        let mut b = build_new_book(&inp, tok_typeset::font::FontManager::default(), None);
+        b.pkg.add_ornament_asset("ornaments/f.svg", VFRAME.as_bytes().to_vec());
+        b.pkg.add_ornament_asset("ornaments/o.svg", VORN.as_bytes().to_vec());
+        let mut root = b.root.clone();
+        let mut meta = b.meta.clone();
+        let sec = SectionNode::new("הקדשה", "page");
+        let mut pm = PartMeta::for_kind("dedication");
+        let mut tpl = crate::pagetpl::PageTpl::default();
+        tpl.look = "img".into();
+        tpl.frame_img = Some(LibImg { asset: "ornaments/f.svg".into(), w_px: 700, h_px: 1000, opening: Some([0.11, 0.08, 0.89, 0.92]), name: "f".into(), inset: Some(0.08) });
+        tpl.ornament = "img".into();
+        tpl.orn_img = Some(LibImg { asset: "ornaments/o.svg".into(), w_px: 600, h_px: 60, opening: None, name: "o".into(), inset: None });
+        pm.page = Some(tpl);
+        meta.parts = HashMap::from([(sec.id.to_string(), pm)]);
+        root.sections = vec![sec];
+        let lay = compute_layout(&root, &meta, &b.engine, 0);
+        let page = lay.pages.iter().find(|p| !p.is_blank).expect("a page");
+        assert!(page.images.is_empty(), "no pictures: {:?}", page.images);
+        let fr = page.ornaments.first().expect("the frame first");
+        let path = fr.asset_path.clone().unwrap();
+        assert!(path.starts_with("libframe/ornaments/f.svg/"), "{path}");
+        let svg = crate::pagetpl::svg_for_book(&path, &b.pkg.assets).expect("the frame is drawn");
+        assert_eq!(svg.matches("r=\"10\"").count(), 4, "four corners");
+        let orn = page.ornaments.iter().find(|o| o.asset_path.as_deref() == Some("lib/ornaments/o.svg")).expect("the divider");
+        assert!((orn.rect.width / orn.rect.height - 10.0).abs() < 0.2, "in proportion: {:?}", orn.rect);
+        assert!(crate::pagetpl::svg_for_book("lib/ornaments/o.svg", &b.pkg.assets).is_some());
+        let inset = fr.rect.width.min(fr.rect.height) * 0.08;
+        for f in &page.frames {
+            for l in f.lines.iter().filter(|l| !l.glyphs.is_empty()) {
+                let y = f.rect.y + l.baseline_y;
+                assert!(y > fr.rect.y + inset && y < fr.rect.y + fr.rect.height - inset, "line at {y} outside the frame {:?}", fr.rect);
+            }
+        }
+        // And into the PDF, as drawings.
+        let o = tok_pdf::PdfExportOptions {
+            ornament_assets: page.ornaments.iter().filter_map(|o| o.asset_path.clone()).filter_map(|a| crate::pagetpl::svg_for_book(&a, &b.pkg.assets).map(|s| (a, s))).collect(),
+            ..Default::default()
+        };
+        assert_eq!(o.ornament_assets.len(), 2);
+        tok_pdf::PdfPrePressEngine::export_pdf_with_fonts(&lay.pages, &o, &b.engine.font_manager).expect("pdf");
+    }
+
+    /// An ornament after the last line of every chapter (חבורה), and none
+    /// after an empty chapter; with level 2, after every sub-section too.
+    #[test]
+    fn ornament_at_each_section_end() {
+        let count = |level: u8| {
+            let mut b = new_book("פרק א\nטקסט א\nסעיף\nטקסט ב\nפרק ב\nטקסט ג\nפרק ג");
+            let body = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 7)).expect("text");
+            for (i, st) in [(0, "h1"), (2, "h2"), (4, "h1"), (6, "h1")] {
+                body.paragraphs[i].style_id = st.into();
+            }
+            b.meta.chapter_end_orn = Some(LibImg { asset: "images/e.png".into(), w_px: 200, h_px: 100, opening: None, name: "e".into(), inset: None });
+            b.meta.chapter_end_level = level;
+            b.sync_meta();
+            let lay = b.relayout_now();
+            lay.pages.iter().flat_map(|p| p.images.iter()).filter(|i| i.asset_path == "images/e.png").count()
+        };
+        assert_eq!(count(1), 2, "after chapter א and chapter ב, not after the empty ג");
+        assert_eq!(count(2), 3, "and after the sub-section");
+    }
+    /// Writes a PDF with each frame of the program's library on a dedication
+    /// page, to look at by eye:
+    /// `ORN_PDF=out.pdf cargo test --lib ornaments_sample_pdf -- --ignored`
+    #[test]
+    #[ignore]
+    fn ornaments_sample_pdf() {
+        let Ok(out) = std::env::var("ORN_PDF") else { return };
+        let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ornaments/keter-ornaments.json")).unwrap();
+        let pack: crate::libpack::Pack = serde_json::from_slice(&bytes).unwrap();
+        let inp: NewBookIn = serde_json::from_value(serde_json::json!({
+            "title": "בדיקה", "author": "", "kind": "iyun", "size": "17x24",
+            "custom_w": null, "custom_h": null, "text": "שורה", "docx": null, "docx_map": null
+        }))
+        .unwrap();
+        let mut b = build_new_book(&inp, tok_typeset::font::FontManager::default(), None);
+        let mut root = b.root.clone();
+        let mut meta = b.meta.clone();
+        root.sections.clear();
+        meta.parts.clear();
+        let divs: Vec<_> = pack.items.iter().filter(|i| i.kind != "frame").collect();
+        for (n, f) in pack.items.iter().filter(|i| i.kind == "frame").enumerate() {
+            let d = divs[n % divs.len()];
+            for (it, asset) in [(f, format!("ornaments/{}.svg", f.id)), (d, format!("ornaments/{}.svg", d.id))] {
+                b.pkg.add_ornament_asset(&asset, it.svg.as_bytes().to_vec());
+            }
+            let (dw, dh) = crate::libpack::view_box(&d.svg);
+            let sec = SectionNode::new("הקדשה", "page");
+            let mut pm = PartMeta::for_kind("dedication");
+            let mut tpl = crate::pagetpl::PageTpl::new(if f.use_for == "לעילוי נשמת" { "ilui" } else { "hakdasha" });
+            tpl.look = "img".into();
+            tpl.frame_img = Some(LibImg { asset: format!("ornaments/{}.svg", f.id), w_px: 700, h_px: 1000, opening: None, name: f.name.clone(), inset: Some(crate::libpack::frame_inner(&f.svg)) });
+            tpl.ornament = "img".into();
+            tpl.orn_img = Some(LibImg { asset: format!("ornaments/{}.svg", d.id), w_px: dw as u32, h_px: dh as u32, opening: None, name: d.name.clone(), inset: None });
+            pm.page = Some(tpl);
+            meta.parts.insert(sec.id.to_string(), pm);
+            root.sections.push(sec);
+        }
+        let lay = compute_layout(&root, &meta, &b.engine, 0);
+        let o = tok_pdf::PdfExportOptions {
+            draw_page_numbers: false,
+            ornament_assets: lay.pages.iter().flat_map(|p| p.ornaments.iter()).filter_map(|o| o.asset_path.clone()).filter_map(|a| crate::pagetpl::svg_for_book(&a, &b.pkg.assets).map(|s| (a, s))).collect(),
+            ..Default::default()
+        };
+        std::fs::write(out, tok_pdf::PdfPrePressEngine::export_pdf_with_fonts(&lay.pages, &o, &b.engine.font_manager).unwrap()).unwrap();
     }
 }

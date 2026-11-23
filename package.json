@@ -9,7 +9,9 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "tauri": "tauri",
-    "release": "node scripts/release.mjs"
+    "release": "node scripts/release.mjs",
+    "ornaments": "node scripts/ornaments/build.mjs",
+    "ornaments:publish": "node scripts/ornaments/publish.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.1.1",

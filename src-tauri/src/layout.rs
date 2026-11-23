@@ -703,6 +703,7 @@ fn layout_once(
     crate::pagetpl::fill(&mut doc, meta, engine);
     let content = engine.content_rect_for_side(SpreadSide::Recto);
     crate::pagetpl::chapter_ornaments(&mut doc, meta, content.width);
+    crate::pagetpl::chapter_end_ornaments(&mut doc, meta, content.width);
     fit_images(&mut doc, content.width, content.height);
     let fn_numbers = prepare_footnotes(&mut doc, meta, note_pages);
     let has_toc = doc

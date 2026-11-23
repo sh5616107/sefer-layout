@@ -10,6 +10,7 @@ mod files;
 mod fonts;
 mod layout;
 mod library;
+mod libpack;
 mod meta;
 mod pagetpl;
 mod proof;
@@ -148,6 +149,10 @@ pub fn run() {
             library::library_scan,
             library::library_pick_dir,
             library::library_use,
+            libpack::libpack_status,
+            libpack::libpack_download,
+            libpack::libpack_import,
+            cmds::set_chapter_end_ornament,
             cmds::set_chapter_ornament,
             cmds::delete_empty_paragraphs,
             cmds::pages_content,
@@ -446,7 +451,7 @@ pub fn debug_page_templates(out: &std::path::Path, size: &str) -> Result<usize, 
             .iter()
             .flat_map(|p| p.ornaments.iter())
             .filter_map(|o| o.asset_path.clone())
-            .filter_map(|a| pagetpl::svg_for(&a).map(|s| (a, s)))
+            .filter_map(|a| pagetpl::svg_for_book(&a, &b.pkg.assets).map(|s| (a, s)))
             .collect(),
         ..Default::default()
     };

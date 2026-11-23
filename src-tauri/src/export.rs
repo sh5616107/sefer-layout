@@ -61,7 +61,7 @@ fn options(b: &crate::book::Book, o: &ExportOpts, pages: &[tok_typeset::geometry
             .iter()
             .flat_map(|p| p.ornaments.iter())
             .filter_map(|o| o.asset_path.as_ref())
-            .filter_map(|a| crate::pagetpl::svg_for(a).map(|s| (a.clone(), s)))
+            .filter_map(|a| crate::pagetpl::svg_for_book(a, &b.pkg.assets).map(|s| (a.clone(), s)))
             .collect(),
         ..Default::default()
     }

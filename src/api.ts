@@ -50,6 +50,8 @@ export interface Structure {
   chapter_orn: import("./library").LibImg | null; chapter_orn_pos: string;
   /** Its width in percent of the heading's (0: by its shape), and the space to the heading in points. */
   chapter_orn_size: number; chapter_orn_gap: number;
+  /** The ornament at the end of every section (חבורה), the heading level that opens one, and its width in percent (0: by its shape). */
+  chapter_end_orn: import("./library").LibImg | null; chapter_end_level: number; chapter_end_size: number;
 }
 
 export interface PageInfo { index: number; label: string; part_id: string; width: number; height: number; blank: boolean; errors: number; warnings: number }

@@ -10,21 +10,28 @@ import { h, menu, modal, toast } from "./ui";
 export interface LibItem {
   path: string; name: string; folder: string; kind: "frame" | "ornament";
   w: number; h: number; opening: [number, number, number, number] | null; thumb: string;
+  /** From the program's own library: its kind there, and what a frame suits. */
+  pack?: boolean; cat?: "divider" | "end" | "frame"; use_for?: string;
 }
 /** A library picture as the book keeps it. */
-export interface LibImg { asset: string; w_px: number; h_px: number; opening: [number, number, number, number] | null; name: string }
+export interface LibImg { asset: string; w_px: number; h_px: number; opening: [number, number, number, number] | null; name: string; inset?: number }
+interface PackStatus { installed: boolean; name: string; version: string; count: number; license: string }
 
-let scanned: { dir: string | null; items: LibItem[] } | null = null;
+let scanned: { dir: string | null; items: LibItem[]; pack: LibItem[] } | null = null;
+/** Which library the window opened on last time. */
+let lastSource: "pack" | "folder" | null = null;
 
-async function scan(progress: (done: number, total: number) => void): Promise<{ dir: string | null; items: LibItem[] }> {
+async function scan(progress: (done: number, total: number) => void): Promise<{ dir: string | null; items: LibItem[]; pack: LibItem[] }> {
   const off = await listen<{ done: number; total: number }>("library-progress", (e) => progress(e.payload.done, e.payload.total));
   try {
-    scanned = await call<{ dir: string | null; items: LibItem[] }>("library_scan");
+    scanned = await call<{ dir: string | null; items: LibItem[]; pack: LibItem[] }>("library_scan");
     return scanned;
   } finally {
     off();
   }
 }
+
+type Cat = "divider" | "end" | "frame" | "all";
 
 /** Opens the library to choose a frame or an ornament; resolves with the
  * picture put into the book, or null. */
@@ -36,14 +43,19 @@ export function openLibrary(want: "frame" | "ornament" | "all", browse = false):
       done = true;
       resolve(v);
     };
-    const m = modal(browse ? "ספריית עיטורים ומסגרות" : want === "frame" ? "מסגרת מהספרייה" : "עיטור מהספרייה", { wide: true, onClose: () => finish(null) });
+    const m = modal(browse ? "ספריית עיטורים ומסגרות" : want === "frame" ? "בחירת מסגרת" : "בחירת עיטור", { wide: true, onClose: () => finish(null) });
+    let source: "pack" | "folder" = lastSource ?? "pack";
+    let cat: Cat = want === "frame" ? "frame" : want === "ornament" ? "divider" : "all";
     let kind: "frame" | "ornament" | "all" = want;
     let folder = "";
     let query = "";
-    const dirLine = h("span", { class: "muted small ellipsis grow" });
+    let pack: PackStatus | null = null;
+    const sources = h("div", { class: "seg" });
+    const head = h("div", { class: "lib-head" });
     const kinds = h("div", { class: "seg small" });
     const folders = h("select", { class: "field sel", "aria-label": "תיקייה" }) as HTMLSelectElement;
     const search = h("input", { class: "field", placeholder: "חיפוש לפי שם", "aria-label": "חיפוש" }) as HTMLInputElement;
+    const bar = h("div", { class: "row lib-bar" }, kinds, folders, search);
     const grid = h("div", { class: "lib-grid" });
     const status = h("div", { class: "muted small" });
 
@@ -55,43 +67,162 @@ export function openLibrary(want: "frame" | "ornament" | "all", browse = false):
       await load();
     };
 
-    const drawKinds = () =>
-      kinds.replaceChildren(
-        ...([["frame", "מסגרות"], ["ornament", "עיטורים"], ["all", "הכול"]] as const).map(([v, t]) =>
-          h("button", { class: kind === v ? "on" : "", text: t, onclick: () => { kind = v; drawKinds(); draw(); } }),
+    /** Downloads (or imports) the program's library, then shows it. */
+    const getPack = async (how: "download" | "import", btn?: HTMLButtonElement) => {
+      if (btn) {
+        btn.disabled = true;
+        btn.replaceChildren(h("span", { class: "spinner" }), document.createTextNode(how === "download" ? " מוריד…" : " מייבא…"));
+      }
+      try {
+        const old = pack?.version;
+        const st = await call<PackStatus | null>(how === "download" ? "libpack_download" : "libpack_import");
+        if (!st) return;
+        pack = st;
+        scanned = null;
+        toast(old && old === st.version ? "ספריית העיטורים מעודכנת" : `ספריית העיטורים הותקנה: ${st.count} עיטורים ומסגרות`);
+        await load();
+      } catch (e) {
+        toast((e as Error).message, { error: true, ms: 9000 });
+      } finally {
+        if (btn?.isConnected) {
+          btn.disabled = false;
+          draw();
+        }
+      }
+    };
+
+    const drawSources = () =>
+      sources.replaceChildren(
+        ...([["pack", "ספריית כתר הספר"], ["folder", "התיקייה שלי"]] as const).map(([v, t]) =>
+          h("button", { class: source === v ? "on" : "", text: t, onclick: () => { source = lastSource = v; folder = ""; drawSources(); drawKinds(); drawHead(); draw(); } }),
         ),
       );
 
+    function drawKinds() {
+      if (source === "pack") {
+        const opts: [Cat, string][] =
+          want === "frame" ? [] : want === "ornament" ? [["divider", "מתחת לכותרת"], ["end", "סוף חבורה"], ["all", "הכול"]] : [["divider", "מתחת לכותרת"], ["end", "סוף חבורה"], ["frame", "מסגרות"], ["all", "הכול"]];
+        kinds.hidden = !opts.length;
+        kinds.replaceChildren(...opts.map(([v, t]) => h("button", { class: cat === v ? "on" : "", text: t, onclick: () => { cat = v; drawKinds(); draw(); } })));
+      } else {
+        kinds.hidden = false;
+        kinds.replaceChildren(
+          ...([["frame", "מסגרות"], ["ornament", "עיטורים"], ["all", "הכול"]] as const).map(([v, t]) =>
+            h("button", { class: kind === v ? "on" : "", text: t, onclick: () => { kind = v; drawKinds(); draw(); } }),
+          ),
+        );
+      }
+    }
+
+    function drawHead() {
+      if (source === "pack") {
+        head.replaceChildren(
+          ...(pack?.installed
+            ? [
+                h("span", { class: "muted small grow", text: `גרסה ${pack.version} · ${pack.count} עיטורים ומסגרות`, title: pack.license }),
+                h("button", { class: "link small", text: "בדוק עדכון", title: "הורד שוב את ספריית העיטורים, אם יצאה גרסה חדשה", onclick: (e: Event) => void getPack("download", e.currentTarget as HTMLButtonElement) }),
+                h("button", { class: "link small", text: "ייבוא מקובץ", title: "קובץ keter-ornaments.json שהורד ידנית", onclick: () => void getPack("import") }),
+              ]
+            : []),
+        );
+      } else {
+        const dir = scanned?.dir ?? S.init?.settings.ornament_dir ?? null;
+        head.replaceChildren(
+          h("span", { class: "muted small ellipsis grow", text: dir ?? "" }),
+          ...(dir
+            ? [
+                h("button", { class: "link small", text: "החלף תיקייה", onclick: () => void pickDir() }),
+                h("button", { class: "link small", text: "רענן", title: "קרא שוב את התיקייה", onclick: () => { scanned = null; void load(); } }),
+              ]
+            : []),
+        );
+      }
+    }
+
+    function packEmpty(): HTMLElement {
+      const dl = h("button", { class: "pill primary", text: "הורד את ספריית העיטורים" }) as HTMLButtonElement;
+      dl.onclick = () => void getPack("download", dl);
+      return h(
+        "div",
+        { class: "empty-state lib-welcome" },
+        h("div", { class: "lib-welcome-art", html: WELCOME_ART }),
+        h("p", { class: "strong", text: "ספריית העיטורים של כתר הספר" }),
+        h("p", { class: "muted", text: "עיטורים מתחת לכותרות, עיטורים לסוף כל חבורה, ומסגרות לדף הקדשה ולעילוי נשמת. הכול צויר במיוחד לתוכנה, כקווים חדים שנראים טוב בכל גודל, ומותר להשתמש בהם בכל ספר בלי חשש לזכויות יוצרים." }),
+        h("p", { class: "muted small", text: "ההורדה קטנה (כ-120 ק״ב) ונעשית פעם אחת." }),
+        h("div", { class: "row center" }, dl, h("button", { class: "link small", text: "ייבוא מקובץ", onclick: () => void getPack("import") })),
+      );
+    }
+
+    function card(it: LibItem): HTMLElement {
+      const wide = it.cat === "divider" || (it.pack && it.h > 0 && it.w / it.h > 2.6);
+      return h(
+        "button",
+        {
+          class: "lib-item" + (wide ? " wide" : "") + (it.cat === "frame" ? " tall" : ""),
+          title: it.pack ? `${it.folder} / ${it.name}${it.use_for ? `\nמתאימה ל${it.use_for}` : ""}` : `${it.folder ? it.folder + " / " : ""}${it.name}\n${it.w}×${it.h} פיקסלים`,
+          onclick: async (e: Event) => {
+            const b = e.currentTarget as HTMLButtonElement;
+            if (browse) return void useMenu(b, it, () => m.close());
+            b.disabled = true;
+            try {
+              const img = await call<LibImg>("library_use", { path: it.path });
+              finish(img);
+              m.close();
+            } catch (err) {
+              toast((err as Error).message, { error: true });
+              b.disabled = false;
+            }
+          },
+        },
+        h("img", { src: it.thumb, alt: it.name, loading: "lazy", draggable: false }),
+        h("span", { class: "small ellipsis", text: it.name }),
+        it.use_for ? h("span", { class: "lib-tag", text: it.use_for }) : null,
+      );
+    }
+
     function draw() {
+      folders.hidden = source === "pack" || folders.options.length < 3;
+      if (source === "pack") {
+        const all = scanned?.pack ?? [];
+        if (!all.length) {
+          bar.hidden = true;
+          status.textContent = "";
+          grid.replaceChildren(packEmpty());
+          return;
+        }
+        bar.hidden = false;
+        const allowed = (it: LibItem) => (want === "frame" ? it.cat === "frame" : want === "ornament" ? it.cat !== "frame" : true);
+        const items = all.filter((it) => allowed(it) && (cat === "all" || it.cat === cat) && (!query || it.name.includes(query) || (it.use_for ?? "").includes(query)));
+        grid.replaceChildren(...items.map(card));
+        status.textContent = `${items.length} מתוך ${all.filter(allowed).length}`;
+        if (!items.length) grid.append(h("p", { class: "muted", text: "לא נמצא עיטור בשם הזה." }));
+        return;
+      }
+      bar.hidden = false;
+      const dir = scanned?.dir ?? S.init?.settings.ornament_dir ?? null;
+      if (!dir) {
+        bar.hidden = true;
+        grid.replaceChildren(
+          h(
+            "div",
+            { class: "empty-state" },
+            h("p", { class: "strong", text: "עדיין לא נבחרה תיקיית עיטורים" }),
+            h("p", { class: "muted", text: "בחר תיקייה עם מסגרות ועיטורים משלך (PNG או JPEG). התמונות נשארות במקומן, ונכנסות לספר רק כשבוחרים אותן." }),
+            h("button", { class: "pill primary", text: "בחר תיקייה", onclick: () => void pickDir() }),
+          ),
+        );
+        status.textContent = "";
+        return;
+      }
+      if (scanned && !scanned.items.length) {
+        grid.replaceChildren(h("div", { class: "empty-state" }, h("p", { class: "muted", text: "לא נמצאו בתיקייה תמונות PNG או JPEG." }), h("button", { class: "pill", text: "בחר תיקייה אחרת", onclick: () => void pickDir() })));
+        status.textContent = "";
+        return;
+      }
       const items = (scanned?.items ?? []).filter(
         (it) => (kind === "all" || it.kind === kind) && (!folder || it.folder === folder) && (!query || it.name.includes(query) || it.folder.includes(query)),
       );
-      grid.replaceChildren(
-        ...items.map((it) =>
-          h(
-            "button",
-            {
-              class: "lib-item",
-              title: `${it.folder ? it.folder + " / " : ""}${it.name}\n${it.w}×${it.h} פיקסלים`,
-              onclick: async (e: Event) => {
-                const b = e.currentTarget as HTMLButtonElement;
-                if (browse) return void useMenu(b, it, () => m.close());
-                b.disabled = true;
-                try {
-                  const img = await call<LibImg>("library_use", { path: it.path });
-                  finish(img);
-                  m.close();
-                } catch (err) {
-                  toast((err as Error).message, { error: true });
-                  b.disabled = false;
-                }
-              },
-            },
-            h("img", { src: it.thumb, alt: it.name, loading: "lazy" }),
-            h("span", { class: "small ellipsis", text: it.name }),
-          ),
-        ),
-      );
+      grid.replaceChildren(...items.map(card));
       status.textContent = scanned?.items.length ? `${items.length} מתוך ${scanned.items.length} תמונות` : "";
       if (scanned?.items.length && !items.length) grid.append(h("p", { class: "muted", text: "אין כאן תמונות מהסוג הזה. נסה ״הכול״." }));
     }
@@ -99,52 +230,50 @@ export function openLibrary(want: "frame" | "ornament" | "all", browse = false):
     function drawFolders() {
       const names = [...new Set((scanned?.items ?? []).map((i) => i.folder))].sort();
       folders.replaceChildren(h("option", { value: "", text: "כל התיקיות" }), ...names.map((f) => h("option", { value: f, text: f || "(בראש התיקייה)", selected: f === folder })));
-      folders.hidden = names.length < 2;
     }
 
     async function load() {
-      const dir = S.init?.settings.ornament_dir ?? null;
-      dirLine.textContent = dir ?? "";
-      if (!dir) {
-        grid.replaceChildren(
-          h(
-            "div",
-            { class: "empty-state" },
-            h("p", { class: "strong", text: "עדיין לא נבחרה תיקיית עיטורים" }),
-            h("p", { class: "muted", text: "בחר תיקייה עם מסגרות ועיטורים (PNG או JPEG). התמונות נשארות במקומן, ונכנסות לספר רק כשבוחרים אותן." }),
-            h("button", { class: "pill primary", text: "בחר תיקייה", onclick: () => void pickDir() }),
-          ),
-        );
-        return;
-      }
       if (!scanned) {
-        grid.replaceChildren(h("div", { class: "row center" }, h("span", { class: "spinner" }), h("span", { class: "muted", text: "קורא את התיקייה…" })));
+        grid.replaceChildren(h("div", { class: "row center" }, h("span", { class: "spinner" }), h("span", { class: "muted", text: "קורא את הספרייה…" })));
         try {
-          await scan((d, t) => {
-            const p = grid.querySelector(".muted");
-            if (p) p.textContent = `קורא את התיקייה… ${d} מתוך ${t} (רק בפעם הראשונה)`;
-          });
+          [, pack] = await Promise.all([
+            scan((d, t) => {
+              const p = grid.querySelector(".muted");
+              if (p) p.textContent = `קורא את התיקייה… ${d} מתוך ${t} (רק בפעם הראשונה)`;
+            }),
+            call<PackStatus>("libpack_status"),
+          ]);
         } catch (e) {
           grid.replaceChildren(h("div", { class: "empty-state" }, h("p", { class: "bad-t", text: (e as Error).message }), h("button", { class: "pill", text: "בחר תיקייה", onclick: () => void pickDir() })));
           return;
         }
+      } else if (!pack) {
+        pack = await call<PackStatus>("libpack_status").catch(() => null);
       }
+      // First time: the program's library, unless only the user's folder has pictures.
+      if (!lastSource) source = !scanned?.pack.length && scanned?.items.length ? "folder" : "pack";
+      drawSources();
+      drawKinds();
+      drawHead();
       drawFolders();
       draw();
     }
 
     folders.addEventListener("change", () => { folder = folders.value; draw(); });
     search.addEventListener("input", () => { query = search.value.trim(); draw(); });
+    drawSources();
     drawKinds();
-    m.body.append(
-      h("div", { class: "row" }, dirLine, h("button", { class: "link small", text: "החלף תיקייה", onclick: () => void pickDir() }), h("button", { class: "link small", text: "רענן", title: "קרא שוב את התיקייה", onclick: () => { scanned = null; void load(); } })),
-      h("div", { class: "row lib-bar" }, kinds, folders, search),
-      grid,
-      status,
-    );
+    m.body.append(h("div", { class: "row lib-top" }, sources, head), bar, grid, status);
     void load();
   });
 }
+
+/** A small drawing for the library's first screen (a rosette between two leaves). */
+const WELCOME_ART =
+  '<svg viewBox="0 0 240 60" width="240" height="60" aria-hidden="true"><g fill="currentColor"><path d="M120 30 m-9 0 a9 9 0 1 0 18 0 a9 9 0 1 0 -18 0"/>' +
+  '<path d="M104 30 C90 18 70 18 46 30 C70 42 90 42 104 30Z"/><path d="M136 30 C150 18 170 18 194 30 C170 42 150 42 136 30Z"/>' +
+  '<circle cx="34" cy="30" r="3"/><circle cx="206" cy="30" r="3"/><circle cx="22" cy="30" r="2"/><circle cx="218" cy="30" r="2"/></g>' +
+  '<circle cx="120" cy="30" r="4" fill="var(--surface)"/></svg>';
 
 /** Puts a library picture into the book and hands it on. */
 async function take(path: string): Promise<LibImg | null> {
@@ -181,6 +310,10 @@ function useMenu(anchor: HTMLElement, it: LibItem, close: () => void) {
       label: "עיטור בפתיחת כל פרק",
       onClick: run((img) => mutate(call("set_chapter_ornament", { img, pos: S.st!.chapter_orn_pos || "before" })), "העיטור נוסף לכל פתיחת פרק"),
     },
+    {
+      label: "עיטור בסוף כל חבורה",
+      onClick: run((img) => mutate(call("set_chapter_end_ornament", { img, level: S.st!.chapter_end_level || 1, size: null })), "העיטור נוסף בסוף כל חבורה"),
+    },
     { label: "", sep: true, onClick: () => {} },
     ...(part && page
       ? [
@@ -189,8 +322,8 @@ function useMenu(anchor: HTMLElement, it: LibItem, close: () => void) {
         ]
       : []),
     {
-      label: textPart ? `תמונה בטקסט של ״${part!.name}״, במקום הסמן` : "תמונה בטקסט (בחר קודם חלק עם טקסט)",
-      disabled: !textPart,
+      label: it.pack ? "תמונה בטקסט (רק מהתיקייה שלך)" : textPart ? `תמונה בטקסט של ״${part!.name}״, במקום הסמן` : "תמונה בטקסט (בחר קודם חלק עם טקסט)",
+      disabled: !textPart || !!it.pack,
       onClick: async () => {
         close();
         const { editor } = await import("./editor");
