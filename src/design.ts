@@ -30,6 +30,15 @@ let thumbGen = -1;
 
 export function mountDesign() {
   panel = $("design-panel");
+  // Scrolling the panel stops a pending preview and hides one that is showing.
+  const onScroll = () => {
+    lastScroll = performance.now();
+    clearTimeout(hoverTimer);
+    previewSeq++;
+    hidePreview();
+  };
+  panel.addEventListener("scroll", onScroll, { passive: true });
+  panel.addEventListener("wheel", onScroll, { passive: true });
   on("structure", () => {
     if (S.leftPanel === "design") draw();
   });
@@ -219,6 +228,7 @@ function stepTemplate(b: HTMLElement) {
   b.append(grid);
   if (S.st!.gen !== thumbGen) {
     thumbCache.clear();
+    previewCache.clear();
     thumbGen = S.st!.gen;
   }
   for (const [id, name, sub] of S.st!.templates) {
@@ -228,18 +238,20 @@ function stepTemplate(b: HTMLElement) {
       await mutate(call("apply_template", { id }));
       markDone("template");
     }, vis);
-    c.addEventListener("mouseenter", () => {
-      hoverTimer = window.setTimeout(async () => {
-        try {
-          const pages = await call<[number, number, string][]>("template_preview", { id, pages: 2 });
-          if (c.matches(":hover")) showPreview(pages, `תצוגה מקדימה: ${name}`);
-        } catch {
-          /* ignore */
+    hoverIntent(c, async () => {
+      const seq = ++previewSeq;
+      try {
+        let pages = previewCache.get(id);
+        if (!pages) {
+          pages = await call<[number, number, string][]>("template_preview", { id, pages: 2 });
+          previewCache.set(id, pages);
         }
-      }, 200);
-    });
-    c.addEventListener("mouseleave", () => {
-      clearTimeout(hoverTimer);
+        if (seq === previewSeq && c.matches(":hover")) showPreview(pages, `תצוגה מקדימה: ${name}`);
+      } catch {
+        /* ignore */
+      }
+    }, () => {
+      previewSeq++;
       hidePreview();
     });
     grid.append(c);
@@ -258,7 +270,30 @@ function stepTemplate(b: HTMLElement) {
     }
   }
 }
+/** Two-page previews of each template, for the book as it is now. */
+const previewCache = new Map<string, [number, number, string][]>();
+let previewSeq = 0;
 let hoverTimer: number | undefined;
+/** When the design panel last scrolled: a card that slides under a still
+ * pointer while scrolling is not one the user is pointing at. */
+let lastScroll = 0;
+
+/** Shows a preview only once the pointer rests on the card: not while the
+ * panel scrolls under it, and not while the pointer is passing over it. */
+function hoverIntent(el: HTMLElement, fire: () => void, cancel: () => void) {
+  const REST = 450;
+  const arm = () => {
+    clearTimeout(hoverTimer);
+    if (performance.now() - lastScroll < 300) return;
+    hoverTimer = window.setTimeout(fire, REST);
+  };
+  el.addEventListener("mouseenter", arm);
+  el.addEventListener("mousemove", arm);
+  el.addEventListener("mouseleave", () => {
+    clearTimeout(hoverTimer);
+    cancel();
+  });
+}
 function setThumb(el: HTMLElement, packed: string) {
   const i = packed.indexOf("|");
   const j = packed.indexOf("|", i + 1);
