@@ -600,3 +600,13 @@ body[data-mode="writing"] .w-center { background: var(--canvas); padding: 32px 1
 /* The small switch's pressed knob stretches less, so it stays inside its track. */
 .chk.small > input[type="checkbox"]:active:not(:disabled)::before { width: 16px; }
 .chk.small > input[type="checkbox"]:checked:active:not(:disabled)::before { inset-inline-start: 12px; }
+.heads-map .map-row { flex-wrap: wrap; justify-content: flex-start; }
+.heads-map .map-row > .ellipsis { flex: 1 1 120px; }
+.heads-map label.row { display: inline-flex; align-items: center; gap: 4px; }
+.extra-heads { display: grid; gap: 6px; margin: 10px 0 4px; }
+.extra-add .field { width: 130px; }
+.link.danger { color: var(--danger); }
+/* The user's own heading styles in the text view, by their level. */
+.blk[data-style^="h1-"] .blk-text { font-size: 1.5em; font-weight: 700; text-align: center; margin-top: .6em; }
+.blk[data-style^="h2-"] .blk-text { font-size: 1.25em; font-weight: 700; margin-top: .5em; }
+.blk[data-style^="h3-"] .blk-text, .blk[data-style^="h4-"] .blk-text { font-weight: 700; margin-top: .3em; }

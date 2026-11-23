@@ -708,7 +708,7 @@ pub fn chapter_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f32) 
         let orn = ornament_for(pm.cloned().unwrap_or_default().columns_in(meta.design.columns));
         let Some(flow) = sec.main_flow_mut() else { continue };
         for p in flow.paragraphs.iter_mut() {
-            if p.style_id == "h1" && p.ornament.is_none() && p.image.is_none() && !p.text.trim().is_empty() {
+            if meta.design.opens_chapter(&p.style_id) && p.ornament.is_none() && p.image.is_none() && !p.text.trim().is_empty() {
                 p.ornament = Some(orn.clone());
             }
         }
@@ -717,7 +717,7 @@ pub fn chapter_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f32) 
 
 /// Heading level of a paragraph style ("h2" is 2), or None.
 fn head_level(style: &str) -> Option<u8> {
-    style.strip_prefix('h').and_then(|n| n.parse().ok()).filter(|n| (1..=6).contains(n))
+    crate::book::heading_depth(style)
 }
 
 /// An ornament at the end of every section (חבורה): after the last line

@@ -843,7 +843,7 @@ export class Editor {
     const style = blk.dataset.style ?? "body";
     const empty = !blk.dataset.image && !readText(blk.querySelector(".blk-text") as HTMLElement).text;
     menu(anchor, [
-      ...(S.st?.styles ?? []).map((s) => ({ label: s.name, hint: s.base ? "" : "מותאם", onClick: () => void this.setStyle(blk, s.id) })),
+      ...(S.st?.styles ?? []).map((s) => ({ label: s.name, hint: s.base ? "" : s.level ? `כותרת ${s.level}` : "מותאם", onClick: () => void this.setStyle(blk, s.id) })),
       { label: "", sep: true, onClick: () => {} },
       { label: "מחק את הפסקה", disabled: ro, onClick: () => void this.deleteBlock(blk) },
       { label: "בחר פסקאות מכאן", hint: "Shift+לחיצה", disabled: ro, onClick: () => this.pickRange(blk.dataset.id!, blk.dataset.id!) },

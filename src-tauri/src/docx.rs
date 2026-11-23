@@ -8,7 +8,7 @@ use std::path::Path;
 
 use quick_xml::events::Event;
 use quick_xml::Reader;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tok_core::id::FractionalIndex;
 use tok_core::model::{DocumentRoot, ParagraphNode, SectionNode};
 use tok_core::spans::{normalize_spans, TextSpan};
@@ -42,6 +42,25 @@ pub struct ImpPara {
     pub spans: Vec<(usize, usize, bool, bool, bool)>,
     pub notes: Vec<(usize, String)>,
     pub style_name: Option<String>,
+    /// The Word heading style of the user's own this paragraph has (one
+    /// based on a heading, or with an outline level), by name.
+    pub head: Option<String>,
+}
+
+/// A heading style of the user's own found in the Word file, and what the
+/// import makes of it. The preview shows these and sends the choices back.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ImpHead {
+    pub name: String,
+    /// 1 to 4.
+    pub level: u8,
+    /// Each paragraph of this style starts a new chapter (and a new part in
+    /// the preview).
+    pub chapter: bool,
+    /// Listed in the table of contents.
+    pub in_toc: bool,
+    #[serde(default)]
+    pub count: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -58,6 +77,7 @@ pub struct Imported {
     pub footnotes: usize,
     pub words: usize,
     pub custom_styles: Vec<String>,
+    pub heads: Vec<ImpHead>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -80,6 +100,7 @@ pub struct DocxPreview {
     report: Vec<ReportLine>,
     footnotes: usize,
     words: usize,
+    heads: Vec<ImpHead>,
 }
 
 fn attr(e: &quick_xml::events::BytesStart, key: &[u8]) -> Option<String> {
@@ -231,7 +252,10 @@ fn role_of(name: &str, outline: Option<u8>) -> (String, bool) {
     }
 }
 
-pub fn import(path: &Path) -> Result<Imported, String> {
+/// Reads a Word or text file. `choices` are the preview's answers for the
+/// heading styles of the user's own (level, chapter, contents); styles not in
+/// it get the suggested ones.
+pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, String> {
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
     if ext == "doc" {
         return Err("זה קובץ Word ישן (doc). פתח אותו ב-Word ושמור מחדש כ-docx, ואז נסה שוב.".into());
@@ -278,6 +302,10 @@ pub fn import(path: &Path) -> Result<Imported, String> {
         }
         let name = def.map(|d| d.name.clone()).unwrap_or_default();
         let (role, known) = role_of(&name, outline);
+        // A style of the user's own that is a heading by its outline level
+        // (its own, or one inherited from "heading 1" and the like) keeps
+        // its name.
+        let head = (!name.trim().is_empty() && !role_of(&name, None).1 && role.starts_with('h')).then(|| name.clone());
         let mut text = String::new();
         let mut spans = Vec::new();
         for r in &rp.runs {
@@ -290,7 +318,7 @@ pub fn import(path: &Path) -> Result<Imported, String> {
         }
         let t = text.trim_end();
         if t.trim().is_empty() && rp.notes.is_empty() {
-            paras.push((ImpPara { role: "empty".into(), text: String::new(), spans: vec![], notes: vec![], style_name: None }, rp.section_break));
+            paras.push((ImpPara { role: "empty".into(), text: String::new(), spans: vec![], notes: vec![], style_name: None, head: None }, rp.section_break));
             continue;
         }
         let keep = t.chars().count();
@@ -314,12 +342,24 @@ pub fn import(path: &Path) -> Result<Imported, String> {
             report.push(ReportLine { kind: "changed".into(), text: format!("שורה מודגשת קצרה סומנה ככותרת: {}", t.chars().take(30).collect::<String>()) });
         }
         paras.push((
-            ImpPara { role, text: t.to_string(), spans, notes: rp.notes, style_name },
+            ImpPara { role, text: t.to_string(), spans, notes: rp.notes, style_name, head },
             rp.section_break,
         ));
     }
 
-    // Chapters: split on level-1 headings and on Word section breaks.
+    let heads = suggest_heads(&paras, choices);
+    for (p, _) in paras.iter_mut() {
+        if let Some(h) = p.head.as_ref().and_then(|n| heads.iter().find(|h| &h.name == n)) {
+            p.role = format!("h{}", h.level.clamp(1, 4));
+        }
+    }
+    let opens = |p: &ImpPara| match &p.head {
+        Some(n) => heads.iter().any(|h| &h.name == n && h.chapter),
+        None => p.role == "h1",
+    };
+
+    // Chapters: split on level-1 headings (and the heading styles chosen to
+    // open one) and on Word section breaks.
     let mut chapters: Vec<ImpChapter> = Vec::new();
     let mut cur: Option<ImpChapter> = None;
     let mut pending_break = false;
@@ -328,11 +368,12 @@ pub fn import(path: &Path) -> Result<Imported, String> {
             pending_break |= sect_break;
             continue;
         }
-        if p.role == "h1" || pending_break || cur.is_none() {
+        let opens_here = opens(&p);
+        if opens_here || pending_break || cur.is_none() {
             if let Some(c) = cur.take() {
                 chapters.push(c);
             }
-            let title = if p.role == "h1" { p.text.clone() } else { format!("קטע {}", chapters.len() + 1) };
+            let title = if opens_here { p.text.clone() } else { format!("קטע {}", chapters.len() + 1) };
             cur = Some(ImpChapter { kind: suggest_kind(&title), title, paras: Vec::new() });
         }
         pending_break = sect_break;
@@ -342,10 +383,20 @@ pub fn import(path: &Path) -> Result<Imported, String> {
         chapters.push(c);
     }
     let words: usize = chapters.iter().flat_map(|c| c.paras.iter()).map(|p| p.text.split_whitespace().count()).sum();
-    let heads = chapters.iter().flat_map(|c| c.paras.iter()).filter(|p| p.role.starts_with('h')).count();
-    report.insert(0, ReportLine { kind: "kept".into(), text: format!("{heads} כותרות נשמרו ככותרות") });
+    let n_heads = chapters.iter().flat_map(|c| c.paras.iter()).filter(|p| p.role.starts_with('h')).count();
+    report.insert(0, ReportLine { kind: "kept".into(), text: format!("{n_heads} כותרות נשמרו ככותרות") });
     if footnotes > 0 {
         report.insert(1, ReportLine { kind: "kept".into(), text: format!("{footnotes} הערות שוליים נקראו מהקובץ") });
+    }
+    if !heads.is_empty() {
+        report.push(ReportLine {
+            kind: "kept".into(),
+            text: format!(
+                "{} סגנונות כותרת נשמרו בשמם: {}",
+                heads.len(),
+                heads.iter().map(|h| format!("{} (רמה {})", h.name, h.level)).collect::<Vec<_>>().join(", ")
+            ),
+        });
     }
     if !custom.is_empty() {
         report.push(ReportLine {
@@ -353,7 +404,52 @@ pub fn import(path: &Path) -> Result<Imported, String> {
             text: format!("{} סגנונות נשמרו כסגנונות חופשיים: {}", custom.len(), custom.join(", ")),
         });
     }
-    Ok(Imported { chapters, report, footnotes, words, custom_styles: custom })
+    Ok(Imported { chapters, report, footnotes, words, custom_styles: custom, heads })
+}
+
+/// The heading styles of the user's own in the order they first appear, with
+/// what to make of each: the preview's choice when there is one, else a
+/// suggestion. A level-1 style that mostly comes right after another level-1
+/// heading (the author's name under the title of a section) is a subtitle:
+/// it does not open a chapter and stays out of the contents.
+fn suggest_heads(paras: &[(ImpPara, bool)], choices: Option<&[ImpHead]>) -> Vec<ImpHead> {
+    let mut out: Vec<ImpHead> = Vec::new();
+    let mut follows: HashMap<String, usize> = HashMap::new();
+    let mut prev_l1 = false;
+    for (p, _) in paras {
+        if p.role == "empty" {
+            continue;
+        }
+        if let Some(n) = &p.head {
+            match out.iter_mut().find(|h| &h.name == n) {
+                Some(h) => h.count += 1,
+                None => out.push(ImpHead {
+                    name: n.clone(),
+                    level: p.role.trim_start_matches('h').parse().unwrap_or(1),
+                    chapter: false,
+                    in_toc: true,
+                    count: 1,
+                }),
+            }
+            if prev_l1 {
+                *follows.entry(n.clone()).or_default() += 1;
+            }
+        }
+        prev_l1 = p.role == "h1";
+    }
+    for h in out.iter_mut() {
+        if h.level == 1 {
+            let sub = follows.get(&h.name).copied().unwrap_or(0) * 2 > h.count;
+            h.chapter = !sub;
+            h.in_toc = !sub;
+        }
+        if let Some(c) = choices.and_then(|c| c.iter().find(|c| c.name == h.name)) {
+            h.level = c.level.clamp(1, 4);
+            h.chapter = c.chapter;
+            h.in_toc = c.in_toc;
+        }
+    }
+    out
 }
 
 fn from_plain(text: &str) -> Imported {
@@ -361,7 +457,7 @@ fn from_plain(text: &str) -> Imported {
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .map(|l| ImpPara { role: "body".into(), text: l.to_string(), spans: vec![], notes: vec![], style_name: None })
+        .map(|l| ImpPara { role: "body".into(), text: l.to_string(), spans: vec![], notes: vec![], style_name: None, head: None })
         .collect();
     let words = paras.iter().map(|p| p.text.split_whitespace().count()).sum();
     Imported {
@@ -370,6 +466,7 @@ fn from_plain(text: &str) -> Imported {
         footnotes: 0,
         words,
         custom_styles: vec![],
+        heads: vec![],
     }
 }
 
@@ -498,8 +595,8 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
     out
 }
 
-pub fn preview(path: &Path) -> Result<DocxPreview, String> {
-    let imp = import(path)?;
+pub fn preview(path: &Path, choices: Option<&[ImpHead]>) -> Result<DocxPreview, String> {
+    let imp = import(path, choices)?;
     Ok(DocxPreview {
         chapters: imp
             .chapters
@@ -514,6 +611,7 @@ pub fn preview(path: &Path) -> Result<DocxPreview, String> {
         report: imp.report,
         footnotes: imp.footnotes,
         words: imp.words,
+        heads: imp.heads,
     })
 }
 
@@ -540,6 +638,20 @@ pub fn apply_import(
     let body_flow_idx = &mut None::<FractionalIndex>;
     body.main_flow_mut().unwrap().paragraphs.clear();
 
+    // The user's heading styles: each a heading style of its own, at its
+    // level, looking at first like that level.
+    let mut head_ids: HashMap<String, String> = HashMap::new();
+    for h in &imp.heads {
+        let key = slug(&h.name);
+        let mut e = meta.design.new_extra_head(&h.name, h.level, &key);
+        e.chapter = h.chapter;
+        e.in_toc = h.in_toc;
+        head_ids.insert(h.name.clone(), e.id.clone());
+        meta.design.extra_heads.retain(|x| x.id != e.id);
+        meta.design.extra_heads.push(e);
+    }
+    meta.design.apply(root);
+
     // Free styles for custom Word styles.
     for name in &imp.custom_styles {
         let base = root.paragraph_styles.iter().find(|s| s.id == "body").cloned().unwrap_or_default();
@@ -563,9 +675,10 @@ pub fn apply_import(
         let mut notes_prev: Option<FractionalIndex> = None;
         let mut notes_acc: Vec<ParagraphNode> = Vec::new();
         for p in &ch.paras {
-            let style = match (&p.style_name, p.role.as_str()) {
-                (Some(n), _) => slug(n),
-                (None, r) => r.to_string(),
+            let style = match (&p.head, &p.style_name, p.role.as_str()) {
+                (Some(h), _, r) => head_ids.get(h).cloned().unwrap_or_else(|| r.to_string()),
+                (None, Some(n), _) => slug(n),
+                (None, None, r) => r.to_string(),
             };
             let flow = if target_body { body.main_flow_mut().unwrap() } else { sec.as_mut().unwrap().main_flow_mut().unwrap() };
             let idx = if target_body {
@@ -671,5 +784,129 @@ fn default_name(kind: &str) -> &'static str {
         "dedication" => "הקדשה",
         "toc" => "תוכן עניינים",
         _ => "חלק",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// A Word file with two styles of the user's own based on heading 1
+    /// ("כותרת חבורה", "שם הכותב"), and headings 2 and 3, as Hebrew Word
+    /// writes them (style ids "1", "2", "3"; the custom ones carry no outline
+    /// level of their own).
+    fn sample_docx() -> std::path::PathBuf {
+        let styles = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:style w:type="paragraph" w:default="1" w:styleId="a"><w:name w:val="Normal"/></w:style>
+<w:style w:type="paragraph" w:styleId="1"><w:name w:val="heading 1"/><w:basedOn w:val="a"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
+<w:style w:type="paragraph" w:styleId="2"><w:name w:val="heading 2"/><w:basedOn w:val="a"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr></w:style>
+<w:style w:type="paragraph" w:styleId="3"><w:name w:val="heading 3"/><w:basedOn w:val="a"/><w:pPr><w:outlineLvl w:val="2"/></w:pPr></w:style>
+<w:style w:type="paragraph" w:customStyle="1" w:styleId="hav"><w:name w:val="כותרת חבורה"/><w:basedOn w:val="1"/><w:rPr><w:sz w:val="40"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:customStyle="1" w:styleId="auth"><w:name w:val="שם הכותב"/><w:basedOn w:val="1"/></w:style>
+</w:styles>"#;
+        let p = |style: &str, text: &str| {
+            let st = if style.is_empty() { String::new() } else { format!(r#"<w:pPr><w:pStyle w:val="{style}"/></w:pPr>"#) };
+            format!("<w:p>{st}<w:r><w:t>{text}</w:t></w:r></w:p>")
+        };
+        let mut body = String::new();
+        for (hav, auth) in [("חבורה ראשונה", "רבי ראובן"), ("חבורה שנייה", "רבי שמעון")] {
+            body += &p("hav", hav);
+            body += &p("auth", auth);
+            body += &p("", "דברי פתיחה של החבורה, טקסט רגיל לגמרי.");
+            body += &p("2", "סעיף ראשון");
+            body += &p("", "טקסט של הסעיף הראשון בחבורה.");
+            body += &p("3", "תת סעיף");
+            body += &p("", "טקסט של תת הסעיף.");
+        }
+        let doc = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+        );
+        let dir = std::env::temp_dir().join(format!("keter-docx-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("heads.docx");
+        let f = std::fs::File::create(&path).unwrap();
+        let mut z = zip::ZipWriter::new(f);
+        let o = zip::write::SimpleFileOptions::default();
+        z.start_file("word/styles.xml", o).unwrap();
+        z.write_all(styles.as_bytes()).unwrap();
+        z.start_file("word/document.xml", o).unwrap();
+        z.write_all(doc.as_bytes()).unwrap();
+        z.finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn heading_styles_of_the_users_own_keep_their_names() {
+        let path = sample_docx();
+        let imp = import(&path, None).unwrap();
+        assert_eq!(
+            imp.heads,
+            vec![
+                ImpHead { name: "כותרת חבורה".into(), level: 1, chapter: true, in_toc: true, count: 2 },
+                ImpHead { name: "שם הכותב".into(), level: 1, chapter: false, in_toc: false, count: 2 },
+            ],
+            "the author's name under each title is a subtitle, not a chapter"
+        );
+        let titles: Vec<&str> = imp.chapters.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["חבורה ראשונה", "חבורה שנייה"]);
+        assert!(imp.custom_styles.is_empty());
+
+        // In the book: styles by name, at their level, paragraphs in them.
+        let inp: crate::cmds::NewBookIn = serde_json::from_value(serde_json::json!({
+            "title": "בדיקה", "author": "", "kind": "iyun", "size": "17x24",
+            "custom_w": null, "custom_h": null, "text": null, "docx": null, "docx_map": null
+        }))
+        .unwrap();
+        let mut b = crate::cmds::build_new_book(&inp, tok_typeset::font::FontManager::default(), Some(imp));
+        let d = &b.meta.design;
+        assert_eq!(d.extra_heads.len(), 2);
+        let hav = d.extra_heads.iter().find(|e| e.name == "כותרת חבורה").unwrap().clone();
+        let auth = d.extra_heads.iter().find(|e| e.name == "שם הכותב").unwrap().clone();
+        assert!(hav.id.starts_with("h1-") && auth.id.starts_with("h1-"));
+        assert!(d.opens_chapter(&hav.id) && !d.opens_chapter(&auth.id));
+        assert!(d.head_in_toc(&hav.id) && !d.head_in_toc(&auth.id));
+        for e in [&hav, &auth] {
+            let s = b.root.paragraph_styles.iter().find(|s| s.id == e.id).expect("style in the book");
+            assert_eq!(s.name, e.name);
+        }
+        let pars: Vec<(String, String)> = b
+            .root
+            .sections
+            .iter()
+            .filter_map(|s| s.main_flow())
+            .flat_map(|f| f.paragraphs.iter().map(|p| (p.style_id.clone(), p.text.clone())))
+            .collect();
+        let style_of = |t: &str| pars.iter().find(|p| p.1 == t).map(|p| p.0.clone()).unwrap();
+        assert_eq!(style_of("חבורה שנייה"), hav.id);
+        assert_eq!(style_of("רבי שמעון"), auth.id);
+        assert_eq!(style_of("סעיף ראשון"), "h2");
+        assert_eq!(style_of("תת סעיף"), "h3");
+        assert_eq!(crate::book::heading_depth(&auth.id), Some(1));
+        b.relayout_now();
+
+        // The preview's choices win: the author's name as a level-2 heading in the contents.
+        let mine = [ImpHead { name: "שם הכותב".into(), level: 2, chapter: false, in_toc: true, count: 0 }];
+        let imp = import(&path, Some(&mine)).unwrap();
+        let auth = imp.heads.iter().find(|h| h.name == "שם הכותב").unwrap();
+        assert_eq!((auth.level, auth.chapter, auth.in_toc), (2, false, true));
+        assert_eq!(imp.chapters.len(), 2);
+        // ...or a chapter of its own.
+        let mine = [ImpHead { name: "שם הכותב".into(), level: 1, chapter: true, in_toc: true, count: 0 }];
+        assert_eq!(import(&path, Some(&mine)).unwrap().chapters.len(), 4);
+    }
+
+    #[test]
+    fn heading_depth_reads_the_level_from_the_id() {
+        use crate::book::heading_depth;
+        assert_eq!(heading_depth("h1"), Some(1));
+        assert_eq!(heading_depth("h4"), Some(4));
+        assert_eq!(heading_depth("h2-imp-1a2b"), Some(2));
+        assert_eq!(heading_depth("h5"), None);
+        assert_eq!(heading_depth("header"), None);
+        assert_eq!(heading_depth("h12"), None);
+        assert_eq!(heading_depth("hakdasha"), None);
+        assert_eq!(heading_depth("imp-1a2b"), None);
     }
 }

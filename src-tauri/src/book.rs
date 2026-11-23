@@ -223,23 +223,21 @@ impl Book {
 }
 
 pub fn heading_level_of_style(style: &str) -> Option<HierarchyLevel> {
-    match style {
-        "h1" => Some(HierarchyLevel::Chapter),
-        "h2" => Some(HierarchyLevel::Section),
-        "h3" => Some(HierarchyLevel::Subsection),
-        "h4" => Some(HierarchyLevel::Clause),
-        _ => None,
+    match heading_depth(style)? {
+        1 => Some(HierarchyLevel::Chapter),
+        2 => Some(HierarchyLevel::Section),
+        3 => Some(HierarchyLevel::Subsection),
+        _ => Some(HierarchyLevel::Clause),
     }
 }
 
+/// The heading level of a paragraph style: "h1" to "h4", and the user's own
+/// heading styles, whose ids start with their level ("h1-…").
 pub fn heading_depth(style: &str) -> Option<u8> {
-    match style {
-        "h1" => Some(1),
-        "h2" => Some(2),
-        "h3" => Some(3),
-        "h4" => Some(4),
-        _ => None,
-    }
+    let rest = style.strip_prefix('h')?;
+    let (digit, tail) = rest.split_at(rest.char_indices().nth(1).map_or(rest.len(), |(i, _)| i));
+    let d: u8 = digit.parse().ok()?;
+    ((1..=4).contains(&d) && (tail.is_empty() || tail.starts_with('-'))).then_some(d)
 }
 
 pub fn pages_of(book: &Book) -> Vec<PageLayoutBox> {

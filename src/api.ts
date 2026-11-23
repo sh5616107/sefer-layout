@@ -23,7 +23,13 @@ export interface Cover {
   frame?: import("./library").LibImg | null; ornament?: import("./library").LibImg | null;
 }
 export interface Notice { kind: string; text: string }
-export interface StyleInfo { id: string; name: string; base: boolean; size: number; font: string }
+/** `level`: the heading level (1 to 4) of a heading style. */
+export interface StyleInfo { id: string; name: string; base: boolean; size: number; font: string; level: number | null }
+/** A heading style of the user's own (from Word, or added in the headings step). Its id starts with its level: "h1-…". */
+export interface HeadStyle {
+  id: string; name: string; chapter: boolean; in_toc: boolean;
+  font: string; size: number; align: string; bold: boolean; space_before: number; space_after: number; span: boolean;
+}
 export interface Waiver { id: string; code: string; scope: string; reason: string; created: string; anchor_paragraph: string | null; part_id: string | null }
 
 export interface Design {
@@ -37,6 +43,7 @@ export interface Design {
   paren_size: number; bracket_size: number; brace_size: number; folio_marks: boolean; note_gap: number; binding_right: boolean;
   header_on: boolean; header_recto: string; header_verso: string; header_rule: boolean; header_right_tpl: string; header_left_tpl: string; header_size: number; header_font: string; header_bold: boolean; header_big: number; header_align: string; header_on_openers: boolean; folio: string; folio_bottom: boolean;
   toc_depth: number; toc_leader: string; toc_columns: number; profile: string;
+  extra_heads: HeadStyle[];
 }
 
 export interface Structure {
@@ -87,7 +94,10 @@ export interface Match { part_id: string; par_id: string; start: number; end: nu
 export interface DocxPreview {
   chapters: { title: string; kind: string; paragraphs: number; words: number }[];
   report: { kind: string; text: string }[]; footnotes: number; words: number;
+  /** The Word file's own heading styles, and what the import makes of each. */
+  heads: ImpHead[];
 }
+export interface ImpHead { name: string; level: number; chapter: boolean; in_toc: boolean; count: number }
 
 export async function call<T = void>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   try {

@@ -200,6 +200,9 @@ pub struct NewBookIn {
     text: Option<String>,
     docx: Option<String>,
     docx_map: Option<Vec<String>>,
+    /// The preview's choices for the Word file's own heading styles.
+    #[serde(default)]
+    docx_heads: Option<Vec<crate::docx::ImpHead>>,
     #[serde(default)]
     empty: bool,
 }
@@ -290,7 +293,7 @@ pub async fn new_book(inp: NewBookIn, app: AppHandle, st: State<'_, AppState>) -
         return Ok(None);
     };
     let imported = match &inp.docx {
-        Some(p) => Some(crate::docx::import(std::path::Path::new(p))?),
+        Some(p) => Some(crate::docx::import(std::path::Path::new(p), inp.docx_heads.as_deref())?),
         None => None,
     };
     let mut fonts = FontManager::default();
@@ -451,8 +454,8 @@ pub fn forget_recent(path: String, st: State<'_, AppState>) {
 }
 
 #[tauri::command]
-pub async fn docx_preview(path: String) -> Res<crate::docx::DocxPreview> {
-    crate::docx::preview(std::path::Path::new(&path))
+pub async fn docx_preview(path: String, heads: Option<Vec<crate::docx::ImpHead>>) -> Res<crate::docx::DocxPreview> {
+    crate::docx::preview(std::path::Path::new(&path), heads.as_deref())
 }
 
 #[tauri::command]
@@ -497,6 +500,8 @@ pub struct StyleInfo {
     base: bool,
     size: f32,
     font: String,
+    /// The heading level, for headings (1 to 4).
+    level: Option<u8>,
 }
 
 #[derive(Serialize)]
@@ -599,6 +604,7 @@ pub fn structure(st: State<'_, AppState>) -> Res<Structure> {
                     base: BASE_STYLES.contains(&s.id.as_str()),
                     size: s.font_size_pt,
                     font: s.font_family.clone(),
+                    level: heading_depth(&s.id),
                 })
                 .collect(),
             design: b.meta.design.clone(),
@@ -966,6 +972,91 @@ pub fn set_paragraph_style(
                     }
                 }
             }
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+/// Gives every paragraph of style `from` the style `to` (None: back to the
+/// plain heading of its level).
+fn restyle_all(root: &mut DocumentRoot, from: &str, to: &str) {
+    for sec in root.sections.iter_mut() {
+        for f in sec.flows.iter_mut() {
+            for p in f.paragraphs.iter_mut().filter(|p| p.style_id == from) {
+                p.style_id = to.to_string();
+                p.heading_level = heading_level_of_style(to);
+            }
+        }
+    }
+}
+
+/// Adds a heading style of the user's own at `level`. Returns its id.
+#[tauri::command]
+pub fn add_head_style(name: String, level: u8, app: AppHandle, st: State<'_, AppState>) -> Res<String> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("לסגנון צריך שם".into());
+    }
+    let id = with_book(&st, |b| {
+        if b.root.paragraph_styles.iter().any(|s| s.name == name) {
+            return Err(format!("כבר יש סגנון בשם ״{name}״"));
+        }
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let key = format!("u{:x}", hash(&format!("{name}{nanos}")) & 0xff_ffff);
+        Ok(b.edit("סגנון כותרת חדש", |_, meta| {
+            let e = meta.design.new_extra_head(&name, level, &key);
+            let id = e.id.clone();
+            meta.design.extra_heads.push(e);
+            id
+        }))
+    })?;
+    schedule(&app, &st.0);
+    Ok(id)
+}
+
+/// Moves a heading style of the user's own to another level. Its id carries
+/// the level, so the style and every paragraph in it get the new id.
+/// Returns the new id.
+#[tauri::command]
+pub fn set_head_level(id: String, level: u8, app: AppHandle, st: State<'_, AppState>) -> Res<String> {
+    let level = level.clamp(1, 4);
+    let new_id = with_book(&st, |b| {
+        let Some(e) = b.meta.design.extra_head(&id).cloned() else {
+            return Err("הסגנון לא נמצא".into());
+        };
+        if e.level() == level {
+            return Ok(id.clone());
+        }
+        let key = id.split_once('-').map_or(id.as_str(), |x| x.1).to_string();
+        let new_id = format!("h{level}-{key}");
+        b.edit("רמת כותרת", |root, meta| {
+            if let Some(x) = meta.design.extra_heads.iter_mut().find(|x| x.id == id) {
+                x.id = new_id.clone();
+                if level != 1 {
+                    x.chapter = false;
+                }
+            }
+            restyle_all(root, &id, &new_id);
+        });
+        Ok(new_id)
+    })?;
+    schedule(&app, &st.0);
+    Ok(new_id)
+}
+
+/// Removes a heading style of the user's own; its paragraphs become the plain
+/// heading of the same level.
+#[tauri::command]
+pub fn remove_head_style(id: String, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        let Some(level) = b.meta.design.extra_head(&id).map(crate::design::HeadStyle::level) else {
+            return Err("הסגנון לא נמצא".into());
+        };
+        b.edit("מחיקת סגנון כותרת", |root, meta| {
+            meta.design.extra_heads.retain(|x| x.id != id);
+            restyle_all(root, &id, &format!("h{level}"));
         });
         Ok(())
     })?;
@@ -1387,7 +1478,17 @@ pub fn apply_template(id: String, app: AppHandle, st: State<'_, AppState>) -> Re
     with_book(&st, |b| {
         b.edit("החלפת תבנית", |_, meta| {
             let keep_size = (meta.design.page_w, meta.design.page_h);
+            let extra = std::mem::take(&mut meta.design.extra_heads);
             meta.design = Design::preset(&id);
+            // The user's own heading styles stay; they follow the new look of their level.
+            meta.design.extra_heads = extra
+                .into_iter()
+                .map(|e| {
+                    let key = e.id.split_once('-').map_or("", |x| x.1).to_string();
+                    let fresh = meta.design.new_extra_head(&e.name, e.level(), &key);
+                    crate::design::HeadStyle { chapter: e.chapter, in_toc: e.in_toc, ..fresh }
+                })
+                .collect();
             meta.template = id.clone();
             // The template sets the style; a size the user chose stays.
             if id == "iyun" || id == "shut" || id == "perush" {
