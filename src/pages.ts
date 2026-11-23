@@ -1,8 +1,9 @@
-import { call, PageInfo, PagesContent } from "./api";
+import { call, Diag, PageInfo, PagesContent } from "./api";
 import { emit, goTo, mutate, on, S, View } from "./state";
 import { insertFootnote, notes } from "./notes";
 import { openCharPicker } from "./chars";
 import { editor } from "./editor";
+import { applyFix, balance, fillPage, fitLine, showDiag, waiveDialog } from "./errors";
 import { icon } from "./icons";
 import { confirmBox, menuAt, modal, selectionBar, toast } from "./ui";
 import { $, h, uniqueSvg } from "./ui";
@@ -534,26 +535,32 @@ function drawCaret() {
   );
 }
 
+type Spot = { part_id: string; par_id: string; offset: number; note: boolean };
+
+/** The text under a point of a page. */
+async function spotAt(e: MouseEvent, el: HTMLElement, index: number): Promise<Spot | null> {
+  const r = el.getBoundingClientRect();
+  const k = r.width / (S.lay?.pages[index]?.width || 1);
+  return call<Spot | null>("hit_text", { page: index, x: (e.clientX - r.left) / k, y: (e.clientY - r.top) / k }).catch(() => null);
+}
+
 /** A click on the text of a page puts the editor's cursor there. */
 async function clickText(e: MouseEvent, el: HTMLElement, index: number) {
   if (S.mode !== "normal") return;
-  const r = el.getBoundingClientRect();
-  const k = r.width / (S.lay?.pages[index]?.width || 1);
-  const spot = await call<{ part_id: string; par_id: string; offset: number; note: boolean } | null>("hit_text", {
-    page: index,
-    x: (e.clientX - r.left) / k,
-    y: (e.clientY - r.top) / k,
-  });
-  if (!spot) return;
+  const spot = await spotAt(e, el, index);
+  if (spot) await placeAt(spot);
+}
+
+/** Opens the part of a spot in the editor and puts the cursor there. */
+async function placeAt(spot: Spot): Promise<boolean> {
   const parts = await import("./parts");
   if (S.part !== spot.part_id) parts.selectPart(spot.part_id, false);
   if (S.rightTab !== "text") parts.setTab("text");
   const place = () => (spot.note ? notes.placeCaret(spot.par_id, spot.offset) : editor.placeCaret(spot.par_id, spot.offset));
-  if (!place()) {
-    await parts.reloadEditor();
-    if (spot.note) await notes.load(S.part);
-    place();
-  }
+  if (place()) return true;
+  await parts.reloadEditor();
+  if (spot.note) await notes.load(S.part);
+  return place();
 }
 
 
@@ -575,6 +582,7 @@ function drawMarks() {
     const [x, y, w, hh] = d.mark;
     const el = h("div", {
       class: `page-mark ${d.severity}` + (d.id === focusedDiag ? " focus" : ""),
+      dataset: { diag: d.id },
       title: `${d.title}: ${d.message}`,
       style: { left: `${x * k - 2}px`, top: `${y * k - 1}px`, width: `${w * k + 4}px`, height: `${hh * k + 2}px` },
     });
@@ -648,17 +656,115 @@ function syncPagePicks() {
   ]);
 }
 
-function pageMenu(e: MouseEvent, i: number) {
+type Item = Parameters<typeof menuAt>[2][number];
+const SEP: Item = { label: "", sep: true, onClick: () => {} };
+
+/** The menu of a right click on a page: what can be done with the text
+ * under the pointer, with a problem marked there, and with the page. */
+async function pageMenu(e: MouseEvent, i: number) {
   e.preventDefault();
-  if (!pickedPages.has(i)) pickPage(i, "one");
-  const list = [...pickedPages];
+  const { clientX: x, clientY: y } = e;
   const ro = !!S.st?.readonly;
-  menuAt(e.clientX, e.clientY, [
-    { label: list.length === 1 ? `מחק את התוכן של עמוד ${pageName(i)}` : `מחק את התוכן של ${list.length} העמודים שנבחרו`, disabled: ro, onClick: () => void deletePages(list) },
+  const pageEl = e.currentTarget as HTMLElement;
+  // Several pages picked and this one among them: the menu is about them.
+  const many = pickedPages.size > 1 && pickedPages.has(i);
+  if (!many && pickedPages.size) clearPagePicks();
+  const items: Item[] = [];
+
+  if (!many) {
+    // A problem marked at this spot.
+    // (The marks let the pointer through, so they are found by where they are.)
+    const markId = [...pageEl.querySelectorAll<HTMLElement>(".page-mark")].find((m) => {
+      const r = m.getBoundingClientRect();
+      return x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 2 && y <= r.bottom + 2;
+    })?.dataset.diag;
+    const d = markId ? S.lay?.diags.find((x) => x.id === markId) : undefined;
+    if (d) items.push(...diagItems(d, ro), SEP);
+    // The text under the pointer (in the normal mode, where the editor is beside the pages).
+    const spot = S.mode === "normal" && S.view !== "grid" && !S.lay?.pages[i]?.blank ? await spotAt(e, pageEl, i) : null;
+    if (spot && !spot.note && (await placeAt(spot))) items.push(...textItems(spot, x, y, ro), SEP);
+  }
+
+  const list = many ? [...pickedPages] : [i];
+  items.push(
+    { label: many ? `מחק את התוכן של ${list.length} העמודים שנבחרו` : `מחק את התוכן של עמוד ${pageName(i)}`, disabled: ro, onClick: () => void deletePages(list) },
     { label: "מחק טווח עמודים…", disabled: ro, onClick: () => rangeDialog(Math.min(...list), Math.max(...list)) },
-    { label: "", sep: true, onClick: () => {} },
-    { label: "בחירת עמודים נוספים", hint: "Shift / Ctrl+לחיצה", disabled: true, onClick: () => {} },
-  ]);
+  );
+  menuAt(x, y, items);
+}
+
+function diagItems(d: Diag, ro: boolean): Item[] {
+  const open = d.status !== "waived";
+  const out: Item[] = [{ label: d.title, disabled: true, onClick: () => {} }];
+  if (open && d.fix === "page_break") out.push({ label: "החל הצעה: עמוד חדש לפני הכותרת", disabled: ro, onClick: () => void applyFix(d) });
+  if (open && d.fix === "balance") out.push({ label: "תקן (צמצום או ריווח קל בעמוד)", disabled: ro, onClick: () => void balance(d) });
+  if (open && d.fix === "fit_line") out.push({ label: "תקן (צמצום או ריווח קל של הפסקה)", disabled: ro, onClick: () => void fitLine(d) });
+  if (open && d.code === "COLUMN_BALANCE_DELTA_EXCEEDED") out.push({ label: "מלא ברווח", disabled: ro, onClick: () => void fillPage(d) });
+  out.push(
+    open ? { label: "אשר כמו שזה…", disabled: ro, onClick: () => waiveDialog([d]) } : { label: "בטל אישור", disabled: ro, onClick: () => void mutate(call("unwaive", { id: d.id })) },
+    {
+      label: "הצג ברשימת השגיאות",
+      hint: "F8",
+      onClick: () => {
+        S.leftPanel = "errors";
+        document.body.classList.remove("hide-design");
+        emit("panel");
+        showDiag(d);
+      },
+    },
+  );
+  return out;
+}
+
+function textItems(spot: Spot, x: number, y: number, ro: boolean): Item[] {
+  const info = editor.blockInfo(spot.par_id);
+  if (!info) return [];
+  const id = spot.par_id;
+  // The cursor goes back to the spot before each action (the menu took the focus).
+  const at = (fn: () => unknown) => () => {
+    editor.placeCaret(id, spot.offset);
+    void fn();
+  };
+  const undoToast = (text: string) => toast(text, { action: "בטל", onAction: () => emit("undo-request") });
+  const fit = async (dir: -1 | 1) => {
+    await editor.flushAll();
+    const r = await mutate(call<{ level: number; message: string }>("fit_paragraph", { parId: id, dir }));
+    undoToast(r.message);
+  };
+  const out: Item[] = [];
+  if (!info.image) {
+    out.push(
+      { label: "הערת שוליים כאן", hint: "Ctrl+Alt+F", disabled: ro, onClick: at(insertFootnote) },
+      { label: "סגנון הפסקה…", disabled: ro, onClick: at(() => editor.styleMenuAt(id, x, y)) },
+      { label: "תו, ניקוד וטעמים…", disabled: ro, onClick: at(openCharPicker) },
+    );
+  }
+  out.push(
+    { label: "תמונה אחרי הפסקה…", disabled: ro, onClick: at(() => editor.insertImage()) },
+    SEP,
+    info.pageBreak
+      ? { label: "בטל את העמוד החדש לפני הפסקה", disabled: ro, onClick: async () => { await mutate(call("set_page_break", { partId: spot.part_id, parId: id, on: false })); await reloadSoon(); undoToast("הפסקה כבר לא מתחילה עמוד חדש"); } }
+      : { label: "התחל עמוד חדש בפסקה הזו", disabled: ro, onClick: async () => { await editor.flushAll(); await mutate(call("set_page_break", { partId: spot.part_id, parId: id, on: true })); await reloadSoon(); undoToast("הפסקה תתחיל עמוד חדש"); } },
+  );
+  if (!info.image) {
+    out.push(
+      { label: "הורד שורה מהפסקה (צמצום קל)", disabled: ro, onClick: () => void fit(-1) },
+      { label: "הוסף שורה לפסקה (ריווח קל)", disabled: ro, onClick: () => void fit(1) },
+      { label: "ריווח רגיל לפסקה", disabled: ro, onClick: async () => { await mutate(call("reset_paragraph_fit", { parId: id })); undoToast("הפסקה חזרה לריווח הרגיל"); } },
+    );
+  }
+  out.push(
+    SEP,
+    { label: "בחר פסקאות מכאן", hint: "Shift+לחיצה בעורך", disabled: ro, onClick: () => editor.pickFrom(id) },
+    { label: info.image ? "מחק את התמונה" : "מחק את הפסקה", disabled: ro, onClick: () => void editor.deleteById(id) },
+  );
+  return out;
+}
+
+/** The editor shows whether a paragraph starts a page; it is read again after that changes. */
+async function reloadSoon() {
+  const parts = await import("./parts");
+  await parts.reloadEditor();
 }
 
 /** A page by what the user typed: its number in the file, or its printed number. */

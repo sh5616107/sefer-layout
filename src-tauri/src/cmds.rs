@@ -735,6 +735,9 @@ pub struct ParaInfo {
     spans: Vec<SpanIo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     image: Option<ImageInfo>,
+    /// The paragraph starts a new page.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    page_break: bool,
 }
 
 /// A picture in the text, as the editor shows it.
@@ -833,7 +836,7 @@ pub fn part_paragraphs(part_id: String, st: State<'_, AppState>) -> Res<Vec<Para
         let cw = content_width(b);
         Ok(b.main_paragraphs(&part_id)
             .into_iter()
-            .map(|p| ParaInfo { id: p.id.to_string(), style: p.style_id.clone(), text: p.text.clone(), spans: spans_out(p), image: image_info(p, cw) })
+            .map(|p| ParaInfo { id: p.id.to_string(), style: p.style_id.clone(), text: p.text.clone(), spans: spans_out(p), image: image_info(p, cw), page_break: p.overrides.as_ref().is_some_and(|o| o.page_break_mode == tok_core::overrides::PageBreakMode::Page) })
             .collect())
     })
 }

@@ -78,7 +78,7 @@ export interface ParaImage {
   /** On a page of its own: stretched to the area, not in proportion. */
   stretch: boolean;
 }
-export interface Para { id: string; style: string; text: string; spans: Span[]; image?: ParaImage }
+export interface Para { id: string; style: string; text: string; spans: Span[]; image?: ParaImage; page_break?: boolean }
 export interface ParaIn { id?: string | null; style: string; text: string; spans: Span[] }
 export interface FontInfo { family: string; hebrew: boolean; niqqud: boolean; taamim: boolean; builtin: boolean }
 export interface Match { part_id: string; par_id: string; start: number; end: number; context: string }

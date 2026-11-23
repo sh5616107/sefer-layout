@@ -417,6 +417,33 @@ export class Editor {
     }
   }
 
+  /** Starts picking paragraphs at one (Shift+click goes on from it). */
+  pickFrom(id: string) {
+    if (this.blockOf(id)) this.pickRange(id, id);
+  }
+
+  /** What the editor knows of a paragraph of the open part. */
+  blockInfo(id: string): { image: boolean; pageBreak: boolean } | null {
+    const b = this.blockOf(id);
+    return b ? { image: !!b.dataset.image, pageBreak: !!b.dataset.pageBreak } : null;
+  }
+
+  /** Deletes one paragraph of the open part by its id. */
+  async deleteById(id: string) {
+    const b = this.blockOf(id);
+    if (b) await this.deleteBlock(b);
+  }
+
+  /** Opens the style menu of a paragraph at a point on the screen. */
+  styleMenuAt(id: string, x: number, y: number) {
+    const b = this.blockOf(id);
+    if (!b) return;
+    const spot = h("div", { style: { position: "fixed", left: `${x}px`, top: `${y}px`, width: "0", height: "0" } });
+    document.body.append(spot);
+    this.styleMenu(b, spot);
+    spot.remove();
+  }
+
   /** Deletes the picked paragraphs, as one step to undo. */
   async deletePicked() {
     if (S.st?.readonly) return void toast("הספר פתוח לקריאה בלבד", { error: true });
@@ -664,7 +691,7 @@ export class Editor {
             },
           }),
         );
-    const blk = h("div", { class: "blk blk-img", dataset: { id: p.id, style: p.style, image: "1" } }, frame, note, bar);
+    const blk = h("div", { class: "blk blk-img", dataset: { id: p.id, style: p.style, image: "1", ...(p.page_break ? { pageBreak: "1" } : {}) } }, frame, note, bar);
     return blk;
   }
 
@@ -685,7 +712,7 @@ export class Editor {
       title: "שינוי סגנון הפסקה",
       onclick: (e: Event) => this.styleMenu(blk, e.currentTarget as HTMLElement),
     });
-    const blk = h("div", { class: `blk s-${p.style}`, dataset: { id: p.id, style: p.style } }, chip, text);
+    const blk = h("div", { class: `blk s-${p.style}`, dataset: { id: p.id, style: p.style, ...(p.page_break ? { pageBreak: "1" } : {}) } }, chip, text);
     text.addEventListener("input", () => {
       holdLayout();
       this.dirty.set(blk.dataset.id!, blk);
