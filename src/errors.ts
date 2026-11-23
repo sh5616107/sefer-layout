@@ -158,7 +158,7 @@ function item(d: Diag): HTMLElement {
   return el;
 }
 
-async function applyFix(d: Diag) {
+export async function applyFix(d: Diag) {
   if (d.fix === "page_break" && d.anchor && d.part_id) {
     // Start a new page before the heading left alone at the bottom.
     await mutate(call("set_page_break", { partId: d.part_id, parId: d.anchor, on: true }));
@@ -167,9 +167,11 @@ async function applyFix(d: Diag) {
 }
 
 /** Lets the program find paragraphs on the page to tighten or loosen. */
-async function balance(d: Diag, btn: HTMLButtonElement) {
-  btn.disabled = true;
-  btn.textContent = "מחפש…";
+export async function balance(d: Diag, btn?: HTMLButtonElement) {
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "מחפש…";
+  } else toast("מחפש תיקון…");
   try {
     // Only a found fix changes the book: otherwise no layout follows, and the
     // page would wait for one forever.
@@ -182,17 +184,21 @@ async function balance(d: Diag, btn: HTMLButtonElement) {
     else if (d.code === "COLUMN_BALANCE_DELTA_EXCEEDED") toast(r.message, { action: "מלא ברווח", onAction: () => void fillPage(d), ms: 9000 });
     else toast(r.message, { ms: 9000 });
   } finally {
-    btn.disabled = false;
-    btn.textContent = "תקן";
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "תקן";
+    }
   }
 }
 
 /** Brings a too-wide line back into its column. */
-async function fitLine(d: Diag, btn: HTMLButtonElement) {
+export async function fitLine(d: Diag, btn?: HTMLButtonElement) {
   if (!d.anchor) return;
   showDiag(d);
-  btn.disabled = true;
-  btn.textContent = "מחפש…";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "מחפש…";
+  } else toast("מחפש תיקון…");
   try {
     const r = await call<{ fixed: boolean; message: string }>("fix_line", { parId: d.anchor }).catch((e) => {
       toast((e as Error).message, { error: true });
@@ -203,8 +209,10 @@ async function fitLine(d: Diag, btn: HTMLButtonElement) {
       toast(r.message, { action: "בטל", onAction: () => emit("undo-request"), ms: 9000 });
     } else toast(r.message, { ms: 9000 });
   } finally {
-    btn.disabled = false;
-    btn.textContent = "תקן";
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "תקן";
+    }
   }
 }
 
@@ -254,7 +262,7 @@ async function runFixAll(code?: string) {
   }
 }
 
-async function fillPage(d: Diag) {
+export async function fillPage(d: Diag) {
   const r = await mutate(call<{ fixed: boolean; message: string }>("fix_columns", { page: d.page, fill: true }));
   toast(r.message, { action: "בטל", onAction: () => emit("undo-request") });
 }

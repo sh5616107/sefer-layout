@@ -228,3 +228,39 @@ export function uniqueSvg(svg: string): string {
   const pre = `s${++svgSeq}_`;
   return svg.replace(/id="(g\d+)"/g, `id="${pre}$1"`).replace(/href="#(g\d+)"/g, `href="#${pre}$1"`);
 }
+
+/** A menu at a point on the screen (a right click). */
+export function menuAt(x: number, y: number, items: Parameters<typeof menu>[1]) {
+  const spot = h("div", { style: { position: "fixed", left: `${x}px`, top: `${y}px`, width: "0", height: "0" } });
+  document.body.append(spot);
+  menu(spot, items);
+  spot.remove();
+}
+
+/** The bar at the bottom of the window that says what is selected and what
+ * can be done with it. One at a time; `null` takes it away. */
+export function selectionBar(owner: string, text: string | null, actions: { label: string; danger?: boolean; title?: string; onClick: () => void }[] = []) {
+  let bar = document.getElementById("sel-bar");
+  if (!text) {
+    if (bar && bar.dataset.owner === owner) bar.remove();
+    return;
+  }
+  if (!bar) {
+    bar = h("div", { id: "sel-bar", class: "sel-bar", role: "toolbar" });
+    document.body.append(bar);
+  }
+  bar.dataset.owner = owner;
+  bar.replaceChildren(
+    h("span", { class: "sel-bar-text", text }),
+    ...actions.map((a) =>
+      h("button", {
+        class: "sel-bar-btn" + (a.danger ? " danger" : ""),
+        text: a.label,
+        title: a.title,
+        // The selection lives on the focus; a click on the bar must not take it.
+        onmousedown: (e: Event) => e.preventDefault(),
+        onclick: a.onClick,
+      }),
+    ),
+  );
+}

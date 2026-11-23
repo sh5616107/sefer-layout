@@ -1,6 +1,6 @@
 import { call, Para, ParaImage, ParaIn, Part, Span } from "./api";
 import { emit, goTo, mutate, S } from "./state";
-import { confirmBox, debounce, h, menu, toast } from "./ui";
+import { confirmBox, debounce, h, menu, selectionBar, toast } from "./ui";
 import { dedicationForm, offerTemplates } from "./dedication";
 import { libSlot } from "./library";
 
@@ -264,15 +264,213 @@ export class Editor {
   private caretTimer = debounce(() => void this.reportCaret(), 250);
   private seq = 0;
   currentParId = "";
+  /** Paragraphs picked together to delete at once (Shift or Ctrl and a
+   * click), the one the range is counted from, and its other end. */
+  private picked = new Set<string>();
+  private pickAnchor = "";
+  private pickEnd = "";
 
   constructor() {
-    this.el = h("div", { class: "editor", dir: "rtl" });
+    this.el = h("div", { class: "editor", dir: "rtl", tabIndex: -1 });
     document.addEventListener("selectionchange", () => {
       if (this.el.contains(document.activeElement)) this.caretTimer();
     });
+    this.el.addEventListener("mousedown", (e) => this.onPickMouse(e), true);
+    this.el.addEventListener("keydown", (e) => this.onPickKey(e));
+    // A click anywhere else (but on the bar of the selection) lets go of it.
+    document.addEventListener("mousedown", (e) => {
+      const t = e.target as Node;
+      if (this.picked.size && !this.el.contains(t) && !document.getElementById("sel-bar")?.contains(t) && !(t as HTMLElement).closest?.(".modal-back, .menu")) this.clearPicks();
+    });
+  }
+
+  // ----- picking several paragraphs
+
+  private blocks(): HTMLElement[] {
+    return [...this.el.querySelectorAll<HTMLElement>(":scope > .blk")];
+  }
+
+  private blockOf(id: string): HTMLElement | null {
+    return id ? this.el.querySelector<HTMLElement>(`:scope > .blk[data-id="${id}"]`) : null;
+  }
+
+  private onPickMouse(e: MouseEvent) {
+    if (e.button !== 0) return;
+    const t = e.target as HTMLElement;
+    const blk = t.closest<HTMLElement>(".blk");
+    const add = e.ctrlKey || e.metaKey;
+    if (!blk || !this.el.contains(blk) || (t.closest(".blk-pic-tools") && !e.shiftKey && !add)) {
+      if (this.picked.size && !e.shiftKey && !add) this.clearPicks();
+      return;
+    }
+    const id = blk.dataset.id!;
+    if (e.shiftKey) {
+      const from = this.pickAnchor || this.currentBlock()?.dataset.id || "";
+      // Shift and a click in the paragraph being typed in selects text in it, as usual.
+      if (!this.picked.size && (!from || from === id)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.pickRange(from || id, id);
+    } else if (add) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!this.picked.size) {
+        const cur = this.currentBlock()?.dataset.id;
+        if (cur && cur !== id) this.picked.add(cur);
+      }
+      if (this.picked.has(id)) this.picked.delete(id);
+      else this.picked.add(id);
+      this.pickAnchor = this.pickEnd = id;
+      this.afterPick();
+    } else if (this.picked.size) this.clearPicks();
+  }
+
+  private pickRange(from: string, to: string) {
+    const all = this.blocks().map((b) => b.dataset.id!);
+    let a = all.indexOf(from);
+    let b = all.indexOf(to);
+    if (a < 0) a = b;
+    if (b < 0) return;
+    this.picked = new Set(all.slice(Math.min(a, b), Math.max(a, b) + 1));
+    this.pickAnchor = all[a];
+    this.pickEnd = all[b];
+    this.afterPick();
+  }
+
+  /** Picks every paragraph of the part, or from one to its end. */
+  pickAll(fromId?: string) {
+    const all = this.blocks();
+    if (!all.length) return;
+    this.pickRange(fromId ?? all[0].dataset.id!, all[all.length - 1].dataset.id!);
+  }
+
+  private afterPick() {
+    if (!this.picked.size) return this.clearPicks();
+    getSelection()?.removeAllRanges();
+    if (document.activeElement !== this.el) this.el.focus({ preventScroll: true });
+    this.syncPicks();
+    this.blockOf(this.pickEnd)?.scrollIntoView({ block: "nearest" });
+  }
+
+  clearPicks() {
+    if (!this.picked.size && !this.el.classList.contains("picking")) return;
+    this.picked.clear();
+    this.pickAnchor = this.pickEnd = "";
+    this.syncPicks();
+  }
+
+  private syncPicks() {
+    let words = 0;
+    let pics = 0;
+    for (const b of this.blocks()) {
+      const on = this.picked.has(b.dataset.id!);
+      b.classList.toggle("picked", on);
+      if (!on) continue;
+      if (b.dataset.image) pics++;
+      else words += (b.querySelector(".blk-text")?.textContent ?? "").split(/\s+/).filter(Boolean).length;
+    }
+    const n = this.picked.size;
+    this.el.classList.toggle("picking", n > 0);
+    if (!n) return selectionBar("editor", null);
+    const what = n === 1 ? "נבחרה פסקה אחת" : `נבחרו ${n.toLocaleString("he-IL")} פסקאות`;
+    const extra = [words ? `${words.toLocaleString("he-IL")} מילים` : "", pics ? (pics === 1 ? "תמונה אחת" : `${pics} תמונות`) : ""].filter(Boolean).join(", ");
+    const all = n === this.blocks().length;
+    selectionBar("editor", extra ? `${what} (${extra})` : what, [
+      { label: "מחק", danger: true, title: "מחיקת הפסקאות שנבחרו (Delete). אפשר לבטל עם Ctrl+Z.", onClick: () => void this.deletePicked() },
+      ...(all ? [] : [{ label: "בחר את כל החלק", title: "Ctrl+A", onClick: () => this.pickAll() }]),
+      { label: "בטל בחירה", title: "Esc", onClick: () => this.leavePicks() },
+    ]);
+  }
+
+  /** Lets go of the picked paragraphs and goes back to typing in the last one. */
+  private leavePicks(to?: string) {
+    const id = to ?? this.pickEnd;
+    this.clearPicks();
+    const t = this.blockOf(id)?.querySelector<HTMLElement>(".blk-text");
+    if (t) {
+      t.focus();
+      setCaret(t, "end");
+    }
+  }
+
+  private onPickKey(e: KeyboardEvent) {
+    if (e.target !== this.el || !this.picked.size) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const all = this.blocks().map((b) => b.dataset.id!);
+    const at = all.indexOf(this.pickEnd);
+    let done = true;
+    if (e.key === "Delete" || e.key === "Backspace") void this.deletePicked();
+    else if (e.key === "Escape") this.leavePicks();
+    else if (mod && e.code === "KeyA") this.pickAll();
+    else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !mod) {
+      const next = all[Math.max(0, Math.min(all.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))];
+      if (e.shiftKey) this.pickRange(this.pickAnchor, next);
+      else this.leavePicks(next);
+    } else if (!mod && !e.altKey && e.key.length === 1) {
+      // Typing goes back to the text, and does not replace the picked paragraphs.
+      this.leavePicks();
+      done = false;
+    } else done = false;
+    if (done) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }
+
+  /** Starts picking paragraphs at one (Shift+click goes on from it). */
+  pickFrom(id: string) {
+    if (this.blockOf(id)) this.pickRange(id, id);
+  }
+
+  /** What the editor knows of a paragraph of the open part. */
+  blockInfo(id: string): { image: boolean; pageBreak: boolean } | null {
+    const b = this.blockOf(id);
+    return b ? { image: !!b.dataset.image, pageBreak: !!b.dataset.pageBreak } : null;
+  }
+
+  /** Deletes one paragraph of the open part by its id. */
+  async deleteById(id: string) {
+    const b = this.blockOf(id);
+    if (b) await this.deleteBlock(b);
+  }
+
+  /** Opens the style menu of a paragraph at a point on the screen. */
+  styleMenuAt(id: string, x: number, y: number) {
+    const b = this.blockOf(id);
+    if (!b) return;
+    const spot = h("div", { style: { position: "fixed", left: `${x}px`, top: `${y}px`, width: "0", height: "0" } });
+    document.body.append(spot);
+    this.styleMenu(b, spot);
+    spot.remove();
+  }
+
+  /** Deletes the picked paragraphs, as one step to undo. */
+  async deletePicked() {
+    if (S.st?.readonly) return void toast("הספר פתוח לקריאה בלבד", { error: true });
+    const blocks = this.blocks().filter((b) => this.picked.has(b.dataset.id!));
+    if (!blocks.length) return;
+    await this.flushAll();
+    const ids = blocks.map((b) => b.dataset.id!);
+    const n = ids.length;
+    let near = blocks[blocks.length - 1].nextElementSibling as HTMLElement | null;
+    if (!near?.classList.contains("blk")) near = blocks[0].previousElementSibling as HTMLElement | null;
+    for (const id of ids) this.dirty.delete(id);
+    await mutate(call("replace_paragraphs", { partId: this.partId, remove: ids, after: null, new: [], label: n === 1 ? "מחיקת פסקה" : `מחיקת ${n} פסקאות` }));
+    this.clearPicks();
+    if (n === this.blocks().length) await this.load(this.partId);
+    else {
+      blocks.forEach((b) => b.remove());
+      const t = near?.classList.contains("blk") ? (near.dataset.image ? this.textSibling(near, true) ?? this.textSibling(near, false) : near)?.querySelector<HTMLElement>(".blk-text") : null;
+      if (t) {
+        t.focus();
+        setCaret(t, "start");
+      }
+    }
+    toast(n === 1 ? "הפסקה נמחקה" : `נמחקו ${n.toLocaleString("he-IL")} פסקאות`, { action: "בטל", onAction: () => emit("undo-request") });
   }
 
   async load(partId: string) {
+    this.clearPicks();
     this.partId = partId;
     const my = ++this.seq;
     const part = S.st?.parts.find((p) => p.id === partId);
@@ -493,7 +691,7 @@ export class Editor {
             },
           }),
         );
-    const blk = h("div", { class: "blk blk-img", dataset: { id: p.id, style: p.style, image: "1" } }, frame, note, bar);
+    const blk = h("div", { class: "blk blk-img", dataset: { id: p.id, style: p.style, image: "1", ...(p.page_break ? { pageBreak: "1" } : {}) } }, frame, note, bar);
     return blk;
   }
 
@@ -514,7 +712,7 @@ export class Editor {
       title: "שינוי סגנון הפסקה",
       onclick: (e: Event) => this.styleMenu(blk, e.currentTarget as HTMLElement),
     });
-    const blk = h("div", { class: `blk s-${p.style}`, dataset: { id: p.id, style: p.style } }, chip, text);
+    const blk = h("div", { class: `blk s-${p.style}`, dataset: { id: p.id, style: p.style, ...(p.page_break ? { pageBreak: "1" } : {}) } }, chip, text);
     text.addEventListener("input", () => {
       holdLayout();
       this.dirty.set(blk.dataset.id!, blk);
@@ -540,6 +738,8 @@ export class Editor {
       ...(S.st?.styles ?? []).map((s) => ({ label: s.name, hint: s.base ? "" : "מותאם", onClick: () => void this.setStyle(blk, s.id) })),
       { label: "", sep: true, onClick: () => {} },
       { label: "מחק את הפסקה", disabled: ro, onClick: () => void this.deleteBlock(blk) },
+      { label: "בחר פסקאות מכאן", hint: "Shift+לחיצה", disabled: ro, onClick: () => this.pickRange(blk.dataset.id!, blk.dataset.id!) },
+      { label: "בחר מכאן עד סוף החלק", disabled: ro, onClick: () => this.pickAll(blk.dataset.id!) },
       ...(empty
         ? [{ label: `מחק את כל הפסקאות הריקות בסגנון ״${this.styleName(style)}״ בספר`, disabled: ro, onClick: () => void this.deleteEmptyOfStyle(style) }]
         : []),
@@ -637,6 +837,16 @@ export class Editor {
         this.flushTimer();
         return;
       }
+      if (k === "KeyA" && !e.shiftKey) {
+        // A second Ctrl+A, when the paragraph is already all selected, picks every paragraph of the part.
+        const sel = getSelection();
+        const len = (text.textContent ?? "").length;
+        if (!len || (sel && sel.toString().length >= len)) {
+          e.preventDefault();
+          this.pickAll();
+        }
+        return;
+      }
       const m = /^(Digit|Numpad)([0-4])$/.exec(k);
       if (m) {
         e.preventDefault();
@@ -662,6 +872,14 @@ export class Editor {
       if (!readText(text).text) return void (await this.dropEmpty(blk, next, true));
       if (next.dataset.image) return;
       await this.merge(blk, next);
+    } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && e.shiftKey) {
+      // Shift and an arrow past the first or last line picks whole paragraphs.
+      const down = e.key === "ArrowDown";
+      const next = (down ? blk.nextElementSibling : blk.previousElementSibling) as HTMLElement | null;
+      if (next?.classList.contains("blk") && this.onEdgeLine(text, down)) {
+        e.preventDefault();
+        this.pickRange(blk.dataset.id!, next.dataset.id!);
+      }
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       this.maybeCross(e, blk, text, e.key === "ArrowDown");
     }
@@ -692,6 +910,20 @@ export class Editor {
     if (!sel || !sel.isCollapsed) return false;
     const off = caretOffsetIn(text);
     return edge === "start" ? off === 0 : off >= clen(readText(text).text);
+  }
+
+  /** Whether the end of the selection is on the first (or last) line of the paragraph. */
+  private onEdgeLine(text: HTMLElement, down: boolean): boolean {
+    const sel = getSelection();
+    if (!sel || !sel.rangeCount || !sel.focusNode) return false;
+    const r = document.createRange();
+    r.setStart(sel.focusNode, sel.focusOffset);
+    r.collapse(true);
+    const rect = r.getClientRects()[0] ?? r.getBoundingClientRect();
+    const box = text.getBoundingClientRect();
+    if (!rect || (!rect.height && !rect.top)) return true;
+    const lh = parseFloat(getComputedStyle(text).lineHeight) || 24;
+    return down ? box.bottom - rect.bottom < lh * 0.9 : rect.top - box.top < lh * 0.9;
   }
 
   private maybeCross(e: KeyboardEvent, blk: HTMLElement, text: HTMLElement, down: boolean) {
