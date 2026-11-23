@@ -704,11 +704,16 @@ pub fn layout_info(st: State<'_, AppState>) -> Res<LayoutInfo> {
 pub fn page_svg(index: usize, st: State<'_, AppState>) -> Res<String> {
     let (lay, engine, assets) = with_book(&st, |b| {
         let l = b.layout.clone().ok_or("העימוד עדיין לא מוכן")?;
-        // Only the pictures on this page.
+        // Only the pictures on this page, and the drawings from the
+        // program's ornaments library it uses.
         let assets: HashMap<String, Vec<u8>> = l
             .pages
             .get(index)
-            .map(|p| p.images.iter().filter_map(|i| b.pkg.assets.get(&i.asset_path).map(|v| (i.asset_path.clone(), v.clone()))).collect())
+            .map(|p| {
+                let pics = p.images.iter().map(|i| i.asset_path.as_str());
+                let drawings = p.ornaments.iter().filter_map(|o| o.asset_path.as_deref()).filter_map(crate::pagetpl::book_asset_of);
+                pics.chain(drawings).filter_map(|a| b.pkg.assets.get(a).map(|v| (a.to_string(), v.clone()))).collect()
+            })
             .unwrap_or_default();
         Ok((l, b.engine.clone(), assets))
     })?;
@@ -2739,6 +2744,50 @@ mod library_page_tests {
         assert_eq!(count(1), 2, "after chapter א and chapter ב, not after the empty ג");
         assert_eq!(count(2), 3, "and after the sub-section");
     }
+    /// A divider from the program's library under every chapter heading, in a
+    /// two-column book: it is on the page and in the page's picture.
+    #[test]
+    fn vector_chapter_ornament_two_columns() {
+        for (cols, span, pos) in [(1u8, true, "after"), (2, true, "after"), (2, false, "after"), (2, false, "before")] {
+            let mut text = String::from("פרק ראשון\n");
+            for _ in 0..30 {
+                text.push_str("טקסט ארוך של הפרק הראשון שממשיך הלאה ועוד מילים רבות כדי למלא את העמוד כולו בשורות\n");
+            }
+            text.push_str("פרק שני\nטקסט");
+            let mut b = new_book(&text);
+            b.meta.design.columns = cols;
+            b.meta.design.head_span = vec![span];
+            let body = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 30)).expect("text");
+            body.paragraphs[0].style_id = "h1".into();
+            let last = body.paragraphs.len() - 2;
+            body.paragraphs[last].style_id = "h1".into();
+            b.pkg.add_ornament_asset("ornaments/d.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 60"><circle cx="300" cy="30" r="20" fill="#000000"/></svg>"##.as_bytes().to_vec());
+            b.meta.chapter_orn = Some(LibImg { asset: "ornaments/d.svg".into(), w_px: 600, h_px: 60, opening: None, name: "d".into(), inset: None });
+            b.meta.chapter_orn_pos = pos.into();
+            b.meta.chapter_orn_gap = 21.0;
+            b.sync_meta();
+            let lay = b.relayout_now();
+            let n = lay.pages.iter().flat_map(|p| p.ornaments.iter()).filter(|o| o.asset_path.as_deref() == Some("lib/ornaments/d.svg")).count();
+            let mut cache = crate::svg::GlyphCache::default();
+            // Only what the page asks for, as the screen gets it (`page_svg`).
+            let drawn = lay
+                .pages
+                .iter()
+                .filter(|p| {
+                    let assets: HashMap<String, Vec<u8>> = p
+                        .ornaments
+                        .iter()
+                        .filter_map(|o| o.asset_path.as_deref())
+                        .filter_map(crate::pagetpl::book_asset_of)
+                        .filter_map(|a| b.pkg.assets.get(a).map(|v| (a.to_string(), v.clone())))
+                        .collect();
+                    crate::svg::page_svg(p, &b.engine.font_manager, &mut cache, &assets).contains("r=\"20\"")
+                })
+                .count();
+            assert_eq!((n, drawn), (2, 2), "cols {cols} span {span} {pos}");
+        }
+    }
+
     /// Writes a PDF with each frame of the program's library on a dedication
     /// page, to look at by eye:
     /// `ORN_PDF=out.pdf cargo test --lib ornaments_sample_pdf -- --ignored`
