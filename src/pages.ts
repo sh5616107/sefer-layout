@@ -1,10 +1,11 @@
-import { call, PageInfo } from "./api";
-import { emit, goTo, on, S, View } from "./state";
+import { call, Diag, PageInfo, PagesContent } from "./api";
+import { emit, goTo, mutate, on, S, View } from "./state";
 import { insertFootnote, notes } from "./notes";
 import { openCharPicker } from "./chars";
 import { editor } from "./editor";
+import { applyFix, balance, fillPage, fitLine, showDiag, waiveDialog } from "./errors";
 import { icon } from "./icons";
-import { toast } from "./ui";
+import { confirmBox, menuAt, modal, selectionBar, toast } from "./ui";
 import { $, h, uniqueSvg } from "./ui";
 
 const PT_TO_PX = 96 / 72;
@@ -92,6 +93,24 @@ export function mountPages() {
     scrollToCurrent();
   });
   on("busy", syncBadge);
+  // The pages move when the text changes, so a pick of pages does not outlive it.
+  on("layout", () => {
+    if (pickedPages.size && S.lay?.gen !== pickedGen) clearPagePicks();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (!pickedPages.size) return;
+    const t = e.target as HTMLElement | null;
+    if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t?.isContentEditable || document.querySelector(".modal-back, .menu")) return;
+    if (e.key === "Escape") clearPagePicks();
+    else if (e.key === "Delete" || e.key === "Backspace") void deletePages([...pickedPages]);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+  document.addEventListener("mousedown", (e) => {
+    const t = e.target as HTMLElement;
+    if (pickedPages.size && !t.closest?.(".page, #sel-bar, .modal-back, .menu")) clearPagePicks();
+  });
   on("structure", syncBadge);
   on("caret", (d: { parId: string; offset: number }) => {
     caretAt = { parId: d.parId, offset: d.offset ?? 0 };
@@ -310,7 +329,16 @@ function pageEl(info: PageInfo, scale: number, opts: { lazy?: boolean; label?: b
     void fill(el, info.index);
   }
   if (info.errors) el.append(h("div", { class: "mark-tick", title: `${info.errors} שגיאות בעמוד`, text: "!" }));
+  if (pickedPages.has(info.index)) el.classList.add("picked");
+  el.addEventListener("contextmenu", (e) => pageMenu(e, info.index));
   el.addEventListener("click", (e) => {
+    // Shift or Ctrl and a click picks pages, to delete what is on them.
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      pickPage(info.index, e.shiftKey ? "range" : "toggle");
+      return;
+    }
+    if (pickedPages.size) clearPagePicks();
     if (S.view !== "grid" && !info.blank) void clickText(e, el, info.index);
     if (S.view === "grid") {
       S.view = "spread";
@@ -507,26 +535,32 @@ function drawCaret() {
   );
 }
 
+type Spot = { part_id: string; par_id: string; offset: number; note: boolean };
+
+/** The text under a point of a page. */
+async function spotAt(e: MouseEvent, el: HTMLElement, index: number): Promise<Spot | null> {
+  const r = el.getBoundingClientRect();
+  const k = r.width / (S.lay?.pages[index]?.width || 1);
+  return call<Spot | null>("hit_text", { page: index, x: (e.clientX - r.left) / k, y: (e.clientY - r.top) / k }).catch(() => null);
+}
+
 /** A click on the text of a page puts the editor's cursor there. */
 async function clickText(e: MouseEvent, el: HTMLElement, index: number) {
   if (S.mode !== "normal") return;
-  const r = el.getBoundingClientRect();
-  const k = r.width / (S.lay?.pages[index]?.width || 1);
-  const spot = await call<{ part_id: string; par_id: string; offset: number; note: boolean } | null>("hit_text", {
-    page: index,
-    x: (e.clientX - r.left) / k,
-    y: (e.clientY - r.top) / k,
-  });
-  if (!spot) return;
+  const spot = await spotAt(e, el, index);
+  if (spot) await placeAt(spot);
+}
+
+/** Opens the part of a spot in the editor and puts the cursor there. */
+async function placeAt(spot: Spot): Promise<boolean> {
   const parts = await import("./parts");
   if (S.part !== spot.part_id) parts.selectPart(spot.part_id, false);
   if (S.rightTab !== "text") parts.setTab("text");
   const place = () => (spot.note ? notes.placeCaret(spot.par_id, spot.offset) : editor.placeCaret(spot.par_id, spot.offset));
-  if (!place()) {
-    await parts.reloadEditor();
-    if (spot.note) await notes.load(S.part);
-    place();
-  }
+  if (place()) return true;
+  await parts.reloadEditor();
+  if (spot.note) await notes.load(S.part);
+  return place();
 }
 
 
@@ -548,10 +582,271 @@ function drawMarks() {
     const [x, y, w, hh] = d.mark;
     const el = h("div", {
       class: `page-mark ${d.severity}` + (d.id === focusedDiag ? " focus" : ""),
+      dataset: { diag: d.id },
       title: `${d.title}: ${d.message}`,
       style: { left: `${x * k - 2}px`, top: `${y * k - 1}px`, width: `${w * k + 4}px`, height: `${hh * k + 2}px` },
     });
     page.append(el);
     if (d.id === focusedDiag) el.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
+}
+
+
+// ---------------------------------------------------------------------------
+// Deleting whole pages: what is on them goes, as one step to undo. Pages are
+// picked with Shift or Ctrl and a click (best in the grid view), or from the
+// menu of a right click on a page.
+
+const pickedPages = new Set<number>();
+let pageAnchor = -1;
+let pickedGen = -1;
+
+const pageName = (i: number) => {
+  const p = S.lay?.pages[i];
+  return p?.label || String(i + 1);
+};
+
+/** "5–8, 12" for the pages 5, 6, 7, 8 and 12 (by their printed numbers). */
+function pagesText(list: number[]): string {
+  const v = [...list].sort((a, b) => a - b);
+  const runs: [number, number][] = [];
+  for (const i of v) {
+    const last = runs[runs.length - 1];
+    if (last && i === last[1] + 1) last[1] = i;
+    else runs.push([i, i]);
+  }
+  return runs.map(([a, b]) => (a === b ? pageName(a) : `${pageName(a)}–${pageName(b)}`)).join(", ");
+}
+
+function pickPage(i: number, how: "range" | "toggle" | "one") {
+  if (!pickedPages.size) pickedGen = S.lay?.gen ?? -1;
+  if (how === "range") {
+    const from = pageAnchor >= 0 ? pageAnchor : S.current;
+    pickedPages.clear();
+    for (let k = Math.min(from, i); k <= Math.max(from, i); k++) pickedPages.add(k);
+  } else if (how === "toggle") {
+    if (pickedPages.has(i)) pickedPages.delete(i);
+    else pickedPages.add(i);
+    pageAnchor = i;
+  } else {
+    pickedPages.clear();
+    pickedPages.add(i);
+    pageAnchor = i;
+  }
+  syncPagePicks();
+}
+
+function clearPagePicks() {
+  pickedPages.clear();
+  pageAnchor = -1;
+  syncPagePicks();
+}
+
+function syncPagePicks() {
+  stage?.querySelectorAll<HTMLElement>(".page[data-index]").forEach((el) => {
+    const on = pickedPages.has(Number(el.dataset.index));
+    el.classList.toggle("picked", on);
+    el.parentElement?.classList.toggle("picked", on && el.parentElement.classList.contains("thumb"));
+  });
+  const n = pickedPages.size;
+  if (!n) return selectionBar("pages", null);
+  selectionBar("pages", n === 1 ? `נבחר עמוד ${pagesText([...pickedPages])}` : `נבחרו ${n} עמודים (${pagesText([...pickedPages])})`, [
+    { label: "מחק את התוכן", danger: true, title: "מחיקת הטקסט שבעמודים שנבחרו (Delete). אפשר לבטל עם Ctrl+Z.", onClick: () => void deletePages([...pickedPages]) },
+    { label: "בטל בחירה", title: "Esc", onClick: () => clearPagePicks() },
+  ]);
+}
+
+type Item = Parameters<typeof menuAt>[2][number];
+const SEP: Item = { label: "", sep: true, onClick: () => {} };
+
+/** The menu of a right click on a page: what can be done with the text
+ * under the pointer, with a problem marked there, and with the page. */
+async function pageMenu(e: MouseEvent, i: number) {
+  e.preventDefault();
+  const { clientX: x, clientY: y } = e;
+  const ro = !!S.st?.readonly;
+  const pageEl = e.currentTarget as HTMLElement;
+  // Several pages picked and this one among them: the menu is about them.
+  const many = pickedPages.size > 1 && pickedPages.has(i);
+  if (!many && pickedPages.size) clearPagePicks();
+  const items: Item[] = [];
+
+  if (!many) {
+    // A problem marked at this spot.
+    // (The marks let the pointer through, so they are found by where they are.)
+    const markId = [...pageEl.querySelectorAll<HTMLElement>(".page-mark")].find((m) => {
+      const r = m.getBoundingClientRect();
+      return x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 2 && y <= r.bottom + 2;
+    })?.dataset.diag;
+    const d = markId ? S.lay?.diags.find((x) => x.id === markId) : undefined;
+    if (d) items.push(...diagItems(d, ro), SEP);
+    // The text under the pointer (in the normal mode, where the editor is beside the pages).
+    const spot = S.mode === "normal" && S.view !== "grid" && !S.lay?.pages[i]?.blank ? await spotAt(e, pageEl, i) : null;
+    if (spot && !spot.note && (await placeAt(spot))) items.push(...textItems(spot, x, y, ro), SEP);
+  }
+
+  const list = many ? [...pickedPages] : [i];
+  items.push(
+    { label: many ? `מחק את התוכן של ${list.length} העמודים שנבחרו` : `מחק את התוכן של עמוד ${pageName(i)}`, disabled: ro, onClick: () => void deletePages(list) },
+    { label: "מחק טווח עמודים…", disabled: ro, onClick: () => rangeDialog(Math.min(...list), Math.max(...list)) },
+  );
+  menuAt(x, y, items);
+}
+
+function diagItems(d: Diag, ro: boolean): Item[] {
+  const open = d.status !== "waived";
+  const out: Item[] = [{ label: d.title, disabled: true, onClick: () => {} }];
+  if (open && d.fix === "page_break") out.push({ label: "החל הצעה: עמוד חדש לפני הכותרת", disabled: ro, onClick: () => void applyFix(d) });
+  if (open && d.fix === "balance") out.push({ label: "תקן (צמצום או ריווח קל בעמוד)", disabled: ro, onClick: () => void balance(d) });
+  if (open && d.fix === "fit_line") out.push({ label: "תקן (צמצום או ריווח קל של הפסקה)", disabled: ro, onClick: () => void fitLine(d) });
+  if (open && d.code === "COLUMN_BALANCE_DELTA_EXCEEDED") out.push({ label: "מלא ברווח", disabled: ro, onClick: () => void fillPage(d) });
+  out.push(
+    open ? { label: "אשר כמו שזה…", disabled: ro, onClick: () => waiveDialog([d]) } : { label: "בטל אישור", disabled: ro, onClick: () => void mutate(call("unwaive", { id: d.id })) },
+    {
+      label: "הצג ברשימת השגיאות",
+      hint: "F8",
+      onClick: () => {
+        S.leftPanel = "errors";
+        document.body.classList.remove("hide-design");
+        emit("panel");
+        showDiag(d);
+      },
+    },
+  );
+  return out;
+}
+
+function textItems(spot: Spot, x: number, y: number, ro: boolean): Item[] {
+  const info = editor.blockInfo(spot.par_id);
+  if (!info) return [];
+  const id = spot.par_id;
+  // The cursor goes back to the spot before each action (the menu took the focus).
+  const at = (fn: () => unknown) => () => {
+    editor.placeCaret(id, spot.offset);
+    void fn();
+  };
+  const undoToast = (text: string) => toast(text, { action: "בטל", onAction: () => emit("undo-request") });
+  const fit = async (dir: -1 | 1) => {
+    await editor.flushAll();
+    const r = await mutate(call<{ level: number; message: string }>("fit_paragraph", { parId: id, dir }));
+    undoToast(r.message);
+  };
+  const out: Item[] = [];
+  if (!info.image) {
+    out.push(
+      { label: "הערת שוליים כאן", hint: "Ctrl+Alt+F", disabled: ro, onClick: at(insertFootnote) },
+      { label: "סגנון הפסקה…", disabled: ro, onClick: at(() => editor.styleMenuAt(id, x, y)) },
+      { label: "תו, ניקוד וטעמים…", disabled: ro, onClick: at(openCharPicker) },
+    );
+  }
+  out.push(
+    { label: "תמונה אחרי הפסקה…", disabled: ro, onClick: at(() => editor.insertImage()) },
+    SEP,
+    info.pageBreak
+      ? { label: "בטל את העמוד החדש לפני הפסקה", disabled: ro, onClick: async () => { await mutate(call("set_page_break", { partId: spot.part_id, parId: id, on: false })); await reloadSoon(); undoToast("הפסקה כבר לא מתחילה עמוד חדש"); } }
+      : { label: "התחל עמוד חדש בפסקה הזו", disabled: ro, onClick: async () => { await editor.flushAll(); await mutate(call("set_page_break", { partId: spot.part_id, parId: id, on: true })); await reloadSoon(); undoToast("הפסקה תתחיל עמוד חדש"); } },
+  );
+  if (!info.image) {
+    out.push(
+      { label: "הורד שורה מהפסקה (צמצום קל)", disabled: ro, onClick: () => void fit(-1) },
+      { label: "הוסף שורה לפסקה (ריווח קל)", disabled: ro, onClick: () => void fit(1) },
+      { label: "ריווח רגיל לפסקה", disabled: ro, onClick: async () => { await mutate(call("reset_paragraph_fit", { parId: id })); undoToast("הפסקה חזרה לריווח הרגיל"); } },
+    );
+  }
+  out.push(
+    SEP,
+    { label: "בחר פסקאות מכאן", hint: "Shift+לחיצה בעורך", disabled: ro, onClick: () => editor.pickFrom(id) },
+    { label: info.image ? "מחק את התמונה" : "מחק את הפסקה", disabled: ro, onClick: () => void editor.deleteById(id) },
+  );
+  return out;
+}
+
+/** The editor shows whether a paragraph starts a page; it is read again after that changes. */
+async function reloadSoon() {
+  const parts = await import("./parts");
+  await parts.reloadEditor();
+}
+
+/** A page by what the user typed: its number in the file, or its printed number. */
+function pageByText(text: string): number {
+  const l = S.lay;
+  const t = text.trim().replace(/["״׳']/g, "");
+  if (!l || !t) return -1;
+  if (/^\d+$/.test(t)) {
+    const n = Number(t) - 1;
+    return n >= 0 && n < l.pages.length ? n : -1;
+  }
+  return l.pages.findIndex((p) => p.label.replace(/["״׳']/g, "") === t);
+}
+
+function rangeDialog(from: number, to: number) {
+  const m = modal("מחיקת טווח עמודים", { width: 420 });
+  const a = h("input", { class: "field num", value: String(from + 1), "aria-label": "מעמוד" }) as HTMLInputElement;
+  const b = h("input", { class: "field num", value: String(to + 1), "aria-label": "עד עמוד" }) as HTMLInputElement;
+  const note = h("p", { class: "muted small" });
+  const go = h("button", { class: "pill danger-solid", text: "המשך" }) as HTMLButtonElement;
+  const read = () => {
+    const x = pageByText(a.value);
+    const y = pageByText(b.value);
+    if (x < 0 || y < 0) {
+      note.textContent = "אין עמוד כזה. אפשר להקליד את מספר העמוד בקובץ (כמו בשורת העמודים למטה) או את המספר המודפס, למשל קכ״ג.";
+      go.disabled = true;
+      return null;
+    }
+    const [lo, hi] = [Math.min(x, y), Math.max(x, y)];
+    note.textContent = lo === hi ? `עמוד ${pageName(lo)} בלבד.` : `${hi - lo + 1} עמודים, ${pageName(lo)} עד ${pageName(hi)}.`;
+    go.disabled = false;
+    return [lo, hi] as const;
+  };
+  a.addEventListener("input", read);
+  b.addEventListener("input", read);
+  go.addEventListener("click", () => {
+    const r = read();
+    if (!r) return;
+    m.close();
+    const list: number[] = [];
+    for (let k = r[0]; k <= r[1]; k++) list.push(k);
+    void deletePages(list);
+  });
+  const onEnter = (e: KeyboardEvent) => {
+    e.stopPropagation();
+    if (e.key === "Enter") go.click();
+  };
+  a.addEventListener("keydown", onEnter);
+  b.addEventListener("keydown", onEnter);
+  m.body.append(
+    h("p", { class: "para", text: "כל הטקסט שמתחיל בעמודים האלה יימחק. אפשר להקליד מספר עמוד בקובץ או מספר מודפס." }),
+    h("div", { class: "row" }, h("span", { text: "מעמוד" }), a, h("span", { text: "עד עמוד" }), b),
+    note,
+    h("div", { class: "row end" }, h("button", { class: "pill", text: "ביטול", onclick: () => m.close() }), go),
+  );
+  read();
+  a.focus();
+  a.select();
+}
+
+/** Deletes the paragraphs that begin on the pages, after saying what goes. */
+async function deletePages(list: number[]) {
+  if (!list.length || !S.lay?.ready) return;
+  if (S.st?.readonly) return void toast("הספר פתוח לקריאה בלבד", { error: true });
+  await editor.flushAll();
+  const c = await call<PagesContent>("pages_content", { pages: list });
+  if (c.stale || S.busy) return void toast("העימוד עדיין מתעדכן אחרי השינוי האחרון. נסה שוב בעוד רגע.");
+  const where = list.length === 1 ? `בעמוד ${pagesText(list)}` : `בעמודים ${pagesText(list)}`;
+  if (!c.ids.length) {
+    return void toast(c.spill_before ? `${where} יש רק המשך של פסקה שמתחילה בעמוד קודם, והיא לא נמחקת.` : `${where} אין טקסט שאפשר למחוק כאן (למשל שער, תוכן עניינים או עמוד ריק).`);
+  }
+  const n = c.ids.length;
+  const lines = [
+    `יימחקו ${n === 1 ? "פסקה אחת" : `${n.toLocaleString("he-IL")} פסקאות`} (${c.words.toLocaleString("he-IL")} מילים) שמתחילות ${where}${c.parts.length ? `, ב${c.parts.length === 1 ? "חלק" : "חלקים"} ״${c.parts.join("״, ״")}״` : ""}.`,
+    c.spill_before ? "הפסקה שמתחילה בעמוד קודם וממשיכה לכאן נשארת." : "",
+    c.spill_after !== null ? `הפסקה האחרונה ממשיכה עד עמוד ${pageName(c.spill_after)} ותימחק כולה.` : "",
+    "אפשר לבטל אחר כך עם Ctrl+Z.",
+  ].filter(Boolean);
+  if (!(await confirmBox(lines.join(" "), "מחק", "ביטול", true))) return;
+  const done = await mutate(call<number>("delete_paragraphs", { ids: c.ids, label: list.length === 1 ? "מחיקת עמוד" : `מחיקת ${list.length} עמודים` }));
+  clearPagePicks();
+  const parts = await import("./parts");
+  await parts.reloadEditor();
+  toast(`נמחקו ${done.toLocaleString("he-IL")} פסקאות ${where}`, { action: "בטל", onAction: () => emit("undo-request") });
 }
