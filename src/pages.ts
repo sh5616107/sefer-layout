@@ -1,10 +1,10 @@
-import { call, PageInfo } from "./api";
-import { emit, goTo, on, S, View } from "./state";
+import { call, PageInfo, PagesContent } from "./api";
+import { emit, goTo, mutate, on, S, View } from "./state";
 import { insertFootnote, notes } from "./notes";
 import { openCharPicker } from "./chars";
 import { editor } from "./editor";
 import { icon } from "./icons";
-import { toast } from "./ui";
+import { confirmBox, menuAt, modal, selectionBar, toast } from "./ui";
 import { $, h, uniqueSvg } from "./ui";
 
 const PT_TO_PX = 96 / 72;
@@ -92,6 +92,24 @@ export function mountPages() {
     scrollToCurrent();
   });
   on("busy", syncBadge);
+  // The pages move when the text changes, so a pick of pages does not outlive it.
+  on("layout", () => {
+    if (pickedPages.size && S.lay?.gen !== pickedGen) clearPagePicks();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (!pickedPages.size) return;
+    const t = e.target as HTMLElement | null;
+    if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t?.isContentEditable || document.querySelector(".modal-back, .menu")) return;
+    if (e.key === "Escape") clearPagePicks();
+    else if (e.key === "Delete" || e.key === "Backspace") void deletePages([...pickedPages]);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+  document.addEventListener("mousedown", (e) => {
+    const t = e.target as HTMLElement;
+    if (pickedPages.size && !t.closest?.(".page, #sel-bar, .modal-back, .menu")) clearPagePicks();
+  });
   on("structure", syncBadge);
   on("caret", (d: { parId: string; offset: number }) => {
     caretAt = { parId: d.parId, offset: d.offset ?? 0 };
@@ -310,7 +328,16 @@ function pageEl(info: PageInfo, scale: number, opts: { lazy?: boolean; label?: b
     void fill(el, info.index);
   }
   if (info.errors) el.append(h("div", { class: "mark-tick", title: `${info.errors} שגיאות בעמוד`, text: "!" }));
+  if (pickedPages.has(info.index)) el.classList.add("picked");
+  el.addEventListener("contextmenu", (e) => pageMenu(e, info.index));
   el.addEventListener("click", (e) => {
+    // Shift or Ctrl and a click picks pages, to delete what is on them.
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      pickPage(info.index, e.shiftKey ? "range" : "toggle");
+      return;
+    }
+    if (pickedPages.size) clearPagePicks();
     if (S.view !== "grid" && !info.blank) void clickText(e, el, info.index);
     if (S.view === "grid") {
       S.view = "spread";
@@ -554,4 +581,166 @@ function drawMarks() {
     page.append(el);
     if (d.id === focusedDiag) el.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
+}
+
+
+// ---------------------------------------------------------------------------
+// Deleting whole pages: what is on them goes, as one step to undo. Pages are
+// picked with Shift or Ctrl and a click (best in the grid view), or from the
+// menu of a right click on a page.
+
+const pickedPages = new Set<number>();
+let pageAnchor = -1;
+let pickedGen = -1;
+
+const pageName = (i: number) => {
+  const p = S.lay?.pages[i];
+  return p?.label || String(i + 1);
+};
+
+/** "5–8, 12" for the pages 5, 6, 7, 8 and 12 (by their printed numbers). */
+function pagesText(list: number[]): string {
+  const v = [...list].sort((a, b) => a - b);
+  const runs: [number, number][] = [];
+  for (const i of v) {
+    const last = runs[runs.length - 1];
+    if (last && i === last[1] + 1) last[1] = i;
+    else runs.push([i, i]);
+  }
+  return runs.map(([a, b]) => (a === b ? pageName(a) : `${pageName(a)}–${pageName(b)}`)).join(", ");
+}
+
+function pickPage(i: number, how: "range" | "toggle" | "one") {
+  if (!pickedPages.size) pickedGen = S.lay?.gen ?? -1;
+  if (how === "range") {
+    const from = pageAnchor >= 0 ? pageAnchor : S.current;
+    pickedPages.clear();
+    for (let k = Math.min(from, i); k <= Math.max(from, i); k++) pickedPages.add(k);
+  } else if (how === "toggle") {
+    if (pickedPages.has(i)) pickedPages.delete(i);
+    else pickedPages.add(i);
+    pageAnchor = i;
+  } else {
+    pickedPages.clear();
+    pickedPages.add(i);
+    pageAnchor = i;
+  }
+  syncPagePicks();
+}
+
+function clearPagePicks() {
+  pickedPages.clear();
+  pageAnchor = -1;
+  syncPagePicks();
+}
+
+function syncPagePicks() {
+  stage?.querySelectorAll<HTMLElement>(".page[data-index]").forEach((el) => {
+    const on = pickedPages.has(Number(el.dataset.index));
+    el.classList.toggle("picked", on);
+    el.parentElement?.classList.toggle("picked", on && el.parentElement.classList.contains("thumb"));
+  });
+  const n = pickedPages.size;
+  if (!n) return selectionBar("pages", null);
+  selectionBar("pages", n === 1 ? `נבחר עמוד ${pagesText([...pickedPages])}` : `נבחרו ${n} עמודים (${pagesText([...pickedPages])})`, [
+    { label: "מחק את התוכן", danger: true, title: "מחיקת הטקסט שבעמודים שנבחרו (Delete). אפשר לבטל עם Ctrl+Z.", onClick: () => void deletePages([...pickedPages]) },
+    { label: "בטל בחירה", title: "Esc", onClick: () => clearPagePicks() },
+  ]);
+}
+
+function pageMenu(e: MouseEvent, i: number) {
+  e.preventDefault();
+  if (!pickedPages.has(i)) pickPage(i, "one");
+  const list = [...pickedPages];
+  const ro = !!S.st?.readonly;
+  menuAt(e.clientX, e.clientY, [
+    { label: list.length === 1 ? `מחק את התוכן של עמוד ${pageName(i)}` : `מחק את התוכן של ${list.length} העמודים שנבחרו`, disabled: ro, onClick: () => void deletePages(list) },
+    { label: "מחק טווח עמודים…", disabled: ro, onClick: () => rangeDialog(Math.min(...list), Math.max(...list)) },
+    { label: "", sep: true, onClick: () => {} },
+    { label: "בחירת עמודים נוספים", hint: "Shift / Ctrl+לחיצה", disabled: true, onClick: () => {} },
+  ]);
+}
+
+/** A page by what the user typed: its number in the file, or its printed number. */
+function pageByText(text: string): number {
+  const l = S.lay;
+  const t = text.trim().replace(/["״׳']/g, "");
+  if (!l || !t) return -1;
+  if (/^\d+$/.test(t)) {
+    const n = Number(t) - 1;
+    return n >= 0 && n < l.pages.length ? n : -1;
+  }
+  return l.pages.findIndex((p) => p.label.replace(/["״׳']/g, "") === t);
+}
+
+function rangeDialog(from: number, to: number) {
+  const m = modal("מחיקת טווח עמודים", { width: 420 });
+  const a = h("input", { class: "field num", value: String(from + 1), "aria-label": "מעמוד" }) as HTMLInputElement;
+  const b = h("input", { class: "field num", value: String(to + 1), "aria-label": "עד עמוד" }) as HTMLInputElement;
+  const note = h("p", { class: "muted small" });
+  const go = h("button", { class: "pill danger-solid", text: "המשך" }) as HTMLButtonElement;
+  const read = () => {
+    const x = pageByText(a.value);
+    const y = pageByText(b.value);
+    if (x < 0 || y < 0) {
+      note.textContent = "אין עמוד כזה. אפשר להקליד את מספר העמוד בקובץ (כמו בשורת העמודים למטה) או את המספר המודפס, למשל קכ״ג.";
+      go.disabled = true;
+      return null;
+    }
+    const [lo, hi] = [Math.min(x, y), Math.max(x, y)];
+    note.textContent = lo === hi ? `עמוד ${pageName(lo)} בלבד.` : `${hi - lo + 1} עמודים, ${pageName(lo)} עד ${pageName(hi)}.`;
+    go.disabled = false;
+    return [lo, hi] as const;
+  };
+  a.addEventListener("input", read);
+  b.addEventListener("input", read);
+  go.addEventListener("click", () => {
+    const r = read();
+    if (!r) return;
+    m.close();
+    const list: number[] = [];
+    for (let k = r[0]; k <= r[1]; k++) list.push(k);
+    void deletePages(list);
+  });
+  const onEnter = (e: KeyboardEvent) => {
+    e.stopPropagation();
+    if (e.key === "Enter") go.click();
+  };
+  a.addEventListener("keydown", onEnter);
+  b.addEventListener("keydown", onEnter);
+  m.body.append(
+    h("p", { class: "para", text: "כל הטקסט שמתחיל בעמודים האלה יימחק. אפשר להקליד מספר עמוד בקובץ או מספר מודפס." }),
+    h("div", { class: "row" }, h("span", { text: "מעמוד" }), a, h("span", { text: "עד עמוד" }), b),
+    note,
+    h("div", { class: "row end" }, h("button", { class: "pill", text: "ביטול", onclick: () => m.close() }), go),
+  );
+  read();
+  a.focus();
+  a.select();
+}
+
+/** Deletes the paragraphs that begin on the pages, after saying what goes. */
+async function deletePages(list: number[]) {
+  if (!list.length || !S.lay?.ready) return;
+  if (S.st?.readonly) return void toast("הספר פתוח לקריאה בלבד", { error: true });
+  await editor.flushAll();
+  const c = await call<PagesContent>("pages_content", { pages: list });
+  if (c.stale || S.busy) return void toast("העימוד עדיין מתעדכן אחרי השינוי האחרון. נסה שוב בעוד רגע.");
+  const where = list.length === 1 ? `בעמוד ${pagesText(list)}` : `בעמודים ${pagesText(list)}`;
+  if (!c.ids.length) {
+    return void toast(c.spill_before ? `${where} יש רק המשך של פסקה שמתחילה בעמוד קודם, והיא לא נמחקת.` : `${where} אין טקסט שאפשר למחוק כאן (למשל שער, תוכן עניינים או עמוד ריק).`);
+  }
+  const n = c.ids.length;
+  const lines = [
+    `יימחקו ${n === 1 ? "פסקה אחת" : `${n.toLocaleString("he-IL")} פסקאות`} (${c.words.toLocaleString("he-IL")} מילים) שמתחילות ${where}${c.parts.length ? `, ב${c.parts.length === 1 ? "חלק" : "חלקים"} ״${c.parts.join("״, ״")}״` : ""}.`,
+    c.spill_before ? "הפסקה שמתחילה בעמוד קודם וממשיכה לכאן נשארת." : "",
+    c.spill_after !== null ? `הפסקה האחרונה ממשיכה עד עמוד ${pageName(c.spill_after)} ותימחק כולה.` : "",
+    "אפשר לבטל אחר כך עם Ctrl+Z.",
+  ].filter(Boolean);
+  if (!(await confirmBox(lines.join(" "), "מחק", "ביטול", true))) return;
+  const done = await mutate(call<number>("delete_paragraphs", { ids: c.ids, label: list.length === 1 ? "מחיקת עמוד" : `מחיקת ${list.length} עמודים` }));
+  clearPagePicks();
+  const parts = await import("./parts");
+  await parts.reloadEditor();
+  toast(`נמחקו ${done.toLocaleString("he-IL")} פסקאות ${where}`, { action: "בטל", onAction: () => emit("undo-request") });
 }

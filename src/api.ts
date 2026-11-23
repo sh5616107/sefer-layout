@@ -96,3 +96,6 @@ export async function call<T = void>(cmd: string, args: Record<string, unknown> 
 }
 
 export interface FootnoteInfo { id: string; text: string; spans: Span[]; par_id: string }
+
+/** What deleting the content of some pages would take (see `pages_content`). */
+export interface PagesContent { ids: string[]; words: number; parts: string[]; spill_before: boolean; spill_after: number | null; stale: boolean }

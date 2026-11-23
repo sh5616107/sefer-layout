@@ -1478,6 +1478,109 @@ pub fn delete_empty_paragraphs(style: String, app: AppHandle, st: State<'_, AppS
     Ok(n)
 }
 
+/// What deleting the content of some pages would take: the paragraphs that
+/// begin on them (a paragraph that begins on an earlier page stays, and one
+/// that begins on them goes whole, even where it runs on past them).
+#[derive(Serialize)]
+pub struct PagesContent {
+    ids: Vec<String>,
+    words: usize,
+    parts: Vec<String>,
+    /// A paragraph from before the pages runs onto them and stays.
+    spill_before: bool,
+    /// The last paragraph that goes runs on past the pages (to this page).
+    spill_after: Option<usize>,
+    /// The layout is older than the text: the pages may have moved.
+    stale: bool,
+}
+
+#[tauri::command]
+pub fn pages_content(pages: Vec<usize>, st: State<'_, AppState>) -> Res<PagesContent> {
+    with_book(&st, |b| {
+        let l = b.layout.as_ref().ok_or("העימוד עדיין לא מוכן")?;
+        let want: std::collections::HashSet<usize> = pages.iter().copied().collect();
+        // First and last page of every paragraph, text lines and pictures alike.
+        let mut span: HashMap<String, (usize, usize)> = HashMap::new();
+        for p in &l.pages {
+            let ids = p
+                .frames
+                .iter()
+                .filter(|f| f.flow_id != "header")
+                .flat_map(|f| f.lines.iter().filter_map(|ln| ln.paragraph_id))
+                .chain(p.images.iter().filter_map(|i| i.paragraph_id));
+            for id in ids {
+                let e = span.entry(id.to_string()).or_insert((p.page_index, p.page_index));
+                e.1 = e.1.max(p.page_index);
+                e.0 = e.0.min(p.page_index);
+            }
+        }
+        let mut out = PagesContent { ids: vec![], words: 0, parts: vec![], spill_before: false, spill_after: None, stale: l.gen != b.gen };
+        let last_page = pages.iter().copied().max().unwrap_or(0);
+        for sec in &b.root.sections {
+            let Some(flow) = sec.main_flow() else { continue };
+            let mut any = false;
+            for p in &flow.paragraphs {
+                let Some(&(first, last)) = span.get(&p.id.to_string()) else { continue };
+                if want.contains(&first) {
+                    out.ids.push(p.id.to_string());
+                    out.words += p.text.split_whitespace().count();
+                    any = true;
+                    if last > last_page {
+                        out.spill_after = Some(out.spill_after.map_or(last, |x: usize| x.max(last)));
+                    }
+                } else if (first..=last).any(|i| want.contains(&i)) {
+                    out.spill_before = true;
+                }
+            }
+            if any {
+                out.parts.push(sec.name.clone());
+            }
+        }
+        Ok(out)
+    })
+}
+
+/// Deletes paragraphs anywhere in the book, as one step to undo. A footnote
+/// whose reference goes, goes with it.
+#[tauri::command]
+pub fn delete_paragraphs(ids: Vec<String>, label: Option<String>, app: AppHandle, st: State<'_, AppState>) -> Res<usize> {
+    let n = with_book(&st, |b| {
+        if b.readonly {
+            return Err("הספר פתוח לקריאה בלבד.".into());
+        }
+        let gone: std::collections::HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
+        let count: usize = b
+            .root
+            .sections
+            .iter()
+            .filter_map(|s| s.main_flow())
+            .map(|f| f.paragraphs.iter().filter(|p| gone.contains(p.id.to_string().as_str())).count())
+            .sum();
+        if count == 0 {
+            return Ok(0);
+        }
+        let label = label.unwrap_or_else(|| "מחיקת פסקאות".into());
+        b.edit(&label, |root, _| {
+            for sec in root.sections.iter_mut() {
+                let refs_before = footnote_refs(sec);
+                let Some(flow) = sec.main_flow_mut() else { continue };
+                flow.paragraphs.retain(|p| !gone.contains(p.id.to_string().as_str()));
+                let refs_after = footnote_refs(sec);
+                for g in refs_before.difference(&refs_after) {
+                    for f in sec.flows.iter_mut().filter(|f| f.flow_type == tok_core::model::FlowType::Footnote) {
+                        f.paragraphs.retain(|p| p.id.to_string() != *g);
+                    }
+                }
+            }
+        });
+        Ok(count)
+    })?;
+    if n > 0 {
+        schedule(&app, &st.0);
+    }
+    Ok(n)
+}
+
 #[tauri::command]
 pub fn set_book_info(title: String, author: String, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
     with_book(&st, |b| {
