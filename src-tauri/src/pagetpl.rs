@@ -613,6 +613,15 @@ const LIB: &str = "lib/";
 /// Prefix of a frame from the program's library, with the size it is drawn for.
 const LIBFRAME: &str = "libframe/";
 
+/// The book asset an ornament's drawing comes from (a drawing from the
+/// program's library), if any.
+pub fn book_asset_of(path: &str) -> Option<&str> {
+    if let Some(a) = path.strip_prefix(LIB) {
+        return crate::libpack::is_vector(a).then_some(a);
+    }
+    path.strip_prefix(LIBFRAME).and_then(|r| r.rsplit_once('/')).map(|(a, _)| a)
+}
+
 /// The SVG for an ornament's asset path, the book's own drawings included.
 pub fn svg_for_book(path: &str, assets: &std::collections::HashMap<String, Vec<u8>>) -> Option<String> {
     let text = |a: &str| assets.get(a).and_then(|b| String::from_utf8(b.clone()).ok());
