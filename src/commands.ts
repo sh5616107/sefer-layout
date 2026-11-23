@@ -68,6 +68,7 @@ function commands(): Cmd[] {
     { label: "סגנון: כותרת 1", words: "סגנון כותרת פרק", hint: "Ctrl+1", run: () => (setTab("text"), editor.setCurrentStyle("h1")) },
     { label: "סגנון: כותרת 2", words: "סגנון כותרת סעיף", hint: "Ctrl+2", run: () => (setTab("text"), editor.setCurrentStyle("h2")) },
     { label: "סגנון: ציטוט", words: "סגנון ציטוט", run: () => (setTab("text"), editor.setCurrentStyle("quote")) },
+    { label: "אחד את הפסקאות שנבחרו", words: "איחוד מיזוג חיבור שורות שבורות פסקאות", hint: "Ctrl+J", run: () => (setTab("text"), void editor.mergePicked()) },
     { label: "עמוד ראשון", words: "התחלה ראשון", run: () => goTo(0) },
     { label: "עמוד אחרון", words: "סוף אחרון", run: () => goTo((S.lay?.pages.length ?? 1) - 1) },
   ];

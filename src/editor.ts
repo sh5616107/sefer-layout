@@ -1,6 +1,6 @@
 import { call, Para, ParaImage, ParaIn, Part, Span } from "./api";
 import { emit, goTo, mutate, S } from "./state";
-import { confirmBox, debounce, h, menu, selectionBar, toast } from "./ui";
+import { confirmBox, debounce, h, menu, menuAt, selectionBar, toast } from "./ui";
 import { dedicationForm, offerTemplates } from "./dedication";
 import { libSlot } from "./library";
 
@@ -277,6 +277,7 @@ export class Editor {
     });
     this.el.addEventListener("mousedown", (e) => this.onPickMouse(e), true);
     this.el.addEventListener("keydown", (e) => this.onPickKey(e));
+    this.el.addEventListener("contextmenu", (e) => this.contextMenu(e));
     // A click anywhere else (but on the bar of the selection) lets go of it.
     document.addEventListener("mousedown", (e) => {
       const t = e.target as Node;
@@ -375,7 +376,9 @@ export class Editor {
     const what = n === 1 ? "נבחרה פסקה אחת" : `נבחרו ${n.toLocaleString("he-IL")} פסקאות`;
     const extra = [words ? `${words.toLocaleString("he-IL")} מילים` : "", pics ? (pics === 1 ? "תמונה אחת" : `${pics} תמונות`) : ""].filter(Boolean).join(", ");
     const all = n === this.blocks().length;
+    const joinable = this.mergeRuns().length > 0;
     selectionBar("editor", extra ? `${what} (${extra})` : what, [
+      ...(joinable ? [{ label: "אחד לפסקה אחת", title: "מחבר את הפסקאות הרצופות שנבחרו לפסקה אחת, עם רווח ביניהן (Ctrl+J). לשורות שהגיעו שבורות מהמקור.", onClick: () => void this.mergePicked() }] : []),
       { label: "מחק", danger: true, title: "מחיקת הפסקאות שנבחרו (Delete). אפשר לבטל עם Ctrl+Z.", onClick: () => void this.deletePicked() },
       ...(all ? [] : [{ label: "בחר את כל החלק", title: "Ctrl+A", onClick: () => this.pickAll() }]),
       { label: "בטל בחירה", title: "Esc", onClick: () => this.leavePicks() },
@@ -402,6 +405,7 @@ export class Editor {
     if (e.key === "Delete" || e.key === "Backspace") void this.deletePicked();
     else if (e.key === "Escape") this.leavePicks();
     else if (mod && e.code === "KeyA") this.pickAll();
+    else if (mod && e.code === "KeyJ") void this.mergePicked();
     else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !mod) {
       const next = all[Math.max(0, Math.min(all.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))];
       if (e.shiftKey) this.pickRange(this.pickAnchor, next);
@@ -442,6 +446,110 @@ export class Editor {
     document.body.append(spot);
     this.styleMenu(b, spot);
     spot.remove();
+  }
+
+  /** The right-click menu of the text: our own, in place of the webview's. */
+  private contextMenu(e: MouseEvent) {
+    const blk = (e.target as HTMLElement).closest<HTMLElement>(".blk");
+    if (!blk || !this.el.contains(blk)) return;
+    e.preventDefault();
+    const ro = !!S.st?.readonly;
+    const id = blk.dataset.id!;
+    if (this.picked.size && !this.picked.has(id)) this.clearPicks();
+    if (this.picked.size) {
+      const n = this.picked.size;
+      const runs = this.mergeRuns();
+      return menuAt(e.clientX, e.clientY, [
+        { label: "אחד לפסקה אחת", hint: "Ctrl+J", disabled: ro || !runs.length, onClick: () => void this.mergePicked() },
+        { label: n === 1 ? "מחק את הפסקה" : `מחק ${n.toLocaleString("he-IL")} פסקאות`, hint: "Delete", disabled: ro, onClick: () => void this.deletePicked() },
+        { label: "", sep: true, onClick: () => {} },
+        { label: "בחר את כל החלק", hint: "Ctrl+A", onClick: () => this.pickAll() },
+        { label: "בטל בחירה", hint: "Esc", onClick: () => this.leavePicks() },
+      ]);
+    }
+    const sel = getSelection();
+    const hasSel = !!sel && !sel.isCollapsed && blk.contains(sel.anchorNode);
+    const text = blk.querySelector<HTMLElement>(".blk-text");
+    menuAt(e.clientX, e.clientY, [
+      { label: "גזור", hint: "Ctrl+X", disabled: ro || !hasSel || !text, onClick: () => document.execCommand("cut") },
+      { label: "העתק", hint: "Ctrl+C", disabled: !hasSel, onClick: () => document.execCommand("copy") },
+      { label: "הדבק", hint: "Ctrl+V", disabled: ro || !text, onClick: () => void this.pasteFromClipboard(text!) },
+      { label: "", sep: true, onClick: () => {} },
+      ...(text ? [{ label: "סגנון הפסקה…", onClick: () => this.styleMenuAt(id, e.clientX, e.clientY) }] : []),
+      { label: "בחר פסקאות מכאן", hint: "Shift+לחיצה", onClick: () => this.pickRange(id, id) },
+      { label: "בחר מכאן עד סוף החלק", onClick: () => this.pickAll(id) },
+      { label: "", sep: true, onClick: () => {} },
+      { label: "מחק את הפסקה", disabled: ro, onClick: () => void this.deleteBlock(blk) },
+    ]);
+  }
+
+  /** Paste from the menu: goes through the same path as Ctrl+V. */
+  private async pasteFromClipboard(text: HTMLElement) {
+    let raw = "";
+    try {
+      raw = await navigator.clipboard.readText();
+    } catch {
+      return void toast("אין גישה ללוח. אפשר להדביק עם Ctrl+V.");
+    }
+    if (!raw) return;
+    text.focus();
+    const dt = new DataTransfer();
+    dt.setData("text/plain", raw);
+    text.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  }
+
+  /** The picked text paragraphs, in runs of two or more that follow one
+   * another (a picture or a paragraph left out ends a run). */
+  private mergeRuns(): HTMLElement[][] {
+    const runs: HTMLElement[][] = [];
+    let cur: HTMLElement[] = [];
+    for (const b of this.blocks()) {
+      if (this.picked.has(b.dataset.id!) && !b.dataset.image) cur.push(b);
+      else {
+        if (cur.length > 1) runs.push(cur);
+        cur = [];
+      }
+    }
+    if (cur.length > 1) runs.push(cur);
+    return runs;
+  }
+
+  /** Joins each run of picked paragraphs into its first one, with a space
+   * between them, as one step to undo. The first keeps its style. */
+  async mergePicked() {
+    if (S.st?.readonly) return void toast("הספר פתוח לקריאה בלבד", { error: true });
+    const runs = this.mergeRuns();
+    if (!runs.length) return void toast("בחר לפחות שתי פסקאות רצופות כדי לאחד אותן");
+    await this.flushAll();
+    const items: ParaIn[] = [];
+    const remove: string[] = [];
+    for (const run of runs) {
+      const first = this.toIn(run[0]);
+      let text = first.text;
+      const spans = [...first.spans];
+      for (const b of run.slice(1)) {
+        const x = this.toIn(b);
+        if (!x.text.trim()) {
+          remove.push(x.id!);
+          continue;
+        }
+        if (text.trim() && !/\s$/.test(text) && !/^\s/.test(x.text)) text += " ";
+        spans.push(...shiftSpans(x.spans, clen(text)));
+        text += x.text;
+        remove.push(x.id!);
+      }
+      items.push({ ...first, text, spans });
+    }
+    const joined = runs.reduce((n, r) => n + r.length, 0);
+    for (const id of remove) this.dirty.delete(id);
+    await mutate(call("replace_paragraphs", { partId: this.partId, remove, after: null, new: items, label: `איחוד ${joined} פסקאות` }));
+    this.clearPicks();
+    for (const [i, run] of runs.entries()) {
+      renderText(run[0].querySelector(".blk-text") as HTMLElement, items[i].text, items[i].spans);
+      run.slice(1).forEach((b) => b.remove());
+    }
+    this.leavePicks(runs[runs.length - 1][0].dataset.id);
+    toast(runs.length === 1 ? `${joined} פסקאות אוחדו לאחת` : `${joined} פסקאות אוחדו ל-${runs.length} פסקאות`, { action: "בטל", onAction: () => emit("undo-request") });
   }
 
   /** Deletes the picked paragraphs, as one step to undo. */

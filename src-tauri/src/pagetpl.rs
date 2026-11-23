@@ -675,32 +675,37 @@ fn lib_ornament(i: &LibImg, width: f32, placement: OrnamentPlacement) -> Ornamen
 /// Wide, low pictures are set as dividers; others are kept small.
 pub fn chapter_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f32) {
     let Some(img) = meta.chapter_orn.as_ref() else { return };
-    let cols = f32::from(meta.design.columns.max(1));
     let span = meta.design.head_span.first().copied().unwrap_or(true);
-    let w = if span { content_w } else { content_w / cols };
     let a = img_aspect(img);
-    let width = if meta.chapter_orn_size > 0.0 {
-        w * (meta.chapter_orn_size / 100.0).min(1.0)
-    } else if a < 0.34 {
-        w * 0.45
-    } else {
-        (w * 0.12 / a.max(0.3)).clamp(24.0, w * 0.4)
-    };
     let after = meta.chapter_orn_pos == "after";
     let place = if after { OrnamentPlacement::AfterParagraph } else { OrnamentPlacement::BeforeParagraph };
     // The space to the heading goes into the room the engine keeps for the
     // ornament; `add_frames` takes it off the picture again (see `gapped`).
     let gap = meta.chapter_orn_gap.max(0.0);
-    let mut orn = lib_ornament(img, width, place);
-    if gap > 0.0 {
-        orn.height_pt += gap;
-        orn.ornament_id = format!("img:{gap}:{}", if after { "top" } else { "bottom" });
-    }
+    // The heading is as wide as its part's column unless it spans them, and
+    // each part may have its own columns.
+    let ornament_for = |cols: u8| {
+        let w = if span { content_w } else { content_w / f32::from(cols.max(1)) };
+        let width = if meta.chapter_orn_size > 0.0 {
+            w * (meta.chapter_orn_size / 100.0).min(1.0)
+        } else if a < 0.34 {
+            w * 0.45
+        } else {
+            (w * 0.12 / a.max(0.3)).clamp(24.0, w * 0.4)
+        };
+        let mut orn = lib_ornament(img, width, place);
+        if gap > 0.0 {
+            orn.height_pt += gap;
+            orn.ornament_id = format!("img:{gap}:{}", if after { "top" } else { "bottom" });
+        }
+        orn
+    };
     for sec in doc.sections.iter_mut() {
         let pm = meta.parts.get(&sec.id.to_string());
         if pm.is_some_and(|m| m.page.is_some() || matches!(m.kind.as_str(), "cover" | "toc" | "copyright" | "blank")) {
             continue;
         }
+        let orn = ornament_for(pm.cloned().unwrap_or_default().columns_in(meta.design.columns));
         let Some(flow) = sec.main_flow_mut() else { continue };
         for p in flow.paragraphs.iter_mut() {
             if p.style_id == "h1" && p.ornament.is_none() && p.image.is_none() && !p.text.trim().is_empty() {

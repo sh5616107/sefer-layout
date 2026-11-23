@@ -45,6 +45,20 @@ impl Default for PartMeta {
 }
 
 impl PartMeta {
+    /// The columns this part is set in: its own choice, or else the book's
+    /// columns for the parts that carry the running text (body, appendix,
+    /// index) and one column for the rest (preface, approvals...).
+    pub fn columns_in(&self, book: u8) -> u8 {
+        let c = if self.columns > 0 {
+            self.columns
+        } else if matches!(self.kind.as_str(), "body" | "appendix" | "index") {
+            book
+        } else {
+            1
+        };
+        c.clamp(1, 4)
+    }
+
     pub fn for_kind(kind: &str) -> Self {
         let mut m = Self { kind: kind.into(), ..Default::default() };
         match kind {
