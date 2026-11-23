@@ -675,8 +675,7 @@ function stepHeads(b: HTMLElement) {
   b.append(
     grid,
     h("div", { class: "lbl", text: "עיצוב לכל רמת כותרת" }),
-    segmented(names.map((n, k) => [String(k), n] as [string, string]), extra ? "" : String(i), (v) => { headLevel = Number(v); headExtra = ""; draw(); }),
-    extraHeadPicker(),
+    headPicker(names, extra ? "" : String(i)),
   );
   if (extra) {
     b.append(extraHeadControls(extra));
@@ -699,39 +698,48 @@ function stepHeads(b: HTMLElement) {
   );
 }
 
-/** The heading styles of the user's own (from Word, or added here): one chip each, and a way to add one. */
-function extraHeadPicker(): HTMLElement {
+let addingHead = false;
+/** The four levels and the user's own heading styles (from Word, or added
+ *  here) as one set of buttons alike, and a quiet way to add a style. */
+function headPicker(names: string[], level: string): HTMLElement {
   const extras = D().extra_heads ?? [];
-  const box = h("div", { class: "extra-heads" });
-  box.append(h("div", { class: "muted small", text: extras.length ? "סגנונות כותרת נוספים:" : "סגנון כותרת נוסף בשם משלו (למשל ״שם הכותב״):" }));
-  const chips = h("div", { class: "chips" });
-  for (const e of extras) {
-    const lvl = Number(e.id.charAt(1)) || 1;
-    chips.append(
-      h("button", {
-        class: "chip" + (e.id === headExtra ? " on" : ""),
-        "aria-pressed": String(e.id === headExtra),
-        title: `כותרת ${lvl}`,
-        text: `${e.name} · ${lvl}`,
-        onclick: () => { headExtra = e.id; draw(); },
-      }),
-    );
+  const btn = (on: boolean, label: string, sub: string, title: string, pick: () => void) =>
+    h("button", { class: on ? "on" : "", "aria-pressed": String(on), title, onclick: pick },
+      h("span", { class: "hp-name", text: label }),
+      sub ? h("span", { class: "hp-sub", text: sub }) : null);
+  const grid = h("div", { class: "seg head-pick", role: "group" },
+    ...names.map((n, k) => btn(level === String(k), n.replace(/ \(.*\)$/, ""), k === 0 ? "פרק" : "", n, () => { headLevel = k; headExtra = ""; draw(); })),
+    ...extras.map((e) => {
+      const lvl = Number(e.id.charAt(1)) || 1;
+      return btn(e.id === headExtra, e.name, `כותרת ${lvl}`, e.name, () => { headExtra = e.id; draw(); });
+    }),
+  );
+  const box = h("div", { class: "head-pick-box" }, grid);
+  if (!addingHead) {
+    box.append(h("button", { class: "link small", text: "+ סגנון כותרת נוסף", title: "סגנון כותרת בשם משלו, למשל ״שם הכותב״", onclick: () => { addingHead = true; draw(); } }));
+    return box;
   }
   const name = h("input", { class: "field", placeholder: "שם הסגנון", "aria-label": "שם סגנון כותרת חדש" }) as HTMLInputElement;
   const add = async () => {
     const n = name.value.trim();
     if (!n) return void name.focus();
-    const level = headExtra ? Number(headExtra.charAt(1)) || 1 : headLevel + 1;
+    const lvl = headExtra ? Number(headExtra.charAt(1)) || 1 : headLevel + 1;
     try {
-      headExtra = await mutate(call<string>("add_head_style", { name: n, level }));
+      headExtra = await mutate(call<string>("add_head_style", { name: n, level: lvl }));
     } catch {
       return;
     }
+    addingHead = false;
     draw();
   };
-  name.addEventListener("keydown", (ev) => { if (ev.key === "Enter") void add(); });
-  chips.append(h("span", { class: "row extra-add" }, name, h("button", { class: "pill", text: "הוסף", title: "סגנון כותרת חדש, ברמה שנבחרה כעת", onclick: () => void add() })));
-  box.append(chips);
+  name.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") void add();
+    if (ev.key === "Escape") { addingHead = false; draw(); }
+  });
+  box.append(h("div", { class: "row extra-add" }, name,
+    h("button", { class: "pill", text: "הוסף", onclick: () => void add() }),
+    h("button", { class: "link small", text: "ביטול", onclick: () => { addingHead = false; draw(); } })));
+  setTimeout(() => name.focus(), 0);
   return box;
 }
 
