@@ -43,6 +43,8 @@ export interface Design {
   head_fonts: string[]; head_aligns: string[]; head_bold: boolean[]; head_span: boolean[];
   chapter_new_page: boolean; columns: number; gutter_mm: number; column_rule: boolean;
   opening: string; opening_scope: string; opening_size: number; last_line_center: boolean; dropcap_lines: number; dropcap_words: number;
+  /** Numbers before the paragraphs of the running text: "off" | "hebrew" | "digits"; written "dot" | "paren" | "plain"; counted again at every "chapter" | "heading" | never ("book"). */
+  par_numbers: string; par_number_form: string; par_number_restart: string; par_number_bold: boolean;
   note_size: number; note_leading: number; note_marker: string; note_restart: string; note_rule_ratio: number; note_allow_split: boolean;
   /** The separator above the notes: its line, place, thickness, middle (and words), ends and ornament height. */
   note_sep_line: string; note_sep_pos: string; note_sep_weight: number; note_sep_mid: string; note_sep_text: string; note_sep_ends: string; note_sep_orn_size: number; note_marker_inline: boolean;

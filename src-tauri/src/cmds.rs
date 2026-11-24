@@ -2876,6 +2876,49 @@ mod library_page_tests {
         }
     }
 
+    /// Paragraph numbers: letters before every paragraph of text, counted
+    /// again at every chapter; headings are not counted.
+    #[test]
+    fn paragraphs_numbered_per_chapter() {
+        let mut b = new_book("פרק א\nטקסט ראשון\nטקסט שני\nסעיף\nטקסט שלישי\nפרק ב\nטקסט רביעי");
+        let body = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 7)).expect("text");
+        body.paragraphs[0].style_id = "h1".into();
+        body.paragraphs[3].style_id = "h2".into();
+        body.paragraphs[5].style_id = "h1".into();
+        let first = body.paragraphs[1].id.to_string();
+        b.meta.design.par_numbers = "hebrew".into();
+        b.sync_meta();
+        let texts = |b: &Book| -> Vec<String> {
+            let doc = crate::layout::prepared(&b.root, &b.meta);
+            doc.sections.iter().find_map(|s| s.main_flow().filter(|f| f.paragraphs.len() >= 7)).unwrap().paragraphs.iter().map(|p| p.text.clone()).collect()
+        };
+        assert_eq!(texts(&b), ["פרק א", "א. טקסט ראשון", "ב. טקסט שני", "סעיף", "ג. טקסט שלישי", "פרק ב", "א. טקסט רביעי"]);
+        b.meta.design.par_number_restart = "heading".into();
+        b.meta.design.par_number_form = "paren".into();
+        b.meta.design.par_numbers = "digits".into();
+        assert_eq!(texts(&b)[4], "(1) טקסט שלישי");
+        b.meta.design.par_number_restart = "book".into();
+        b.meta.design.par_number_form = "plain".into();
+        b.meta.design.par_numbers = "hebrew".into();
+        assert_eq!(texts(&b)[6], "ד טקסט רביעי");
+        // The cursor at the start of a numbered paragraph stands after its number.
+        b.meta.design.par_numbers = "hebrew".into();
+        b.meta.design.par_number_form = "dot".into();
+        // A window opening gives way to the number.
+        b.meta.design.opening = "window".into();
+        b.sync_meta();
+        assert!(!b.relayout_now().pages.is_empty());
+        b.meta.design.opening = "off".into();
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let at0 = crate::layout::caret_box(&b.root, &b.meta, &lay, &first, 0).expect("caret");
+        b.meta.design.par_numbers = "off".into();
+        b.sync_meta();
+        let plain = b.relayout_now();
+        let off0 = crate::layout::caret_box(&b.root, &b.meta, &plain, &first, 0).expect("caret");
+        assert!(at0.x < off0.x - 1.0, "the text moves left of its number: {} vs {}", at0.x, off0.x);
+    }
+
     /// The chapter ornament's width and its space to the heading, set by hand.
     #[test]
     fn chapter_ornament_size_and_gap() {

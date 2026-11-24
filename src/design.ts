@@ -602,6 +602,7 @@ function stepFonts(b: HTMLElement) {
     h("p", { class: "muted small", text: "קפדני: לא מתיר שורה בודדת בראש או בסוף עמוד. גמיש: מתיר, כדי לשמור על עמודים מלאים." }),
   );
   openingControls(b);
+  parNumberControls(b);
 }
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -633,6 +634,26 @@ function openingControls(b: HTMLElement) {
     segmented([["all", "בכל פסקה"], ["heading", "אחרי כותרת"]], d.opening_scope, (v) => setD({ opening_scope: v }, "מילה ראשונה", true)),
     toggle("שורה אחרונה בפסקה ממורכזת", d.last_line_center, (v) => setD({ last_line_center: v }, "שורה אחרונה", true)),
   );
+}
+
+// numbers before the paragraphs of the running text (א. ב. ג.), counted again at every chapter
+function parNumberControls(b: HTMLElement) {
+  const d = D();
+  b.append(
+    h("div", { class: "lbl", text: "מספור פסקאות" }),
+    segmented([["off", "בלי"], ["hebrew", "אותיות"], ["digits", "ספרות"]], d.par_numbers || "off", (v) => setD({ par_numbers: v }, "מספור פסקאות", true)),
+  );
+  if (d.par_numbers !== "hebrew" && d.par_numbers !== "digits") return;
+  const one = d.par_numbers === "digits" ? "1" : "א";
+  b.append(
+    h("div", { class: "lbl", text: "צורת המספר" }),
+    segmented([["dot", `${one}.`], ["paren", `(${one})`], ["plain", one]], d.par_number_form, (v) => setD({ par_number_form: v }, "מספור פסקאות", true)),
+    h("div", { class: "lbl", text: "המספור מתחיל מחדש" }),
+    segmented([["chapter", "בכל פרק"], ["heading", "אחרי כל כותרת"], ["book", "בלי, רציף"]], d.par_number_restart, (v) => setD({ par_number_restart: v }, "מספור פסקאות", true)),
+    toggle("מספר מודגש", d.par_number_bold, (v) => setD({ par_number_bold: v }, "מספור פסקאות", true)),
+    h("p", { class: "muted small", text: "ממוספרות פסקאות הטקסט בגוף הספר ובנספחים, בלי כותרות, ציטוטים ותמונות. המספור מתחיל מחדש גם בכל חלק." }),
+  );
+  if (d.opening === "window") b.append(h("p", { class: "muted small", text: "פסקה ממוספרת לא נפתחת בחלון: המילה הראשונה שלה מודגשת בלבד." }));
 }
 
 // 4. headings
@@ -1142,6 +1163,10 @@ const GROUPS: [string, string, Field[]][] = [
     { k: "dropcap_lines", label: "אורך החלון בשורות (כולל השורה הראשונה)", t: "num", min: 2, max: 5, step: 1 },
     { k: "dropcap_words", label: "מילים מודגשות (בפתיח מודגש)", t: "num", min: 1, max: 3, step: 1 },
     { k: "last_line_center", label: "שורה אחרונה בפסקה ממורכזת", t: "bool" },
+    { k: "par_numbers", label: "מספור פסקאות", t: "select", opts: [["off", "בלי"], ["hebrew", "אותיות"], ["digits", "ספרות"]] },
+    { k: "par_number_form", label: "צורת מספר הפסקה", t: "select", opts: [["dot", "א."], ["paren", "(א)"], ["plain", "א"]] },
+    { k: "par_number_restart", label: "מספור הפסקאות מתחיל מחדש", t: "select", opts: [["chapter", "בכל פרק"], ["heading", "אחרי כל כותרת"], ["book", "בלי, רציף"]] },
+    { k: "par_number_bold", label: "מספר הפסקה מודגש", t: "bool" },
   ]],
   ["notes", "הערות שוליים", [
     { k: "note_size", label: "גודל אותיות", t: "pt", min: 6, max: 14, step: 0.5 }, { k: "note_leading", label: "גובה שורה", t: "pt", min: 6, max: 20, step: 0.5 },
