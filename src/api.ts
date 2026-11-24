@@ -39,7 +39,9 @@ export interface Design {
   head_fonts: string[]; head_aligns: string[]; head_bold: boolean[]; head_span: boolean[];
   chapter_new_page: boolean; columns: number; gutter_mm: number; column_rule: boolean;
   opening: string; opening_scope: string; opening_size: number; last_line_center: boolean; dropcap_lines: number; dropcap_words: number;
-  note_size: number; note_leading: number; note_marker: string; note_restart: string; note_rule_ratio: number; note_allow_split: boolean; note_marker_inline: boolean;
+  note_size: number; note_leading: number; note_marker: string; note_restart: string; note_rule_ratio: number; note_allow_split: boolean;
+  /** The separator above the notes: its line, place, thickness, middle (and words), ends and ornament height. */
+  note_sep_line: string; note_sep_pos: string; note_sep_weight: number; note_sep_mid: string; note_sep_text: string; note_sep_ends: string; note_sep_orn_size: number; note_marker_inline: boolean;
   paren_size: number; bracket_size: number; brace_size: number; folio_marks: boolean; note_gap: number; binding_right: boolean;
   header_on: boolean; header_recto: string; header_verso: string; header_rule: boolean; header_right_tpl: string; header_left_tpl: string; header_size: number; header_font: string; header_bold: boolean; header_big: number; header_align: string; header_on_openers: boolean; folio: string; folio_bottom: boolean;
   toc_depth: number; toc_leader: string; toc_columns: number; profile: string;
@@ -59,6 +61,8 @@ export interface Structure {
   chapter_orn_size: number; chapter_orn_gap: number;
   /** The ornament at the end of every section (חבורה), the heading level that opens one, and its width in percent (0: by its shape). */
   chapter_end_orn: import("./library").LibImg | null; chapter_end_level: number; chapter_end_size: number;
+  /** Library ornaments on the notes' separator: in its middle, and at its two ends. */
+  note_sep_orn: import("./library").LibImg | null; note_sep_side_orn: import("./library").LibImg | null;
 }
 
 export interface PageInfo { index: number; label: string; part_id: string; width: number; height: number; blank: boolean; errors: number; warnings: number }

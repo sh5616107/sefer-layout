@@ -536,6 +536,8 @@ pub struct Structure {
     chapter_end_orn: Option<crate::library::LibImg>,
     chapter_end_level: u8,
     chapter_end_size: f32,
+    note_sep_orn: Option<crate::library::LibImg>,
+    note_sep_side_orn: Option<crate::library::LibImg>,
 }
 
 const BASE_STYLES: &[&str] = &["body", "opening", "h1", "h2", "h3", "h4", "quote", "note"];
@@ -619,6 +621,8 @@ pub fn structure(st: State<'_, AppState>) -> Res<Structure> {
             chapter_end_orn: b.meta.chapter_end_orn.clone(),
             chapter_end_level: b.meta.chapter_end_level.max(1),
             chapter_end_size: b.meta.chapter_end_size,
+            note_sep_orn: b.meta.note_sep_orn.clone(),
+            note_sep_side_orn: b.meta.note_sep_side_orn.clone(),
         })
     })
 }
@@ -1547,6 +1551,28 @@ pub fn set_chapter_end_ornament(
             }
             if let Some(s) = size {
                 meta.chapter_end_size = s.clamp(0.0, 100.0);
+            }
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+/// An ornament from the library on the notes' separator (None takes it
+/// away): `side` false for its middle, true for its two ends. Choosing one
+/// also puts it there.
+#[tauri::command]
+pub fn set_note_sep_ornament(img: Option<crate::library::LibImg>, side: bool, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        b.edit("עיטור בקו ההערות", |_, meta| {
+            let d = &mut meta.design;
+            if side {
+                d.note_sep_ends = if img.is_some() { "orn".into() } else if d.note_sep_ends == "orn" { "none".into() } else { d.note_sep_ends.clone() };
+                meta.note_sep_side_orn = img;
+            } else {
+                d.note_sep_mid = if img.is_some() { "orn".into() } else if d.note_sep_mid == "orn" { "none".into() } else { d.note_sep_mid.clone() };
+                meta.note_sep_orn = img;
             }
         });
         Ok(())
@@ -2916,6 +2942,142 @@ mod library_page_tests {
                 .count();
             assert_eq!((n, drawn), (2, 2), "cols {cols} span {span} {pos}");
         }
+    }
+
+    /// A book whose body text has one footnote, and the body's part id.
+    fn book_with_note(text: &str) -> Book {
+        let mut b = new_book(text);
+        let body = b.meta.parts.iter().find(|(_, m)| m.kind == "body").map(|(k, _)| k.clone()).expect("a body part");
+        let sec = b.root.sections.iter_mut().find(|s| s.id.to_string() == body).unwrap();
+        let note = ParagraphNode::new(next_index(None, None), "note", "ולכאורה ה״ה במי שבירך על יין בורא פרי האדמה.");
+        let id = note.id.to_string();
+        sec.flows.push(tok_core::model::Flow::new(tok_core::model::FlowId::new("notes"), tok_core::model::FlowType::Footnote));
+        sec.flows.last_mut().unwrap().paragraphs.push(note);
+        let main = sec.flows.iter_mut().find(|f| f.flow_type != tok_core::model::FlowType::Footnote).unwrap();
+        let p = main.paragraphs.first_mut().unwrap();
+        // After the first word: the page with the reference is full.
+        let at = p.text.chars().position(|c| c == ' ').unwrap_or(p.text.chars().count());
+        let byte = p.text.char_indices().nth(at).map_or(p.text.len(), |(i, _)| i);
+        p.text.insert(byte, crate::layout::FN_MARK);
+        p.spans.push(tok_core::spans::TextSpan::new(at, at + 1, tok_core::styles::CharacterFormat { character_style_id: Some(format!("fn:{id}")), ..Default::default() }));
+        b.sync_meta();
+        b
+    }
+
+    const SEP_ORN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 50"><path d="M0 25 L150 10 L200 25 L150 40 Z" fill="#000000"/></svg>"##;
+
+    /// The plain short rule stays a page rule on the right; every other kind
+    /// is drawn as a separator of its own, with its words and ornaments, and
+    /// the notes move down to make room for it.
+    #[test]
+    fn note_separator_kinds() {
+        let mut b = book_with_note("שורה ראשונה של הספר עם הערה");
+        let lay = b.relayout_now();
+        let page = lay.pages.iter().find(|p| p.frames.iter().any(|f| f.flow_id == "notes")).expect("a page with notes").clone();
+        let plain_top = page.frames.iter().find(|f| f.flow_id == "notes").unwrap().rect.y;
+        assert!(page.column_rules.iter().any(|r| (r.1 - (plain_top - 3.0)).abs() < 0.01), "the short rule");
+        assert!(page.ornaments.iter().all(|o| o.ornament_id != "notesep"));
+
+        b.pkg.add_ornament_asset("ornaments/s.svg", SEP_ORN.as_bytes().to_vec());
+        let img = LibImg { asset: "ornaments/s.svg".into(), w_px: 200, h_px: 50, opening: None, name: "s".into(), inset: None, inset_tb: None };
+        let d = &mut b.meta.design;
+        d.note_sep_line = "double".into();
+        d.note_sep_pos = "center".into();
+        d.note_sep_mid = "text".into();
+        d.note_sep_text = "הערות".into();
+        d.note_sep_ends = "orn".into();
+        b.meta.note_sep_side_orn = Some(img);
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let page = lay.pages.iter().find(|p| p.frames.iter().any(|f| f.flow_id == "notes")).unwrap();
+        let notes = page.frames.iter().find(|f| f.flow_id == "notes").unwrap();
+        let _ = plain_top;
+        let sep = page.ornaments.iter().find(|o| o.ornament_id == "notesep").expect("the separator");
+        assert!(sep.rect.y + sep.rect.height <= notes.rect.y);
+        let path = sep.asset_path.as_deref().unwrap();
+        assert!(path.starts_with("tpl/notesep/double/text/orn/"), "{path}");
+        let svg = crate::pagetpl::svg_for_book(path, &b.pkg.assets).expect("drawn");
+        assert_eq!(svg.matches("<rect").count(), 4, "two lines on each side of the words: {svg}");
+        let ends: Vec<_> = page.ornaments.iter().filter(|o| o.ornament_id == "notesep-orn").collect();
+        assert_eq!(ends.len(), 2);
+        let flipped = ends.iter().find(|o| o.asset_path.as_deref() == Some("libflip/ornaments/s.svg")).expect("the left end mirrored");
+        assert!(crate::pagetpl::svg_for_book(flipped.asset_path.as_deref().unwrap(), &b.pkg.assets).unwrap().contains("matrix(-1 0 0 1 200 0)"));
+        let words = page.frames.iter().find(|f| f.flow_id == "notesep").expect("the words");
+        let mid = sep.rect.x + sep.rect.width / 2.0;
+        assert!((words.rect.x..words.rect.x + words.rect.width).contains(&mid));
+        // The page draws, and the PDF takes every drawing.
+        let assets: HashMap<String, Vec<u8>> = b.pkg.assets.clone();
+        let mut cache = crate::svg::GlyphCache::default();
+        assert!(crate::svg::page_svg(page, &b.engine.font_manager, &mut cache, &assets).contains("matrix(-1 0 0 1 200 0)"));
+        let o = tok_pdf::PdfExportOptions {
+            draw_page_numbers: false,
+            ornament_assets: lay.pages.iter().flat_map(|p| p.ornaments.iter()).filter_map(|o| o.asset_path.clone()).filter_map(|a| crate::pagetpl::svg_for_book(&a, &b.pkg.assets).map(|s| (a, s))).collect(),
+            ..Default::default()
+        };
+        tok_pdf::PdfPrePressEngine::export_pdf_with_fonts(&lay.pages, &o, &b.engine.font_manager).unwrap();
+    }
+
+    /// One page for each kind of notes' separator, to look at by eye:
+    /// `SEP_OUT=dir cargo test --lib note_separator_samples -- --ignored`
+    /// (page-N.svg and samples.pdf).
+    #[test]
+    #[ignore]
+    fn note_separator_samples() {
+        let Ok(dir) = std::env::var("SEP_OUT") else { return };
+        let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ornaments/keter-ornaments.json")).unwrap();
+        let pack: crate::libpack::Pack = serde_json::from_slice(&bytes).unwrap();
+        let div = pack.items.iter().find(|i| i.kind != "frame" && i.kind != "gate").unwrap();
+        let small = pack.items.iter().filter(|i| i.kind != "frame" && i.kind != "gate").min_by(|a, b| {
+            let (aw, ah) = crate::libpack::view_box(&a.svg);
+            let (bw, bh) = crate::libpack::view_box(&b.svg);
+            (aw / ah).partial_cmp(&(bw / bh)).unwrap()
+        }).unwrap();
+        let kinds: &[(&str, &str, f32, &str, &str, &str)] = &[
+            ("single", "right", 0.25, "none", "", "none"),
+            ("single", "center", 0.6, "diamond", "", "none"),
+            ("single", "center", 1.0, "none", "", "none"),
+            ("double", "right", 0.3, "none", "", "none"),
+            ("thickthin", "center", 0.5, "none", "", "none"),
+            ("single", "center", 0.7, "text", "הערות וציונים", "none"),
+            ("single", "center", 0.6, "orn", "", "none"),
+            ("single", "center", 0.8, "none", "", "orn"),
+            ("dotted", "center", 0.5, "three", "", "diamond"),
+            ("none", "center", 0.5, "three", "", "none"),
+        ];
+        let mut pages = Vec::new();
+        let mut assets = HashMap::new();
+        let mut font = None;
+        for (n, (line, pos, ratio, mid, text, ends)) in kinds.iter().enumerate() {
+            let mut b = book_with_note(&"ברכת המוציא לחם מן הארץ היא ברכה יותר מפורשת מברכת בורא פרי האדמה, ודברכת בורא פרי הגפן היא ברכה יותר כוללת. ".repeat(40));
+            for it in [div, small] {
+                b.pkg.add_ornament_asset(&format!("ornaments/{}.svg", it.id), it.svg.as_bytes().to_vec());
+            }
+            let lib = |it: &crate::libpack::PackItem| {
+                let (w, h) = crate::libpack::view_box(&it.svg);
+                LibImg { asset: format!("ornaments/{}.svg", it.id), w_px: w as u32, h_px: h as u32, opening: None, name: it.name.clone(), inset: None, inset_tb: None }
+            };
+            let d = &mut b.meta.design;
+            (d.note_sep_line, d.note_sep_pos, d.note_rule_ratio) = (line.to_string(), pos.to_string(), *ratio);
+            (d.note_sep_mid, d.note_sep_text, d.note_sep_ends) = (mid.to_string(), text.to_string(), ends.to_string());
+            b.meta.note_sep_orn = Some(lib(div));
+            b.meta.note_sep_side_orn = Some(lib(small));
+            b.sync_meta();
+            let lay = b.relayout_now();
+            let page = lay.pages.iter().find(|p| p.frames.iter().any(|f| f.flow_id == "notes")).unwrap().clone();
+            let mut cache = crate::svg::GlyphCache::default();
+            std::fs::write(format!("{dir}/page-{n}.svg"), crate::svg::page_svg(&page, &b.engine.font_manager, &mut cache, &b.pkg.assets)).unwrap();
+            for o in &page.ornaments {
+                if let Some(a) = o.asset_path.clone() {
+                    if let Some(s) = crate::pagetpl::svg_for_book(&a, &b.pkg.assets) {
+                        assets.insert(a, s);
+                    }
+                }
+            }
+            pages.push(page);
+            font.get_or_insert(b.engine.font_manager.clone());
+        }
+        let o = tok_pdf::PdfExportOptions { draw_page_numbers: false, ornament_assets: assets.into_iter().collect(), ..Default::default() };
+        std::fs::write(format!("{dir}/samples.pdf"), tok_pdf::PdfPrePressEngine::export_pdf_with_fonts(&pages, &o, font.as_ref().unwrap()).unwrap()).unwrap();
     }
 
     /// Writes a PDF with each frame of the program's library on a dedication

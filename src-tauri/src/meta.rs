@@ -184,6 +184,12 @@ pub struct UiMeta {
     /// Its width, in percent of the column (0: chosen by its shape).
     #[serde(default)]
     pub chapter_end_size: f32,
+    /// Ornaments from the library on the notes' separator: in its middle,
+    /// and at its two ends (see `Design::note_sep_mid`, `note_sep_ends`).
+    #[serde(default)]
+    pub note_sep_orn: Option<crate::library::LibImg>,
+    #[serde(default)]
+    pub note_sep_side_orn: Option<crate::library::LibImg>,
 }
 
 impl Default for UiMeta {
@@ -214,6 +220,8 @@ impl Default for UiMeta {
             chapter_end_orn: None,
             chapter_end_level: 1,
             chapter_end_size: 0.0,
+            note_sep_orn: None,
+            note_sep_side_orn: None,
         }
     }
 }

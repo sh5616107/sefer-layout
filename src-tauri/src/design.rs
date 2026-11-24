@@ -64,6 +64,24 @@ pub struct Design {
     /// "book" | "chapter" | "page"
     pub note_restart: String,
     pub note_rule_ratio: f32,
+    /// The separator above the notes (see `layout::add_note_rules`).
+    /// Its line: "single" | "double" | "thickthin" | "thinthick" | "dotted" | "none".
+    pub note_sep_line: String,
+    /// Where it stands: "right" | "center" | "left" (its length is
+    /// `note_rule_ratio` of the width; 1 spans the whole width).
+    pub note_sep_pos: String,
+    /// Line thickness in points.
+    pub note_sep_weight: f32,
+    /// What sits in its middle: "none" | "diamond" | "diamond_open" | "dot" |
+    /// "three" | "text" | "orn" (`UiMeta::note_sep_orn`).
+    pub note_sep_mid: String,
+    /// The words in the middle, for "text".
+    pub note_sep_text: String,
+    /// What sits at its two ends: "none" | "diamond" | "dot" | "orn"
+    /// (`UiMeta::note_sep_side_orn`, the left one mirrored).
+    pub note_sep_ends: String,
+    /// Height of the ornaments on it, in points.
+    pub note_sep_orn_size: f32,
     pub note_allow_split: bool,
     /// Space between the body text and the footnote rule, in points.
     pub note_gap: f32,
@@ -170,6 +188,37 @@ impl Default for Design {
 }
 
 impl Design {
+    /// Whether the notes' separator is the plain short rule (drawn as a page
+    /// rule, as before there were other kinds).
+    pub fn note_sep_plain(&self) -> bool {
+        self.note_sep_line == "single" && self.note_sep_mid == "none" && self.note_sep_ends == "none"
+    }
+
+    /// Height of the band the notes' separator takes beyond a plain rule, in
+    /// points: the room its middle and its ends need.
+    pub fn note_sep_band(&self) -> f32 {
+        let w = self.note_sep_weight.clamp(0.1, 4.0);
+        let mut h: f32 = match self.note_sep_line.as_str() {
+            "double" | "thickthin" | "thinthick" => w * 5.0,
+            "none" => 0.0,
+            _ => w,
+        };
+        let shape = 4.0 + w * 2.0;
+        let orn = self.note_sep_orn_size.clamp(3.0, 60.0);
+        h = h.max(match self.note_sep_mid.as_str() {
+            "diamond" | "diamond_open" | "dot" | "three" => shape,
+            "text" if !self.note_sep_text.trim().is_empty() => self.note_size * 1.15,
+            "orn" => orn,
+            _ => 0.0,
+        });
+        h = h.max(match self.note_sep_ends.as_str() {
+            "diamond" | "dot" => shape * 0.8,
+            "orn" => orn,
+            _ => 0.0,
+        });
+        if self.note_sep_plain() { 0.0 } else { h }
+    }
+
     pub fn preset(id: &str) -> Self {
         let mut d = Self {
             page_w: 170.0,
@@ -208,6 +257,13 @@ impl Design {
             note_marker: "digits".into(),
             note_restart: "page".into(),
             note_rule_ratio: 0.25,
+            note_sep_line: "single".into(),
+            note_sep_pos: "right".into(),
+            note_sep_weight: 0.5,
+            note_sep_mid: "none".into(),
+            note_sep_text: String::new(),
+            note_sep_ends: "none".into(),
+            note_sep_orn_size: 10.0,
             note_allow_split: true,
             note_gap: 6.0,
             note_marker_inline: true,

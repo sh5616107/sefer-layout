@@ -75,7 +75,8 @@ pub fn engine_config_for(d: &Design) -> TypesettingEngineConfig {
         margin_inner_pt: mm_to_pt(d.margin_inner),
         margin_outer_pt: mm_to_pt(d.margin_outer),
         // The rule sits 3pt above the notes; the gap is measured to the rule.
-        footnote_gap_pt: d.note_gap.max(0.0) + 3.0,
+        // A separator with a middle or ends takes its own band above that.
+        footnote_gap_pt: d.note_gap.max(0.0) + 3.0 + d.note_sep_band(),
         binding_right: d.binding_right,
         ..Default::default()
     }
@@ -83,8 +84,8 @@ pub fn engine_config_for(d: &Design) -> TypesettingEngineConfig {
 
 fn engine_key(d: &Design) -> String {
     format!(
-        "{}x{}:{}/{}/{}/{}:{}:{}",
-        d.page_w, d.page_h, d.margin_top, d.margin_bottom, d.margin_inner, d.margin_outer, d.note_gap, d.binding_right
+        "{}x{}:{}/{}/{}/{}:{}+{}:{}",
+        d.page_w, d.page_h, d.margin_top, d.margin_bottom, d.margin_inner, d.margin_outer, d.note_gap, d.note_sep_band(), d.binding_right
     )
 }
 

@@ -614,11 +614,15 @@ fn place_frame(p: &mut PageLayoutBox, im: &LibImg, r: PhysicalRect) {
 const LIB: &str = "lib/";
 /// Prefix of a frame from the program's library, with the size it is drawn for.
 const LIBFRAME: &str = "libframe/";
+/// Prefix of a drawing from the library turned left for right.
+pub const LIBFLIP: &str = "libflip/";
+/// Prefix of a library picture, as an ornament's asset path.
+pub const LIB_PREFIX: &str = LIB;
 
 /// The book asset an ornament's drawing comes from (a drawing from the
 /// program's library), if any.
 pub fn book_asset_of(path: &str) -> Option<&str> {
-    if let Some(a) = path.strip_prefix(LIB) {
+    if let Some(a) = path.strip_prefix(LIB).or_else(|| path.strip_prefix(LIBFLIP)) {
         return crate::libpack::is_vector(a).then_some(a);
     }
     path.strip_prefix(LIBFRAME).and_then(|r| r.rsplit_once('/')).map(|(a, _)| a)
@@ -629,6 +633,9 @@ pub fn svg_for_book(path: &str, assets: &std::collections::HashMap<String, Vec<u
     let text = |a: &str| assets.get(a).and_then(|b| String::from_utf8(b.clone()).ok());
     if let Some(a) = path.strip_prefix(LIB) {
         return crate::libpack::is_vector(a).then(|| text(a)).flatten();
+    }
+    if let Some(a) = path.strip_prefix(LIBFLIP) {
+        return crate::libpack::is_vector(a).then(|| text(a)).flatten().map(|t| crate::libpack::mirror(&t));
     }
     if let Some(rest) = path.strip_prefix(LIBFRAME) {
         let (a, size) = rest.rsplit_once('/')?;
@@ -655,7 +662,7 @@ fn gapped(id: &str, mut r: PhysicalRect) -> PhysicalRect {
 /// Pixel size of a library picture the book uses, wherever it is used.
 fn lib_px(meta: &UiMeta, asset: &str) -> (u32, u32) {
     let tpl = meta.parts.values().filter_map(|m| m.page.as_ref()).flat_map(|t| [t.frame_img.as_ref(), t.orn_img.as_ref()]);
-    tpl.chain([meta.cover.frame.as_ref(), meta.cover.ornament.as_ref(), meta.chapter_orn.as_ref(), meta.chapter_end_orn.as_ref()])
+    tpl.chain([meta.cover.frame.as_ref(), meta.cover.ornament.as_ref(), meta.chapter_orn.as_ref(), meta.chapter_end_orn.as_ref(), meta.note_sep_orn.as_ref(), meta.note_sep_side_orn.as_ref()])
         .flatten()
         .find(|i| i.asset == asset)
         .map_or((0, 0), |i| (i.w_px, i.h_px))
@@ -882,7 +889,7 @@ pub fn frame_cover(doc: &mut DocumentRoot, meta: &UiMeta, engine: &TypesettingEn
     }
 }
 
-fn picture(asset: String, rect: PhysicalRect, (w_px, h_px): (u32, u32)) -> PlacedImageBox {
+pub fn picture(asset: String, rect: PhysicalRect, (w_px, h_px): (u32, u32)) -> PlacedImageBox {
     let dpi = |px: u32, pt: f32| if pt > 0.0 { px as f32 / (pt / 72.0) } else { 0.0 };
     PlacedImageBox {
         asset_path: asset,
@@ -906,6 +913,9 @@ fn picture(asset: String, rect: PhysicalRect, (w_px, h_px): (u32, u32)) -> Place
 pub fn svg_for(path: &str) -> Option<String> {
     if let Some(rest) = path.strip_prefix("tpl/orn/") {
         return ornament_svg(rest).map(str::to_string);
+    }
+    if let Some(rest) = path.strip_prefix(NOTESEP) {
+        return note_sep_svg(rest);
     }
     let rest = path.strip_prefix("tpl/frame/")?;
     let (look, size) = rest.split_once('/')?;
@@ -1250,4 +1260,112 @@ pub fn ornament_svg(id: &str) -> Option<&'static str> {
         ),
         _ => return None,
     })
+}
+
+// ------------------------------------------------------- notes' separator
+
+/// Prefix of the separator above the notes, drawn for its size:
+/// `tpl/notesep/<line>/<mid>/<ends>/<weight>/<middle gap>/<end gap>/<w>x<h>`.
+pub const NOTESEP: &str = "tpl/notesep/";
+
+/// Half the size of a small shape on the notes' separator (a diamond, a dot),
+/// for a line of thickness `wt`.
+pub fn note_sep_shape(wt: f32) -> f32 {
+    2.0 + wt
+}
+
+/// Width a small shape takes in the middle or at an end of the separator.
+pub fn note_sep_shape_width(kind: &str, wt: f32) -> f32 {
+    let s = note_sep_shape(wt);
+    match kind {
+        "diamond" | "diamond_open" => 2.0 * s,
+        "dot" => 1.2 * s,
+        "three" => 2.0 * 0.6 * s * 3.0 + 2.0 * 0.6 * s,
+        _ => 0.0,
+    }
+}
+
+/// The asset path of a separator `w` x `h` points.
+#[allow(clippy::too_many_arguments)]
+pub fn note_sep_path(line: &str, mid: &str, ends: &str, wt: f32, gap_mid: f32, gap_end: f32, w: f32, h: f32) -> String {
+    format!("{NOTESEP}{line}/{mid}/{ends}/{wt:.2}/{gap_mid:.2}/{gap_end:.2}/{w:.2}x{h:.2}")
+}
+
+fn small_shape(kind: &str, cx: f32, cy: f32, s: f32) -> String {
+    match kind {
+        "diamond" => diamond(cx, cy, s, INK),
+        "diamond_open" => {
+            let i = s * 0.5;
+            format!(
+                r#"<path d="M{:.2} {:.2} L{:.2} {:.2} L{:.2} {:.2} L{:.2} {:.2} Z M{:.2} {:.2} L{:.2} {:.2} L{:.2} {:.2} L{:.2} {:.2} Z" fill="{INK}" fill-rule="evenodd"/>"#,
+                cx, cy - s, cx + s, cy, cx, cy + s, cx - s, cy,
+                cx, cy - i, cx + i, cy, cx, cy + i, cx - i, cy
+            )
+        }
+        "dot" => format!(r#"<circle cx="{cx:.2}" cy="{cy:.2}" r="{:.2}" fill="{INK}"/>"#, s * 0.6),
+        "three" => {
+            let r = s * 0.6;
+            let step = 2.0 * r + r;
+            (-1..=1).map(|k| diamond(cx + step * k as f32, cy, r, INK)).collect()
+        }
+        _ => String::new(),
+    }
+}
+
+/// The line of the separator from `a` to `b`, centered on `cy`.
+fn sep_line(kind: &str, a: f32, b: f32, cy: f32, wt: f32) -> String {
+    if b - a < 0.2 {
+        return String::new();
+    }
+    let bar = |y: f32, t: f32| rect(a, y, b - a, t, INK, "none", 0.0);
+    match kind {
+        "single" => bar(cy - wt / 2.0, wt),
+        "double" => bar(cy - 2.0 * wt, wt) + &bar(cy + wt, wt),
+        "thickthin" | "thinthick" => {
+            let (thick, thin, gap) = (wt * 2.2, wt, wt * 1.2);
+            let top = cy - (thick + thin + gap) / 2.0;
+            if kind == "thickthin" {
+                bar(top, thick) + &bar(top + thick + gap, thin)
+            } else {
+                bar(top, thin) + &bar(top + thin + gap, thick)
+            }
+        }
+        "dotted" => {
+            let r = (wt * 0.9).max(0.4);
+            let step = (r * 4.0).max(2.0);
+            let n = ((b - a - 2.0 * r) / step).floor().max(0.0) as usize;
+            let start = (a + b) / 2.0 - step * n as f32 / 2.0;
+            (0..=n).map(|k| format!(r#"<circle cx="{:.2}" cy="{cy:.2}" r="{r:.2}" fill="{INK}"/>"#, start + step * k as f32)).collect()
+        }
+        _ => String::new(),
+    }
+}
+
+/// The separator above the notes as an SVG of its own size, from its path
+/// (see `note_sep_path`). Text and library ornaments on it are placed apart;
+/// the line leaves room for them.
+fn note_sep_svg(rest: &str) -> Option<String> {
+    let parts: Vec<&str> = rest.split('/').collect();
+    let [line, mid, ends, wt, gm, ge, size] = parts.as_slice() else { return None };
+    let (w, h) = size.split_once('x')?;
+    let (w, h): (f32, f32) = (w.parse().ok()?, h.parse().ok()?);
+    let (wt, gm, ge): (f32, f32, f32) = (wt.parse().ok()?, gm.parse().ok()?, ge.parse().ok()?);
+    let cy = h / 2.0;
+    let mut body = String::new();
+    let (a, b) = (ge, w - ge);
+    if gm > 0.0 {
+        body += &sep_line(line, a, w / 2.0 - gm / 2.0, cy, wt);
+        body += &sep_line(line, w / 2.0 + gm / 2.0, b, cy, wt);
+    } else {
+        body += &sep_line(line, a, b, cy, wt);
+    }
+    let s = note_sep_shape(wt);
+    body += &small_shape(mid, w / 2.0, cy, s);
+    if matches!(*ends, "diamond" | "dot") {
+        let k = 0.8;
+        let half = note_sep_shape_width(ends, wt) * k / 2.0;
+        body += &small_shape(ends, half, cy, s * k);
+        body += &small_shape(ends, w - half, cy, s * k);
+    }
+    Some(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w:.2} {h:.2}">{body}</svg>"#))
 }
