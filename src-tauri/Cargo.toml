@@ -1,6 +1,6 @@
 [package]
 name = "typeset-ui"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
 description = "ממשק עימוד לספרי קודש. מבוסס על TypesetOK."
 license-file = "../LICENSE.md"
