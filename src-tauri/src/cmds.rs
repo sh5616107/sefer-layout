@@ -538,93 +538,103 @@ pub struct Structure {
     chapter_end_size: f32,
     note_sep_orn: Option<crate::library::LibImg>,
     note_sep_side_orn: Option<crate::library::LibImg>,
+    toc_orn: Option<crate::library::LibImg>,
+    toc_orn_size: f32,
+    /// How every heading style shows in the table of contents, as set or
+    /// by default.
+    toc_styles: Vec<crate::design::TocStyle>,
 }
 
 const BASE_STYLES: &[&str] = &["body", "opening", "h1", "h2", "h3", "h4", "quote", "note"];
 
 #[tauri::command]
 pub fn structure(st: State<'_, AppState>) -> Res<Structure> {
-    with_book(&st, |b| {
-        let parts = b
-            .root
-            .sections
-            .iter()
-            .map(|s| {
-                let pm = b.part_meta(s);
-                let flow = s.main_flow();
-                let (words, paragraphs) = flow
-                    .map(|f| {
-                        (
-                            f.paragraphs.iter().map(|p| p.text.split_whitespace().count()).sum(),
-                            f.paragraphs.len(),
-                        )
-                    })
-                    .unwrap_or((0, 0));
-                let headings = flow
-                    .map(|f| {
-                        f.paragraphs
-                            .iter()
-                            .filter_map(|p| {
-                                heading_depth(&p.style_id).map(|d| HeadingBrief {
-                                    id: p.id.to_string(),
-                                    depth: d,
-                                    text: p.text.trim().to_string(),
-                                })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                PartInfo { id: s.id.to_string(), name: s.name.clone(), meta: pm, words, paragraphs, headings }
-            })
-            .collect();
-        Ok(Structure {
-            title: b.root.metadata.title.clone(),
-            author: b.root.metadata.author.clone(),
-            path: b.path.as_ref().map(|p| p.to_string_lossy().to_string()),
-            dirty: b.dirty,
-            readonly: b.readonly,
-            save_error: b.save_error.clone(),
-            can_undo: !b.undo.is_empty(),
-            can_redo: !b.redo.is_empty(),
-            undo_label: b.undo.last().map(|s| s.label.clone()),
-            redo_label: b.redo.last().map(|s| s.label.clone()),
-            undo_list: b.undo.iter().rev().take(8).map(|s| s.label.clone()).collect(),
-            gen: b.gen,
-            parts,
-            cover: b.meta.cover.clone(),
-            notices: b.notices.clone(),
-            steps_done: b.meta.steps_done.clone(),
-            template: b.meta.template.clone(),
-            styles: b
-                .root
-                .paragraph_styles
-                .iter()
-                .filter(|s| s.id != "header" && !s.id.starts_with("cover-") && !s.id.starts_with("toc-") && s.id != "part-title")
-                .map(|s| StyleInfo {
-                    id: s.id.clone(),
-                    name: s.name.clone(),
-                    base: BASE_STYLES.contains(&s.id.as_str()),
-                    size: s.font_size_pt,
-                    font: s.font_family.clone(),
-                    level: heading_depth(&s.id),
+    with_book(&st, |b| Ok(structure_of(b)))
+}
+
+fn structure_of(b: &Book) -> Structure {
+    let parts = b
+        .root
+        .sections
+        .iter()
+        .map(|s| {
+            let pm = b.part_meta(s);
+            let flow = s.main_flow();
+            let (words, paragraphs) = flow
+                .map(|f| {
+                    (
+                        f.paragraphs.iter().map(|p| p.text.split_whitespace().count()).sum(),
+                        f.paragraphs.len(),
+                    )
                 })
-                .collect(),
-            design: b.meta.design.clone(),
-            waivers: b.meta.waivers.clone(),
-            templates: TEMPLATES.iter().map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())).collect(),
-            toc_overrides: b.meta.toc_overrides.clone(),
-            toc_hidden: b.meta.toc_hidden.clone(),
-            chapter_orn: b.meta.chapter_orn.clone(),
-            chapter_orn_pos: b.meta.chapter_orn_pos.clone(),
-            chapter_orn_size: b.meta.chapter_orn_size,
-            chapter_orn_gap: b.meta.chapter_orn_gap,
-            chapter_end_orn: b.meta.chapter_end_orn.clone(),
-            chapter_end_level: b.meta.chapter_end_level.max(1),
-            chapter_end_size: b.meta.chapter_end_size,
-            note_sep_orn: b.meta.note_sep_orn.clone(),
-            note_sep_side_orn: b.meta.note_sep_side_orn.clone(),
+                .unwrap_or((0, 0));
+            let headings = flow
+                .map(|f| {
+                    f.paragraphs
+                        .iter()
+                        .filter_map(|p| {
+                            heading_depth(&p.style_id).map(|d| HeadingBrief {
+                                id: p.id.to_string(),
+                                depth: d,
+                                text: p.text.trim().to_string(),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            PartInfo { id: s.id.to_string(), name: s.name.clone(), meta: pm, words, paragraphs, headings }
         })
-    })
+        .collect();
+    Structure {
+        title: b.root.metadata.title.clone(),
+        author: b.root.metadata.author.clone(),
+        path: b.path.as_ref().map(|p| p.to_string_lossy().to_string()),
+        dirty: b.dirty,
+        readonly: b.readonly,
+        save_error: b.save_error.clone(),
+        can_undo: !b.undo.is_empty(),
+        can_redo: !b.redo.is_empty(),
+        undo_label: b.undo.last().map(|s| s.label.clone()),
+        redo_label: b.redo.last().map(|s| s.label.clone()),
+        undo_list: b.undo.iter().rev().take(8).map(|s| s.label.clone()).collect(),
+        gen: b.gen,
+        parts,
+        cover: b.meta.cover.clone(),
+        notices: b.notices.clone(),
+        steps_done: b.meta.steps_done.clone(),
+        template: b.meta.template.clone(),
+        styles: b
+            .root
+            .paragraph_styles
+            .iter()
+            .filter(|s| s.id != "header" && !s.id.starts_with("cover-") && !s.id.starts_with("toc-") && s.id != "part-title")
+            .map(|s| StyleInfo {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                base: BASE_STYLES.contains(&s.id.as_str()),
+                size: s.font_size_pt,
+                font: s.font_family.clone(),
+                level: heading_depth(&s.id),
+            })
+            .collect(),
+        design: b.meta.design.clone(),
+        waivers: b.meta.waivers.clone(),
+        templates: TEMPLATES.iter().map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())).collect(),
+        toc_overrides: b.meta.toc_overrides.clone(),
+        toc_hidden: b.meta.toc_hidden.clone(),
+        chapter_orn: b.meta.chapter_orn.clone(),
+        chapter_orn_pos: b.meta.chapter_orn_pos.clone(),
+        chapter_orn_size: b.meta.chapter_orn_size,
+        chapter_orn_gap: b.meta.chapter_orn_gap,
+        chapter_end_orn: b.meta.chapter_end_orn.clone(),
+        chapter_end_level: b.meta.chapter_end_level.max(1),
+        chapter_end_size: b.meta.chapter_end_size,
+        note_sep_orn: b.meta.note_sep_orn.clone(),
+        note_sep_side_orn: b.meta.note_sep_side_orn.clone(),
+        toc_orn: b.meta.toc_orn.clone(),
+        toc_orn_size: b.meta.toc_orn_size,
+        toc_styles: b.meta.design.head_style_ids().iter().map(|id| b.meta.design.toc_style(id)).collect(),
+    }
 }
 
 #[derive(Serialize)]
@@ -1483,7 +1493,13 @@ pub fn apply_template(id: String, app: AppHandle, st: State<'_, AppState>) -> Re
         b.edit("החלפת תבנית", |_, meta| {
             let keep_size = (meta.design.page_w, meta.design.page_h);
             let extra = std::mem::take(&mut meta.design.extra_heads);
+            let toc = (
+                std::mem::take(&mut meta.design.toc_styles),
+                std::mem::take(&mut meta.design.toc_title),
+                meta.design.toc_title_size,
+            );
             meta.design = Design::preset(&id);
+            (meta.design.toc_styles, meta.design.toc_title, meta.design.toc_title_size) = toc;
             // The user's own heading styles stay; they follow the new look of their level.
             meta.design.extra_heads = extra
                 .into_iter()
@@ -1617,6 +1633,69 @@ pub fn set_chapter_ornament(
     })?;
     schedule(&app, &st.0);
     Ok(())
+}
+
+/// The ornament under the title of the table of contents (None takes it
+/// away) and its width in percent of the column (0: by its shape).
+#[tauri::command]
+pub fn set_toc_ornament(img: Option<crate::library::LibImg>, size: Option<f32>, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        b.edit("עיטור בתוכן העניינים", |_, meta| {
+            meta.toc_orn = img;
+            if let Some(s) = size {
+                meta.toc_orn_size = s.clamp(0.0, 100.0);
+            }
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+#[derive(Deserialize, Default)]
+pub struct TocStylePatch {
+    show: Option<bool>,
+    page: Option<bool>,
+    size: Option<f32>,
+    bold: Option<bool>,
+    above: Option<bool>,
+    indent: Option<f32>,
+}
+
+/// How the headings of one style show in the table of contents. The style's
+/// current look (set or by default) is kept where the patch says nothing.
+#[tauri::command]
+pub fn set_toc_style(style: String, patch: TocStylePatch, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        b.edit("סגנון בתוכן העניינים", |_, meta| apply_toc_style(&mut meta.design, &style, &patch));
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+fn apply_toc_style(d: &mut Design, style: &str, p: &TocStylePatch) {
+    let mut t = d.toc_style(style);
+    if let Some(v) = p.show {
+        t.show = v;
+    }
+    if let Some(v) = p.page {
+        t.page = v;
+    }
+    if let Some(v) = p.size {
+        t.size = v.clamp(0.0, 40.0);
+    }
+    if let Some(v) = p.bold {
+        t.bold = v;
+    }
+    if let Some(v) = p.above {
+        t.above = v;
+    }
+    if let Some(v) = p.indent {
+        t.indent = v.min(200.0);
+    }
+    d.toc_styles.retain(|x| x.style != style);
+    d.toc_styles.push(t);
 }
 
 /// Deletes every empty paragraph of a style, in the whole book (such as the
@@ -3196,5 +3275,125 @@ mod library_page_tests {
             let first: Vec<_> = lay.pages.iter().take(1).cloned().collect();
             std::fs::write(format!("{dir}/{}.pdf", it.id), tok_pdf::PdfPrePressEngine::export_pdf_with_fonts(&first, &o, &b.engine.font_manager).unwrap()).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod toc_style_tests {
+    use super::*;
+    use crate::library::LibImg;
+
+    /// A book as from Word: the title of each piece (a "כותרת חבורה" style),
+    /// the author's name right after it (a style of its own, a subtitle),
+    /// and the name of a section of the book (heading 1).
+    fn book() -> Book {
+        let inp: NewBookIn = serde_json::from_value(serde_json::json!({
+            "title": "שם הספר", "author": "המחבר", "kind": "iyun", "size": "17x24",
+            "custom_w": null, "custom_h": null,
+            "text": "באר מים חיים\nבענין צירוף ב׳ מקומות לביטול\nמרן ראש הישיבה הגאון רבי אשר הכהן זצוק״ל\nטקסט\nבגדרי טעם כעיקר וגרירת חיטים את האורז\nמרן ראש הישיבה הגאון רבי אשר הכהן זצוק״ל\nטקסט\nהחוטף מצוה מחבירו - ומצות האב במילה\nהגאון הצדיק רבי נתן נטע זצוק״ל\nטקסט",
+            "docx": null, "docx_map": null
+        }))
+        .unwrap();
+        let mut b = build_new_book(&inp, tok_typeset::font::FontManager::default(), None);
+        let piece = b.meta.design.new_extra_head("כותרת חבורה", 1, "havura");
+        let mut author = b.meta.design.new_extra_head("שם הכותב", 1, "author");
+        author.chapter = false;
+        author.in_toc = false;
+        let (pid, aid) = (piece.id.clone(), author.id.clone());
+        b.meta.design.extra_heads = vec![piece, author];
+        let flow = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 10)).expect("text");
+        for (i, p) in flow.paragraphs.iter_mut().enumerate() {
+            p.style_id = match i {
+                0 => "h1".into(),
+                1 | 4 | 7 => pid.clone(),
+                2 | 5 | 8 => aid.clone(),
+                _ => "body".into(),
+            };
+        }
+        b.sync_meta();
+        b
+    }
+
+    fn toc_lines(b: &mut Book) -> Vec<(String, String)> {
+        let lay = b.relayout_now();
+        let toc = b.meta.parts.iter().find(|(_, m)| m.kind == "toc").map(|(k, _)| k.clone()).unwrap();
+        let mut out = Vec::new();
+        for (i, p) in lay.pages.iter().enumerate() {
+            if lay.page_part[i] != toc {
+                continue;
+            }
+            for f in &p.frames {
+                for l in &f.lines {
+                    let mut gs: Vec<_> = l.glyphs.iter().collect();
+                    gs.sort_by(|a, b| b.x.total_cmp(&a.x));
+                    let text: String = gs.iter().filter_map(|g| g.character).collect();
+                    let fam = l.glyphs.first().and_then(|g| l.font_of(g)).unwrap_or("").to_string();
+                    out.push((text, fam));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn author_line_over_its_title_without_page() {
+        let mut b = book();
+        let aid = b.meta.design.extra_heads[1].id.clone();
+        // Left out until the user lists it.
+        let lines = toc_lines(&mut b);
+        assert!(!lines.iter().any(|(t, _)| t.contains("זצוק")), "{lines:?}");
+        apply_toc_style(&mut b.meta.design, &aid, &TocStylePatch { show: Some(true), ..Default::default() });
+        apply_toc_style(&mut b.meta.design, "h1", &TocStylePatch { page: Some(false), size: Some(14.0), ..Default::default() });
+        b.sync_meta();
+        let lines = toc_lines(&mut b);
+        let texts: Vec<&str> = lines.iter().map(|(t, _)| t.as_str()).collect();
+        let at = |w: &str| texts.iter().position(|t| t.contains(w)).unwrap_or_else(|| panic!("{w} in {texts:?}"));
+        assert!(at("תוכן") < at("באר מים"));
+        assert!(at("באר מים") < at("רבי אשר"));
+        assert!(at("רבי אשר") + 1 == at("צירוף"), "author right over the title: {texts:?}");
+        assert!(at("נטע") + 1 == at("החוטף"), "{texts:?}");
+        assert!(!texts[at("רבי אשר")].contains('.'), "no leader on the author's line");
+        assert!(!texts[at("באר מים")].contains('.'), "no page number on the section line");
+        assert!(texts[at("צירוף")].contains(".."), "the title keeps its leader");
+        let lay = b.relayout_now();
+        assert!(lay.headings.iter().any(|h| h.style == aid && h.toc));
+        // Every titled line fits on one line (none breaks in two).
+        assert_eq!(texts.iter().filter(|t| t.contains("..")).count(), 3, "{texts:?}");
+    }
+
+    /// Writes the table of contents page as SVG, to look at by eye:
+    /// TOC_SVG=/path/to/out.svg cargo test toc_preview -- --ignored
+    #[test]
+    #[ignore]
+    fn toc_preview() {
+        let mut b = book();
+        let aid = b.meta.design.extra_heads[1].id.clone();
+        b.meta.design.body_font = "David Libre".into();
+        apply_toc_style(&mut b.meta.design, &aid, &TocStylePatch { show: Some(true), ..Default::default() });
+        apply_toc_style(&mut b.meta.design, "h1", &TocStylePatch { page: Some(false), size: Some(15.0), indent: Some(0.0), ..Default::default() });
+        let pid = b.meta.design.extra_heads[0].id.clone();
+        apply_toc_style(&mut b.meta.design, &pid, &TocStylePatch { size: Some(12.5), indent: Some(14.0), ..Default::default() });
+        apply_toc_style(&mut b.meta.design, &aid, &TocStylePatch { indent: Some(14.0), ..Default::default() });
+        b.meta.design.toc_title = "תוכן עניינים".into();
+        let svg = std::fs::read("../ornaments/svg/divider/calli-div-03.svg").unwrap();
+        b.pkg.assets.insert("ornaments/d.svg".into(), svg);
+        b.meta.toc_orn = Some(LibImg { asset: "ornaments/d.svg".into(), w_px: 600, h_px: 80, opening: None, name: "d".into(), inset: None, inset_tb: None });
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let toc = b.meta.parts.iter().find(|(_, m)| m.kind == "toc").map(|(k, _)| k.clone()).unwrap();
+        let i = lay.page_part.iter().position(|p| *p == toc).unwrap();
+        let mut assets: std::collections::HashMap<String, Vec<u8>> = b.pkg.assets.clone().into_iter().collect();
+        for o in lay.pages[i].ornaments.iter() {
+            if let Some(a) = &o.asset_path {
+                if let Some(s) = crate::pagetpl::svg_for_book(a, &b.pkg.assets) {
+                    assets.insert(a.clone(), s.into_bytes());
+                }
+            }
+        }
+        let mut cache = crate::svg::GlyphCache::default();
+        let out = std::env::var("TOC_SVG").unwrap_or_else(|_| "/tmp/toc.svg".into());
+        std::fs::write(&out, crate::svg::page_svg(&lay.pages[i], &b.engine.font_manager, &mut cache, &assets)).unwrap();
+        // And what the design panel is given, to look at it in a browser.
+        let _ = std::fs::write(format!("{out}.json"), serde_json::to_string(&structure_of(&b)).unwrap());
     }
 }

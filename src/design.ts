@@ -1,4 +1,4 @@
-import { call, Design, FontInfo, HeadStyle } from "./api";
+import { call, Design, FontInfo, HeadStyle, TocStyle } from "./api";
 import { coverForm } from "./editor";
 import { LibImg, libSlot, openLibrary } from "./library";
 import { hidePreview, showPreview } from "./pages";
@@ -1025,6 +1025,88 @@ function stepToc(b: HTMLElement) {
     segmented([["1", "פרקים"], ["2", "+ סעיפים"], ["3", "3"], ["4", "4"]], String(d.toc_depth), (v) => setD({ toc_depth: Number(v) }, "עומק תוכן", true)),
     h("div", { class: "lbl", text: "מחבר בין כותרת למספר" }),
     segmented([["dots", "נקודות"], ["line", "קו"], ["none", "בלי"]], d.toc_leader, (v) => setD({ toc_leader: v }, "מחבר בתוכן", true)),
+    tocTitle(),
+    tocStyles(),
+  );
+}
+
+/** The words at the head of the table of contents, their size, and an
+ * ornament from the library under them. */
+function tocTitle(): HTMLElement {
+  const d = D();
+  const st = S.st!;
+  const title = h("input", { class: "field", dir: "rtl", value: d.toc_title, placeholder: "תוכן העניינים", "aria-label": "כותרת תוכן העניינים" }) as HTMLInputElement;
+  title.addEventListener("change", () => setD({ toc_title: title.value.trim() }, "כותרת תוכן העניינים"));
+  const setOrn = async (img: LibImg | null, size: number | null = null, redraw = true) => {
+    await mutate(call("set_toc_ornament", { img, size }));
+    if (redraw) draw();
+  };
+  const later = debounce((size: number) => void setOrn(S.st!.toc_orn, size, false), 350);
+  const auto = !st.toc_orn_size;
+  return h(
+    "div",
+    { class: "lib-slots" },
+    h("div", { class: "lbl", text: "כותרת התוכן" }),
+    title,
+    slider("גודל", 10, 40, 0.5, d.toc_title_size || 20, (v) => `${v} נק׳`, (v) => setD({ toc_title_size: v }, "גודל כותרת התוכן"), "נק׳"),
+    libSlot("עיטור מתחת לכותרת", "ornament", st.toc_orn, (img) => setOrn(img)),
+    st.toc_orn ? toggle("גודל אוטומטי לפי צורת העיטור", auto, (v) => void setOrn(st.toc_orn, v ? 0 : 40)) : null,
+    st.toc_orn && !auto ? slider("רוחב העיטור", 5, 100, 1, st.toc_orn_size, (v) => `${v}%`, (v) => later(v), "% מרוחב העמוד") : null,
+  );
+}
+
+let tocStyleOpen = "";
+
+/** Which heading styles show in the table of contents, and how: with the
+ * leader and page number or alone, size, weight, and an author's name set
+ * over the title it follows. */
+function tocStyles(): HTMLElement {
+  const st = S.st!;
+  const d = D();
+  const name = (id: string) => st.styles.find((s) => s.id === id)?.name ?? id;
+  const set = async (t: TocStyle, patch: Partial<TocStyle>, redraw = true) => {
+    await mutate(call("set_toc_style", { style: t.style, patch }));
+    if (redraw) draw();
+  };
+  const later = debounce((t: TocStyle, patch: Partial<TocStyle>) => void set(t, patch, false), 300);
+  const row = (t: TocStyle) => {
+    const open = tocStyleOpen === t.style && t.show;
+    const head = h(
+      "div",
+      { class: "toc-style-head" },
+      toggle(name(t.style), t.show, (v) => {
+        if (v) tocStyleOpen = t.style;
+        void set(t, { show: v });
+      }),
+      t.show
+        ? h("button", {
+            class: "link small",
+            text: open ? "סגור" : `${t.page ? "עם מספר עמוד" : "בלי מספר עמוד"} · ${t.size || d.body_size} נק׳${t.bold ? " · מודגש" : ""}`,
+            onclick: () => {
+              tocStyleOpen = open ? "" : t.style;
+              draw();
+            },
+          })
+        : null,
+    );
+    if (!open) return h("div", { class: "toc-style" }, head);
+    return h(
+      "div",
+      { class: "toc-style head-level" },
+      head,
+      segmented([["page", "עם נקודות ומספר עמוד"], ["plain", "בלי מספר עמוד"]], t.page ? "page" : "plain", (v) => void set(t, { page: v === "page" })),
+      slider("גודל", 6, 30, 0.5, t.size || d.body_size, (v) => `${v} נק׳`, (v) => later(t, { size: v }), "נק׳"),
+      toggle("מודגש", t.bold, (v) => void set(t, { bold: v })),
+      slider("הזחה מימין", 0, 80, 1, t.indent >= 0 ? t.indent : 14 * ((st.styles.find((s) => s.id === t.style)?.level ?? 1) - 1), (v) => `${v} נק׳`, (v) => later(t, { indent: v }), "נק׳"),
+      toggle("מעל הכותרת שלפניו (שם הכותב מעל שם המאמר)", t.above, (v) => void set(t, { above: v })),
+    );
+  };
+  return h(
+    "div",
+    { class: "lib-slots" },
+    h("div", { class: "lbl", text: "מה מופיע בתוכן ואיך" }),
+    h("p", { class: "muted small", text: "כל סגנון כותרת בספר, גם סגנונות שהגיעו מוורד, יכול להופיע בתוכן העניינים: עם מספר עמוד, או כשורה לבד בלי מספר (שם הכותב, שם המדור)." }),
+    ...st.toc_styles.map(row),
   );
 }
 

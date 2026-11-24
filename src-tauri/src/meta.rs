@@ -190,6 +190,12 @@ pub struct UiMeta {
     pub note_sep_orn: Option<crate::library::LibImg>,
     #[serde(default)]
     pub note_sep_side_orn: Option<crate::library::LibImg>,
+    /// An ornament under the title of the table of contents, from the
+    /// library, and its width in percent of the column (0: by its shape).
+    #[serde(default)]
+    pub toc_orn: Option<crate::library::LibImg>,
+    #[serde(default)]
+    pub toc_orn_size: f32,
 }
 
 impl Default for UiMeta {
@@ -222,6 +228,8 @@ impl Default for UiMeta {
             chapter_end_size: 0.0,
             note_sep_orn: None,
             note_sep_side_orn: None,
+            toc_orn: None,
+            toc_orn_size: 0.0,
         }
     }
 }

@@ -128,11 +128,45 @@ pub struct Design {
     /// "dots" | "line" | "none"
     pub toc_leader: String,
     pub toc_columns: u8,
+    /// The words at the head of the table of contents ("": "תוכן העניינים"),
+    /// and their size in points (0: 20).
+    pub toc_title: String,
+    pub toc_title_size: f32,
+    /// How each heading style shows in the table of contents, by style id.
+    /// A style with no entry here takes `TocStyle` defaults (see `toc_style`).
+    pub toc_styles: Vec<TocStyle>,
     // Layout profile: "strict" | "balanced" | "loose"
     pub profile: String,
     /// Heading styles of the user's own, beside the four levels: a Word
     /// style such as "כותרת חבורה" keeps its name and its look.
     pub extra_heads: Vec<HeadStyle>,
+}
+
+/// How the headings of one style show in the table of contents.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct TocStyle {
+    /// The heading style id ("h1", "h1-…").
+    pub style: String,
+    /// Listed in the table of contents.
+    pub show: bool,
+    /// With the leader and the page number; without, the line is set alone
+    /// (an author's name over the title of his piece, the name of a section).
+    pub page: bool,
+    /// Size in points (0: the body size).
+    pub size: f32,
+    pub bold: bool,
+    /// Set over the heading just before it in the book (the author's name,
+    /// which comes after the title of his piece, goes above it).
+    pub above: bool,
+    /// Indent from the right in points (negative: by its level).
+    pub indent: f32,
+}
+
+impl Default for TocStyle {
+    fn default() -> Self {
+        Self { style: String::new(), show: true, page: true, size: 0.0, bold: false, above: false, indent: -1.0 }
+    }
 }
 
 /// A named heading style at one of the four levels. Its id is
@@ -171,6 +205,20 @@ impl Default for HeadStyle {
             space_before: 0.0,
             space_after: 0.0,
             span: false,
+        }
+    }
+}
+
+impl TocStyle {
+    pub fn size_pt(&self, body: f32) -> f32 {
+        if self.size > 0.0 { self.size.clamp(5.0, 40.0) } else { body }
+    }
+
+    pub fn indent_pt(&self, id: &str) -> f32 {
+        if self.indent >= 0.0 {
+            self.indent.min(200.0)
+        } else {
+            14.0 * f32::from(crate::book::heading_depth(id).unwrap_or(1).saturating_sub(1))
         }
     }
 }
@@ -289,6 +337,9 @@ impl Design {
             toc_depth: 2,
             toc_leader: "dots".into(),
             toc_columns: 1,
+            toc_title: String::new(),
+            toc_title_size: 0.0,
+            toc_styles: Vec::new(),
             profile: "balanced".into(),
             extra_heads: Vec::new(),
         };
@@ -534,6 +585,32 @@ impl Design {
             alignment: TextAlignment::Center,
             ..Default::default()
         });
+        styles.push(centered("toc-title", "כותרת תוכן העניינים", self.toc_title_size_pt(), true, 10.0, 16.0));
+        // One style per heading style for its lines in the table of contents,
+        // and a second one without the space above for a line kept under the
+        // line set above it (the title under its author's name).
+        for id in self.head_style_ids() {
+            let t = self.toc_style(&id);
+            let size = t.size_pt(self.body_size);
+            let lead = (self.leading * size / self.body_size.max(1.0)).max(size * 1.2).round();
+            let before = if !t.page { 6.0 } else if crate::book::heading_depth(&id) == Some(1) { 4.0 } else { 0.0 };
+            for (sfx, before) in [("", before), (Self::TOC_KEPT, 0.0)] {
+                styles.push(ParagraphStyle {
+                    id: format!("toc-{id}{sfx}"),
+                    name: format!("תוכן עניינים: {}", self.head_name(&id)),
+                    font_family: self.body_font.clone(),
+                    font_weight: Self::weight(t.bold),
+                    font_size_pt: size,
+                    line_height_pt: lead,
+                    space_before_pt: before,
+                    indent_start_pt: t.indent_pt(&id),
+                    alignment: TextAlignment::Right,
+                    keep_with_next: t.above,
+                    color: Color::default(),
+                    ..Default::default()
+                });
+            }
+        }
         for (i, (indent, bold)) in [(0.0f32, true), (14.0, false), (28.0, false)].iter().enumerate() {
             styles.push(ParagraphStyle {
                 id: format!("toc-{}", i + 1),
@@ -577,6 +654,50 @@ impl Design {
     /// running head.
     pub fn head_in_toc(&self, style: &str) -> bool {
         self.extra_head(style).map_or(true, |e| e.in_toc)
+    }
+
+    /// Suffix of the table of contents style for a line kept under the line
+    /// set above it.
+    pub const TOC_KEPT: &'static str = "~k";
+
+    pub fn toc_title_size_pt(&self) -> f32 {
+        if self.toc_title_size > 0.0 { self.toc_title_size.clamp(8.0, 60.0) } else { 20.0 }
+    }
+
+    /// Every heading style: the four levels and the user's own.
+    pub fn head_style_ids(&self) -> Vec<String> {
+        let mut v: Vec<String> = (1..=4).map(|i| format!("h{i}")).collect();
+        v.extend(self.extra_heads.iter().map(|e| e.id.clone()));
+        v
+    }
+
+    pub fn head_name(&self, id: &str) -> String {
+        match self.extra_head(id) {
+            Some(e) => e.name.clone(),
+            None => format!("כותרת {}", crate::book::heading_depth(id).unwrap_or(1)),
+        }
+    }
+
+    /// How headings of this style show in the table of contents: as set by
+    /// the user, else by their level. A subtitle style (the author's name
+    /// under a title: level 1 that neither opens a chapter nor is listed) is
+    /// left out, and when the user lists it, it is set small, plain, without
+    /// a page number, above the title it follows.
+    pub fn toc_style(&self, id: &str) -> TocStyle {
+        if let Some(t) = self.toc_styles.iter().find(|t| t.style == id) {
+            return t.clone();
+        }
+        let depth = crate::book::heading_depth(id).unwrap_or(1);
+        let sub = self.extra_head(id).is_some_and(|e| !e.in_toc && !e.chapter && depth == 1);
+        TocStyle {
+            style: id.to_string(),
+            show: depth <= self.toc_depth && self.head_in_toc(id),
+            page: !sub,
+            size: if sub { (self.body_size - 1.0).max(6.0) } else { 0.0 },
+            bold: depth == 1 && !sub,
+            above: sub,
+            indent: -1.0,
+        }
     }
 
     /// A new extra heading style at `level`, looking like that level does now.

@@ -30,6 +30,10 @@ export interface HeadStyle {
   id: string; name: string; chapter: boolean; in_toc: boolean;
   font: string; size: number; align: string; bold: boolean; space_before: number; space_after: number; span: boolean;
 }
+/** How the headings of one style show in the table of contents: listed, with
+ * leader and page number, size (0: the body's), bold, set above the heading
+ * just before it (an author's name over his title), indent (negative: by level). */
+export interface TocStyle { style: string; show: boolean; page: boolean; size: number; bold: boolean; above: boolean; indent: number }
 export interface Waiver { id: string; code: string; scope: string; reason: string; created: string; anchor_paragraph: string | null; part_id: string | null }
 
 export interface Design {
@@ -45,6 +49,10 @@ export interface Design {
   paren_size: number; bracket_size: number; brace_size: number; folio_marks: boolean; note_gap: number; binding_right: boolean;
   header_on: boolean; header_recto: string; header_verso: string; header_rule: boolean; header_right_tpl: string; header_left_tpl: string; header_size: number; header_font: string; header_bold: boolean; header_big: number; header_align: string; header_on_openers: boolean; folio: string; folio_bottom: boolean;
   toc_depth: number; toc_leader: string; toc_columns: number; profile: string;
+  /** The words at the head of the table of contents ("": "תוכן העניינים") and their size (0: 20pt). */
+  toc_title: string; toc_title_size: number;
+  /** How heading styles show in the table of contents, as the user set them. */
+  toc_styles: TocStyle[];
   extra_heads: HeadStyle[];
 }
 
@@ -63,10 +71,15 @@ export interface Structure {
   chapter_end_orn: import("./library").LibImg | null; chapter_end_level: number; chapter_end_size: number;
   /** Library ornaments on the notes' separator: in its middle, and at its two ends. */
   note_sep_orn: import("./library").LibImg | null; note_sep_side_orn: import("./library").LibImg | null;
+  /** The ornament under the title of the table of contents, and its width in percent (0: by its shape). */
+  toc_orn: import("./library").LibImg | null; toc_orn_size: number;
+  /** How every heading style shows in the table of contents (as set, or by default). */
+  toc_styles: TocStyle[];
 }
 
 export interface PageInfo { index: number; label: string; part_id: string; width: number; height: number; blank: boolean; errors: number; warnings: number }
-export interface HeadingRef { id: string; part_id: string; depth: number; text: string; page: number }
+/** `style`: its paragraph style; `toc`: listed in the table of contents. */
+export interface HeadingRef { id: string; part_id: string; depth: number; text: string; page: number; style: string; toc: boolean }
 export interface Diag {
   id: string; code: string; severity: "error" | "warning" | "info"; page: number; title: string; message: string;
   suggestion: string; anchor: string | null; anchor_hash: number | null; part_id: string | null; part_name: string;
