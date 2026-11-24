@@ -11,7 +11,7 @@ export interface LibItem {
   path: string; name: string; folder: string; kind: "frame" | "ornament";
   w: number; h: number; opening: [number, number, number, number] | null; thumb: string;
   /** From the program's own library: its kind there, and what a frame suits. */
-  pack?: boolean; cat?: "divider" | "end" | "frame" | "gate"; use_for?: string;
+  pack?: boolean; cat?: "divider" | "end" | "frame" | "gate" | "half"; use_for?: string;
 }
 /** A library picture as the book keeps it. */
 export interface LibImg { asset: string; w_px: number; h_px: number; opening: [number, number, number, number] | null; name: string; inset?: number; inset_tb?: [number, number] }
@@ -31,11 +31,11 @@ async function scan(progress: (done: number, total: number) => void): Promise<{ 
   }
 }
 
-type Cat = "divider" | "end" | "frame" | "gate" | "all";
+type Cat = "divider" | "end" | "frame" | "gate" | "half" | "all";
 
 /** Opens the library to choose a frame or an ornament; resolves with the
  * picture put into the book, or null. */
-export function openLibrary(want: "frame" | "ornament" | "all", browse = false): Promise<LibImg | null> {
+export function openLibrary(want: "frame" | "ornament" | "all", browse = false, startCat?: Cat): Promise<LibImg | null> {
   return new Promise((resolve) => {
     let done = false;
     const finish = (v: LibImg | null) => {
@@ -45,7 +45,7 @@ export function openLibrary(want: "frame" | "ornament" | "all", browse = false):
     };
     const m = modal(browse ? "ספריית עיטורים ומסגרות" : want === "frame" ? "בחירת מסגרת" : "בחירת עיטור", { wide: true, onClose: () => finish(null) });
     let source: "pack" | "folder" = lastSource ?? "pack";
-    let cat: Cat = want === "frame" ? "frame" : want === "ornament" ? "divider" : "all";
+    let cat: Cat = startCat ?? (want === "frame" ? "frame" : want === "ornament" ? "divider" : "all");
     let kind: "frame" | "ornament" | "all" = want;
     let folder = "";
     let query = "";
@@ -104,8 +104,8 @@ export function openLibrary(want: "frame" | "ornament" | "all", browse = false):
           want === "frame"
             ? [["frame", "מסגרות"], ["gate", "שערים"]]
             : want === "ornament"
-              ? [["divider", "מתחת לכותרת"], ["end", "סוף חבורה"], ["all", "הכול"]]
-              : [["divider", "מתחת לכותרת"], ["end", "סוף חבורה"], ["frame", "מסגרות"], ["gate", "שערים"], ["all", "הכול"]];
+              ? [["divider", "מתחת לכותרת"], ["end", "סוף חבורה"], ["half", "לקו ההערות"], ["all", "הכול"]]
+              : [["divider", "מתחת לכותרת"], ["end", "סוף חבורה"], ["half", "לקו ההערות"], ["frame", "מסגרות"], ["gate", "שערים"], ["all", "הכול"]];
         kinds.hidden = !opts.length;
         kinds.replaceChildren(...opts.map(([v, t]) => h("button", { class: cat === v ? "on" : "", text: t, onclick: () => { cat = v; drawKinds(); draw(); } })));
       } else {
@@ -158,7 +158,7 @@ export function openLibrary(want: "frame" | "ornament" | "all", browse = false):
     }
 
     function card(it: LibItem): HTMLElement {
-      const wide = it.cat === "divider" || (it.pack && it.h > 0 && it.w / it.h > 2.6);
+      const wide = it.cat === "divider" || it.cat === "half" || (it.pack && it.h > 0 && it.w / it.h > 2.6);
       return h(
         "button",
         {

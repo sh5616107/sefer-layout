@@ -213,7 +213,7 @@ impl Design {
         });
         h = h.max(match self.note_sep_ends.as_str() {
             "diamond" | "dot" => shape * 0.8,
-            "orn" => orn,
+            "orn" | "orn1" => orn,
             _ => 0.0,
         });
         if self.note_sep_plain() { 0.0 } else { h }

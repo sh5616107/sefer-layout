@@ -341,6 +341,7 @@ fn folder_name(kind: &str) -> &'static str {
         "end" => "סוף חבורה",
         "frame" => "מסגרות",
         "gate" => "שערים",
+        "half" => "לקו ההערות",
         _ => "עיטורים",
     }
 }

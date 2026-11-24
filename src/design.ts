@@ -865,6 +865,8 @@ const SEP_KINDS: [string, string, Partial<Sep>, "mid" | "side" | null][] = [
   ["three", "שלושה מעוינים", { note_sep_line: "none", note_sep_pos: "center", note_rule_ratio: 0.3, note_sep_mid: "three", note_sep_ends: "none" }, null],
   ["orn", "עיטור באמצע", { note_sep_line: "single", note_sep_pos: "center", note_rule_ratio: 0.6, note_sep_mid: "orn", note_sep_ends: "none" }, "mid"],
   ["sides", "עיטורים בצדדים", { note_sep_line: "single", note_sep_pos: "center", note_rule_ratio: 0.8, note_sep_mid: "none", note_sep_ends: "orn" }, "side"],
+  ["half", "קו וחצי עיטור", { note_sep_line: "single", note_sep_pos: "right", note_rule_ratio: 0.3, note_sep_mid: "none", note_sep_ends: "orn1" }, "side"],
+  ["halfonly", "חצי עיטור בלבד", { note_sep_line: "none", note_sep_pos: "right", note_rule_ratio: 0.2, note_sep_mid: "none", note_sep_ends: "orn1" }, "side"],
   ["none", "בלי קו", { note_sep_line: "none", note_sep_pos: "center", note_rule_ratio: 0.3, note_sep_mid: "none", note_sep_ends: "none" }, null],
 ];
 
@@ -903,6 +905,12 @@ function sepSketch(s: Sep, w = 120, hgt = 22): SVGElement {
   switch (s.note_sep_ends) {
     case "diamond": diamond(x1 + sh * 0.8, sh * 0.8); diamond(x2 - sh * 0.8, sh * 0.8); ge = sh * 1.6 + 3; break;
     case "dot": add("circle", { cx: x1 + sh * 0.5, cy, r: sh * 0.5 }); add("circle", { cx: x2 - sh * 0.5, cy, r: sh * 0.5 }); ge = sh + 3; break;
+    case "orn1":
+      // The free end: the left one, unless the line starts at the left.
+      if (s.note_sep_pos === "left") add("text", { x: x2 - 6, y: cy + 4.5, "text-anchor": "middle", "font-size": 13 }, "❧");
+      else add("text", { x: x1 + 6, y: cy + 4.5, "text-anchor": "middle", "font-size": 13, transform: `matrix(-1 0 0 1 ${2 * (x1 + 6)} 0)` }, "❧");
+      ge = 15;
+      break;
     case "orn":
       add("text", { x: x2 - 6, y: cy + 4.5, "text-anchor": "middle", "font-size": 13 }, "❧");
       add("text", { x: x1 + 6, y: cy + 4.5, "text-anchor": "middle", "font-size": 13, transform: `matrix(-1 0 0 1 ${2 * (x1 + 6)} 0)` }, "❧");
@@ -939,8 +947,8 @@ function noteSeparator(): HTMLElement {
     await mutate(call("set_note_sep_ornament", { img, side }));
     draw();
   };
-  const pickOrn = async (side: boolean) => {
-    const img = await openLibrary("ornament");
+  const pickOrn = async (side: boolean, half = false) => {
+    const img = await openLibrary("ornament", false, half ? "half" : undefined);
     if (img) await setOrn(side, img);
     return !!img;
   };
@@ -951,7 +959,7 @@ function noteSeparator(): HTMLElement {
     kinds.append(
       card(name, "", same, async () => {
         const need = (orn === "mid" && !st.note_sep_orn) || (orn === "side" && !st.note_sep_side_orn);
-        if (need && !(await pickOrn(orn === "side"))) return;
+        if (need && !(await pickOrn(orn === "side", patch.note_sep_ends === "orn1"))) return;
         setD({ ...patch, note_sep_text: patch.note_sep_mid === "text" && !d.note_sep_text.trim() ? "הערות" : d.note_sep_text }, "קו ההערות", true);
       }, sepSketch(look)),
     );
@@ -959,7 +967,7 @@ function noteSeparator(): HTMLElement {
   const later = debounce((patch: Partial<Design>) => setD(patch, "קו ההערות"), 300);
   const textIn = h("input", { class: "field", type: "text", dir: "rtl", value: d.note_sep_text, placeholder: "למשל: הערות", "aria-label": "המילים באמצע הקו" }) as HTMLInputElement;
   textIn.addEventListener("input", () => later({ note_sep_text: textIn.value }));
-  const usesOrn = d.note_sep_mid === "orn" || d.note_sep_ends === "orn";
+  const usesOrn = d.note_sep_mid === "orn" || d.note_sep_ends === "orn" || d.note_sep_ends === "orn1";
   return h(
     "div",
     { class: "sep-box" },
@@ -981,12 +989,16 @@ function noteSeparator(): HTMLElement {
       d.note_sep_mid === "text" ? h("label", { class: "lbl", text: "המילים" }, textIn) : null,
       d.note_sep_mid === "orn" ? h("div", { class: "lib-slots" }, libSlot("עיטור באמצע", "ornament", st.note_sep_orn, (img) => setOrn(false, img))) : null,
       h("div", { class: "lbl", text: "בקצוות הקו" }),
-      segmented([["none", "כלום"], ["diamond", "◆"], ["dot", "●"], ["orn", "עיטורים"]], d.note_sep_ends, (v) => {
-        if (v === "orn" && !st.note_sep_side_orn) return void pickOrn(true);
+      segmented([["none", "כלום"], ["diamond", "◆"], ["dot", "●"], ["orn", "עיטורים"], ["orn1", "חצי עיטור"]], d.note_sep_ends, (v) => {
+        if ((v === "orn" || v === "orn1") && !st.note_sep_side_orn) {
+          return void pickOrn(true, v === "orn1").then((ok) => ok && setD({ note_sep_ends: v }, "קו ההערות", true));
+        }
         setD({ note_sep_ends: v }, "קו ההערות", true);
       }),
       d.note_sep_ends === "orn"
         ? h("div", { class: "lib-slots" }, libSlot("עיטור בצדדים", "ornament", st.note_sep_side_orn, (img) => setOrn(true, img)), h("div", { class: "muted small", text: "העיטור שבצד שמאל מוצג בהיפוך, כמו בבבואה." }))
+        : d.note_sep_ends === "orn1"
+        ? h("div", { class: "lib-slots" }, libSlot("חצי עיטור בקצה הקו", "ornament", st.note_sep_side_orn, (img) => setOrn(true, img)), h("div", { class: "muted small", text: "בספריית כתר הספר, בלשונית ״לקו ההערות״. הוא נמשך מקצה הקו, בצד שאינו צמוד לשוליים." }))
         : null,
       usesOrn ? slider("גובה העיטור", 4, 40, 1, d.note_sep_orn_size, (v) => `${v} נק׳`, (v) => setD({ note_sep_orn_size: v }, "גודל עיטור בקו ההערות"), "נק׳") : null,
     ),

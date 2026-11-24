@@ -1108,7 +1108,10 @@ fn add_note_rules(pages: &mut [PageLayoutBox], doc: &DocumentRoot, meta: &UiMeta
         if w > 0.0 && h > 0.0 { orn_h * w / h } else { orn_h }
     };
     let mid_orn = meta.note_sep_orn.as_ref().filter(|_| d.note_sep_mid == "orn");
-    let side_orn = meta.note_sep_side_orn.as_ref().filter(|_| d.note_sep_ends == "orn");
+    // "orn1": one ornament only, at the line's free end (a half ornament that
+    // grows out of the line): the left end of a line set from the right.
+    let one = d.note_sep_ends == "orn1";
+    let side_orn = meta.note_sep_side_orn.as_ref().filter(|_| d.note_sep_ends == "orn" || one);
     // The words in the middle, set once on one line.
     let words = if d.note_sep_mid == "text" { d.note_sep_text.trim() } else { "" };
     let text = (!words.is_empty())
@@ -1129,15 +1132,18 @@ fn add_note_rules(pages: &mut [PageLayoutBox], doc: &DocumentRoot, meta: &UiMeta
         }
     };
     let end_w = match d.note_sep_ends.as_str() {
-        "orn" => side_orn.map_or(0.0, |i| orn_w(i)),
+        "orn" | "orn1" => side_orn.map_or(0.0, |i| orn_w(i)),
         e => crate::pagetpl::note_sep_shape_width(e, wt) * 0.8,
     };
-    let gap_end = if end_w > 0.0 { end_w + pad } else { 0.0 };
+    let gap_end = if end_w > 0.0 && !one { end_w + pad } else { 0.0 };
+    // With one ornament, the line stops where the ornament starts.
+    let ends = if one { "none" } else { d.note_sep_ends.as_str() };
+    let one_w = if one { end_w } else { 0.0 };
     for p in pages.iter_mut() {
         let Some(f) = p.frames.iter().find(|f| f.flow_id == "notes") else { continue };
         let side = if p.page_index % 2 == 0 { SpreadSide::Recto } else { SpreadSide::Verso };
         let c = engine.content_rect_for_side(side);
-        let w = (c.width * ratio).max(gap_mid + 2.0 * gap_end + 6.0).min(c.width);
+        let w = (c.width * ratio).max(gap_mid + 2.0 * gap_end + one_w + 6.0).min(c.width);
         let x1 = match d.note_sep_pos.as_str() {
             "center" => c.x + (c.width - w) / 2.0,
             "left" => c.x,
@@ -1151,10 +1157,17 @@ fn add_note_rules(pages: &mut [PageLayoutBox], doc: &DocumentRoot, meta: &UiMeta
         let h = band.max(1.0);
         let cy = f.rect.y - 3.0 - band / 2.0;
         let ink = tok_core::styles::Color::Rgb { r: 0.0, g: 0.0, b: 0.0 };
+        // A line set from the left ends on the right; any other on the left.
+        let one_right = d.note_sep_pos == "left";
+        let (lx, lw) = match (one, one_right) {
+            (false, _) => (x1, w),
+            (true, false) => (x1 + one_w - 0.3, w - one_w + 0.3),
+            (true, true) => (x1, w - one_w + 0.3),
+        };
         p.ornaments.push(PlacedOrnamentBox {
             ornament_id: "notesep".into(),
-            asset_path: Some(crate::pagetpl::note_sep_path(&d.note_sep_line, &d.note_sep_mid, &d.note_sep_ends, wt, gap_mid, gap_end, w, h)),
-            rect: PhysicalRect::new(x1, cy - h / 2.0, w, h),
+            asset_path: Some(crate::pagetpl::note_sep_path(&d.note_sep_line, &d.note_sep_mid, ends, wt, gap_mid, gap_end, lw, h)),
+            rect: PhysicalRect::new(lx, cy - h / 2.0, lw, h),
             color: ink.clone(),
         });
         let put = |i: &crate::library::LibImg, x: f32, flip: bool, p: &mut PageLayoutBox| {
@@ -1168,9 +1181,17 @@ fn add_note_rules(pages: &mut [PageLayoutBox], doc: &DocumentRoot, meta: &UiMeta
             }
         };
         if let Some(i) = mid_orn {
-            put(i, x1 + (w - orn_w(i)) / 2.0, false, p);
+            put(i, lx + (lw - orn_w(i)) / 2.0, false, p);
         }
-        if let Some(i) = side_orn {
+        if let (true, Some(i)) = (one, side_orn) {
+            // A half ornament is drawn growing out of a line on its left:
+            // as it is at the right end, mirrored at the left one.
+            if one_right {
+                put(i, x1 + w - orn_w(i), false, p);
+            } else {
+                put(i, x1, true, p);
+            }
+        } else if let Some(i) = side_orn {
             // The right end as it is drawn, the left one mirrored.
             put(i, x1 + w - orn_w(i), false, p);
             put(i, x1, true, p);
