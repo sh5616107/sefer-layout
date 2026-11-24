@@ -618,14 +618,19 @@ fn prepare(doc: &mut DocumentRoot, meta: &UiMeta) {
         sec.column_count = Some(usize::from(pm.columns_in(d.columns)));
         sec.column_gutter_pt = Some(mm_to_pt(d.gutter_mm));
         sec.draw_column_rule = d.column_rule;
+        // A part that opens with a chapter opens on the side chosen for
+        // chapters, over the part's own odd page.
+        let chapter_side = d.chapter_new_page && !d.chapter_side.is_empty() && sec.main_flow().is_some_and(|f| starts_with_chapter(&f.paragraphs, d));
         sec.page_break_mode = if i == 0 {
             PageBreakMode::Auto
+        } else if chapter_side {
+            d.chapter_break()
         } else if pm.start_odd {
             PageBreakMode::OddPage
         } else {
             PageBreakMode::Page
         };
-        sec.start_on_odd_page = pm.start_odd && i > 0;
+        sec.start_on_odd_page = pm.start_odd && i > 0 && !chapter_side;
         // The chapter's first heading style already asks for a new page; a
         // part opening with a heading must not add a second break.
         if let Some(flow) = sec.main_flow_mut() {
@@ -657,6 +662,12 @@ fn chapter_lead_start(pars: &[ParagraphNode], i: usize, d: &Design) -> usize {
     j
 }
 
+/// Whether a part's text opens with a chapter heading, or with the headings
+/// set right above one.
+fn starts_with_chapter(pars: &[ParagraphNode], d: &Design) -> bool {
+    pars.iter().take(MAX_CHAPTER_LEAD + 1).position(|p| d.opens_chapter(&p.style_id)).is_some_and(|i| chapter_lead_start(pars, i, d) == 0)
+}
+
 /// A chapter that starts on a new page takes the headings right above its
 /// heading along: the new page starts at the first of them, and the heading
 /// itself no longer breaks the page, so the author's name is not left alone
@@ -679,7 +690,10 @@ fn lead_chapters(doc: &mut DocumentRoot, d: &Design) {
             pars[i].style_patches.push(StylePatch { break_before: Some(PageBreakMode::Auto), ..Default::default() });
             // The first paragraph of a part already starts a page.
             if j > 0 {
-                force_break_before(&mut pars[j]);
+                match d.chapter_break() {
+                    PageBreakMode::Page => force_break_before(&mut pars[j]),
+                    side => pars[j].overrides.get_or_insert_with(Default::default).page_break_mode = side,
+                }
             }
         }
     }
@@ -2585,7 +2599,7 @@ fn page_ends_flow(root: &DocumentRoot, meta: &UiMeta, lay: &Layout, page: usize)
     let first = next.frames.iter().filter(|f| f.frame_id.contains("_col_")).flat_map(|f| f.lines.iter()).find_map(|l| l.paragraph_id)?;
     let par = find_par(root, &first.to_string())?;
     let forced = (meta.design.chapter_new_page && (meta.design.opens_chapter(&par.style_id) || leads_chapter(root, &meta.design, par)))
-        || par.overrides.as_ref().is_some_and(|o| o.page_break_mode == PageBreakMode::Page);
+        || par.overrides.as_ref().is_some_and(|o| o.page_break_mode != PageBreakMode::Auto);
     forced.then_some(last)
 }
 

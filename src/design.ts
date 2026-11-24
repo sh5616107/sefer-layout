@@ -692,10 +692,21 @@ function stepHeads(b: HTMLElement) {
       slider("רווח מתחת", 0, 40, 0.5, d.head_space_after[i], (v) => `${v} נק׳`, (v) => setNum("head_space_after", v, "רווח כותרת"), "נק׳"),
       toggle("לרוחב כל הטורים (טור אחד מעל הטקסט)", at(d.head_span, i === 0), (v) => setAt("head_span", false, v, "כותרת לרוחב העמוד")),
       i === 0 ? toggle("כל פרק מתחיל בעמוד חדש", d.chapter_new_page, (v) => setD({ chapter_new_page: v }, "פרק בעמוד חדש", true)) : null,
+      ...(i === 0 && d.chapter_new_page ? chapterSide(d.chapter_side ?? "") : []),
       i === 0 ? chapterOrnament() : null,
       i === 0 ? chapterEndOrnament() : null,
     ),
   );
+}
+
+/** On which side of the spread a chapter opens. */
+function chapterSide(side: string): HTMLElement[] {
+  const out: HTMLElement[] = [
+    h("div", { class: "lbl", text: "הפרק נפתח" }),
+    segmented([["", "בכל עמוד"], ["left", "תמיד בצד שמאל"], ["right", "תמיד בצד ימין"]], side, (v) => setD({ chapter_side: v }, "צד פתיחת הפרק", true)),
+  ];
+  if (side) out.push(h("div", { class: "muted small", text: "כשהפרק הקודם נגמר באותו צד, נוסף לפניו עמוד ריק." }));
+  return out;
 }
 
 let addingHead = false;
@@ -1136,6 +1147,7 @@ const GROUPS: [string, string, Field[]][] = [
     { k: "head_font", label: "גופן כותרות", t: "font" },
     { k: "head_align", label: "יישור כותרות", t: "select", opts: [["center", "מרכז"], ["right", "ימין"]] },
     { k: "chapter_new_page", label: "פרק בעמוד חדש", t: "bool" },
+    { k: "chapter_side", label: "הפרק נפתח", t: "select", opts: [["", "בכל עמוד"], ["left", "תמיד בצד שמאל"], ["right", "תמיד בצד ימין"]] },
     { k: "opening", label: "מילה ראשונה בפסקה", t: "select", opts: [["off", "רגילה"], ["bold", "מודגשת"], ["window", "מודגשת עם חלון ריק מתחתיה"]] },
     { k: "opening_scope", label: "באילו פסקאות", t: "select", opts: [["all", "בכל פסקה"], ["heading", "אחרי כותרת"]] },
     { k: "opening_size", label: "גודל המילה הראשונה (0 = אוטומטי)", t: "pt", min: 0, max: 60, step: 1 },

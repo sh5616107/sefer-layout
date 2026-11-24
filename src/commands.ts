@@ -37,6 +37,8 @@ function commands(): Cmd[] {
     { label: "הקטן הערות", words: "הערות שוליים הקטן", run: () => setDesign({ note_size: Math.max(6, d.note_size - 0.5), note_leading: Math.max(7, d.note_leading - 0.6) }, "גודל הערות") },
     { label: "כל פרק בעמוד חדש", words: "פרק עמוד חדש", run: () => setDesign({ chapter_new_page: true }, "פרק בעמוד חדש") },
     { label: "פרק ממשיך באותו עמוד", words: "פרק רציף", run: () => setDesign({ chapter_new_page: false }, "פרק רציף") },
+    { label: "כל פרק נפתח בצד שמאל", words: "פרק עמוד שמאל שמאלי", run: () => setDesign({ chapter_new_page: true, chapter_side: "left" }, "פרק בצד שמאל") },
+    { label: "כל פרק נפתח בצד ימין", words: "פרק עמוד ימין ימני", run: () => setDesign({ chapter_new_page: true, chapter_side: "right" }, "פרק בצד ימין") },
     { label: "פתיח עם חלון", words: "פתיח חלון מילה פותחת גדולה", run: () => setDesign({ opening: "window" }, "פתיח") },
     { label: "פתיח: מילה מודגשת", words: "פתיח מילה ראשונה מודגשת", run: () => setDesign({ opening: "bold" }, "פתיח") },
     { label: "בלי פתיח", words: "פתיח כבה", run: () => setDesign({ opening: "off" }, "פתיח") },
