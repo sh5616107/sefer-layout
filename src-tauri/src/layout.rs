@@ -105,6 +105,20 @@ fn fill_generated(
     content_w: f32,
 ) {
     let d = &meta.design;
+    // Each TOC level is measured in the weight it is set in: level 1 is bold,
+    // and measuring it in the regular face left the line too full, so it
+    // broke after the title's first word.
+    let toc_face = |depth: u8| {
+        let id = format!("toc-{}", depth.clamp(1, 3));
+        let weight = doc
+            .paragraph_styles
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.font_weight)
+            .unwrap_or(tok_core::styles::FONT_WEIGHT_REGULAR);
+        engine.font_manager.face_for(&d.body_font, weight)
+    };
+    let faces: Vec<String> = (1..=3).map(toc_face).collect();
     for sec in doc.sections.iter_mut() {
         let pm = meta.parts.get(&sec.id.to_string()).cloned().unwrap_or_default();
         if !is_generated(&pm.kind) {
@@ -134,12 +148,12 @@ fn fill_generated(
             }
         } else {
             pars.push(new_par("part-title", "תוכן העניינים", &mut idx));
-            let fam = &d.body_font;
-            let session = engine.font_manager.session(fam);
-            let measure = |s: &str, size: f32| session.shape(s, size, true).0.total_width_pt;
-            let dot_w = measure(".", d.body_size).max(0.5);
+            let sessions: Vec<_> = faces.iter().map(|f| engine.font_manager.session(f)).collect();
             let avail_full = content_w / f32::from(d.toc_columns.max(1));
             for h in headings.iter().filter(|h| h.depth <= d.toc_depth && !meta.toc_hidden.contains(&h.id)) {
+                let session = &sessions[usize::from(h.depth.clamp(1, 3)) - 1];
+                let measure = |s: &str, size: f32| session.shape(s, size, true).0.total_width_pt;
+                let dot_w = measure(".", d.body_size).max(0.5);
                 let label = labels_by_par.get(&h.id).cloned().unwrap_or_default();
                 let title = meta
                     .toc_overrides
