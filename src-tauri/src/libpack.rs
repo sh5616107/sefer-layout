@@ -164,6 +164,29 @@ pub fn view_box(svg: &str) -> (f32, f32) {
     }
 }
 
+/// The drawing turned left for right (for the left end of a line whose
+/// right end has it as it is).
+pub fn mirror(src: &str) -> String {
+    let Some(start) = src.find("<svg") else { return src.to_string() };
+    let Some(open_end) = src[start..].find('>').map(|k| k + start + 1) else { return src.to_string() };
+    let close = src.rfind("</svg>").unwrap_or(src.len());
+    let inner = &src[open_end..close.max(open_end)];
+    let nums: Vec<f32> = root_attr(src, "viewBox")
+        .unwrap_or("")
+        .split(|c: char| c == ',' || c.is_ascii_whitespace())
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    let (x, y, w, h) = if nums.len() == 4 { (nums[0], nums[1], nums[2], nums[3]) } else { (0.0, 0.0, 100.0, 100.0) };
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}"><g transform="matrix(-1 0 0 1 {} 0)">{inner}</g></svg>"#,
+        f(x),
+        f(y),
+        f(w),
+        f(h),
+        f(2.0 * x + w)
+    )
+}
+
 /// A frame recipe, or a gate (a title page's frame, see `compose_gate`).
 pub fn is_frame(svg: &str) -> bool {
     root_attr(svg, "data-keter-frame") == Some("1") || is_gate(svg)

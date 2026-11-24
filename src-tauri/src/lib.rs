@@ -157,6 +157,7 @@ pub fn run() {
             libpack::libpack_import,
             cmds::set_chapter_end_ornament,
             cmds::set_chapter_ornament,
+            cmds::set_note_sep_ornament,
             cmds::delete_empty_paragraphs,
             cmds::pages_content,
             cmds::delete_paragraphs,

@@ -11,7 +11,7 @@ use tok_core::overrides::PageBreakMode;
 use tok_core::styles::{StylePatch, TextAlignment};
 use tok_typeset::diagnostics::DiagnosticSeverity;
 use tok_typeset::engine::TypesettingEngine;
-use tok_typeset::geometry::{GlyphBox, PageLayoutBox, PhysicalRect, TextFrameBox};
+use tok_typeset::geometry::{GlyphBox, PageLayoutBox, PhysicalRect, PlacedOrnamentBox, TextFrameBox};
 use tok_typeset::gematria::GematriaEngine;
 use tok_typeset::multi_flow::SpreadSide;
 
@@ -760,7 +760,7 @@ fn layout_once(
 
     align_toc_lines(&mut pages, meta, &page_part);
     align_window_lines(&mut pages, &doc);
-    add_note_rules(&mut pages, meta, engine);
+    add_note_rules(&mut pages, &doc, meta, engine);
     settle_drop_caps(&mut pages, usize::from(meta.design.dropcap_lines.clamp(2, 5)));
     let raw_gap: Vec<f32> = pages.iter().map(column_gap).collect();
     balance_columns(&mut pages, &meta.page_fill);
@@ -1090,17 +1090,98 @@ fn prepare_footnotes(
     numbers
 }
 
-/// The short rule above each page's footnotes.
-fn add_note_rules(pages: &mut [PageLayoutBox], meta: &UiMeta, engine: &TypesettingEngine) {
-    let ratio = meta.design.note_rule_ratio.clamp(0.05, 1.0);
+/// The separator above each page's footnotes: by default a short rule on
+/// the right; or any line (double, thick and thin, dotted, none) at the
+/// right, in the middle or on the left, with a shape, words or an ornament
+/// in its middle and shapes or ornaments at its ends.
+fn add_note_rules(pages: &mut [PageLayoutBox], doc: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine) {
+    let d = &meta.design;
+    let ratio = d.note_rule_ratio.clamp(0.05, 1.0);
+    let wt = d.note_sep_weight.clamp(0.1, 4.0);
+    let band = d.note_sep_band();
+    let plain = d.note_sep_plain();
+    let orn_h = d.note_sep_orn_size.clamp(3.0, 60.0);
+    let pad = 2.5;
+    // A library picture `h` points high: its width, by its shape.
+    let orn_w = |i: &crate::library::LibImg| {
+        let (w, h) = (i.w_px as f32, i.h_px as f32);
+        if w > 0.0 && h > 0.0 { orn_h * w / h } else { orn_h }
+    };
+    let mid_orn = meta.note_sep_orn.as_ref().filter(|_| d.note_sep_mid == "orn");
+    let side_orn = meta.note_sep_side_orn.as_ref().filter(|_| d.note_sep_ends == "orn");
+    // The words in the middle, set once on one line.
+    let words = if d.note_sep_mid == "text" { d.note_sep_text.trim() } else { "" };
+    let text = (!words.is_empty())
+        .then(|| doc.paragraph_styles.iter().find(|s| s.id == "note").cloned())
+        .flatten()
+        .and_then(|st| {
+            let f = small_frame(engine, &st, words, PhysicalRect::new(0.0, 0.0, 2000.0, st.line_height_pt + 2.0), TextAlignment::Left, "notesep")?;
+            let l = f.lines.first()?;
+            let (a, z) = l.horizontal_extent();
+            Some((f.clone(), a, z - a, l.baseline_y, st.font_size_pt))
+        });
+    let gap_mid = match d.note_sep_mid.as_str() {
+        "text" => text.as_ref().map_or(0.0, |t| t.2 + 2.0 * pad + 2.0),
+        "orn" => mid_orn.map_or(0.0, |i| orn_w(i) + 2.0 * pad),
+        m => {
+            let s = crate::pagetpl::note_sep_shape_width(m, wt);
+            if s > 0.0 { s + 2.0 * pad } else { 0.0 }
+        }
+    };
+    let end_w = match d.note_sep_ends.as_str() {
+        "orn" => side_orn.map_or(0.0, |i| orn_w(i)),
+        e => crate::pagetpl::note_sep_shape_width(e, wt) * 0.8,
+    };
+    let gap_end = if end_w > 0.0 { end_w + pad } else { 0.0 };
     for p in pages.iter_mut() {
         let Some(f) = p.frames.iter().find(|f| f.flow_id == "notes") else { continue };
         let side = if p.page_index % 2 == 0 { SpreadSide::Recto } else { SpreadSide::Verso };
         let c = engine.content_rect_for_side(side);
-        let y = f.rect.y - 3.0;
-        let x2 = c.x + c.width;
-        let x1 = x2 - c.width * ratio;
-        p.column_rules.push((x1, y, x2, y));
+        let w = (c.width * ratio).max(gap_mid + 2.0 * gap_end + 6.0).min(c.width);
+        let x1 = match d.note_sep_pos.as_str() {
+            "center" => c.x + (c.width - w) / 2.0,
+            "left" => c.x,
+            _ => c.x + c.width - w,
+        };
+        if plain {
+            let y = f.rect.y - 3.0;
+            p.column_rules.push((x1, y, x1 + w, y));
+            continue;
+        }
+        let h = band.max(1.0);
+        let cy = f.rect.y - 3.0 - band / 2.0;
+        let ink = tok_core::styles::Color::Rgb { r: 0.0, g: 0.0, b: 0.0 };
+        p.ornaments.push(PlacedOrnamentBox {
+            ornament_id: "notesep".into(),
+            asset_path: Some(crate::pagetpl::note_sep_path(&d.note_sep_line, &d.note_sep_mid, &d.note_sep_ends, wt, gap_mid, gap_end, w, h)),
+            rect: PhysicalRect::new(x1, cy - h / 2.0, w, h),
+            color: ink.clone(),
+        });
+        let put = |i: &crate::library::LibImg, x: f32, flip: bool, p: &mut PageLayoutBox| {
+            let ow = orn_w(i);
+            let r = PhysicalRect::new(x, cy - orn_h / 2.0, ow, orn_h);
+            if crate::libpack::is_vector(&i.asset) {
+                let pre = if flip { crate::pagetpl::LIBFLIP } else { crate::pagetpl::LIB_PREFIX };
+                p.ornaments.push(PlacedOrnamentBox { ornament_id: "notesep-orn".into(), asset_path: Some(format!("{pre}{}", i.asset)), rect: r, color: ink.clone() });
+            } else {
+                p.images.push(crate::pagetpl::picture(i.asset.clone(), r, (i.w_px, i.h_px)));
+            }
+        };
+        if let Some(i) = mid_orn {
+            put(i, x1 + (w - orn_w(i)) / 2.0, false, p);
+        }
+        if let Some(i) = side_orn {
+            // The right end as it is drawn, the left one mirrored.
+            put(i, x1 + w - orn_w(i), false, p);
+            put(i, x1, true, p);
+        }
+        if let Some((mut tf, a, tw, base, size)) = text.clone() {
+            // Centered on the line, the letters' middle on it.
+            tf.rect.x = x1 + w / 2.0 - tw / 2.0 - a;
+            tf.rect.width = tw + a + 2.0;
+            tf.rect.y = cy + size * 0.3 - base;
+            p.frames.push(tf);
+        }
     }
 }
 
