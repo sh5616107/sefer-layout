@@ -886,6 +886,20 @@ mod tests {
         assert_eq!(crate::book::heading_depth(&auth.id), Some(1));
         b.relayout_now();
 
+        // A book whose design lost its heading styles (the paragraphs and the
+        // styles are still in it) gets them back by name, so the headings
+        // step shows "שם הכותב" again; a style no paragraph uses stays out.
+        b.root.paragraph_styles.push(tok_core::styles::ParagraphStyle { id: "h2-gone".into(), name: "ישן".into(), ..Default::default() });
+        b.meta.design.extra_heads.clear();
+        b.sync_meta();
+        let d = &b.meta.design;
+        let back = d.extra_head(&auth.id).expect("the author's style is back");
+        assert_eq!(back.name, "שם הכותב");
+        assert!(!back.chapter && back.in_toc);
+        assert!(d.extra_head(&hav.id).is_some());
+        assert!(d.extra_head("h2-gone").is_none());
+        assert_eq!(d.extra_heads.len(), 2);
+
         // The preview's choices win: the author's name as a level-2 heading in the contents.
         let mine = [ImpHead { name: "שם הכותב".into(), level: 2, chapter: false, in_toc: true, count: 0 }];
         let imp = import(&path, Some(&mine)).unwrap();

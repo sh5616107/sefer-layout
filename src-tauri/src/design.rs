@@ -700,6 +700,53 @@ impl Design {
         }
     }
 
+    /// Heading styles of the user's own that the book's paragraphs are in but
+    /// the design lost (the style is in the document, its entry is not): each
+    /// comes back under its name and with the look it has, so it shows in the
+    /// headings step again. It does not open a chapter and stays in the table
+    /// of contents, as it was laid out while lost. Returns whether any came back.
+    pub fn adopt_lost_heads(&mut self, root: &DocumentRoot) -> bool {
+        let lost: Vec<&ParagraphStyle> = root
+            .paragraph_styles
+            .iter()
+            .filter(|s| s.id.contains('-') && crate::book::heading_depth(&s.id).is_some() && self.extra_head(&s.id).is_none())
+            .collect();
+        if lost.is_empty() {
+            return false;
+        }
+        let used: std::collections::HashSet<&str> = root
+            .sections
+            .iter()
+            .flat_map(|s| s.flows.iter())
+            .flat_map(|f| f.paragraphs.iter())
+            .map(|p| p.style_id.as_str())
+            .collect();
+        let mut any = false;
+        for s in lost.into_iter().filter(|s| used.contains(s.id.as_str())) {
+            let align = match s.alignment {
+                TextAlignment::Center => "center",
+                TextAlignment::Right => "right",
+                TextAlignment::Left => "left",
+                TextAlignment::Justified => "justify",
+            };
+            self.extra_heads.push(HeadStyle {
+                id: s.id.clone(),
+                name: if s.name.trim().is_empty() { s.id.clone() } else { s.name.clone() },
+                chapter: false,
+                in_toc: true,
+                font: s.font_family.clone(),
+                size: s.font_size_pt,
+                align: align.into(),
+                bold: s.font_weight >= FONT_WEIGHT_BOLD,
+                space_before: s.space_before_pt,
+                space_after: s.space_after_pt,
+                span: s.column_span == tok_core::styles::ColumnSpanMode::SpanAllColumns,
+            });
+            any = true;
+        }
+        any
+    }
+
     /// A new extra heading style at `level`, looking like that level does now.
     pub fn new_extra_head(&self, name: &str, level: u8, key: &str) -> HeadStyle {
         let i = usize::from(level.clamp(1, 4) - 1);
