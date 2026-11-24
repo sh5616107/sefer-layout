@@ -592,6 +592,8 @@ body.resizing iframe, body.resizing .pages { pointer-events: none; }
 .sep-more { margin-top: 10px; }
 .sep-more > summary { cursor: pointer; color: var(--accent-deep); font-weight: 600; padding: 4px 0; }
 .sep-more .seg button { padding-inline: 6px; white-space: nowrap; }
+.toc-style-head { display: flex; flex-direction: column; align-items: flex-start; gap: 0; }
+.toc-style-head .link.small { padding-inline-start: 42px; }
 .lib-slots { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .lib-slot { display: flex; align-items: center; gap: 8px; }
 

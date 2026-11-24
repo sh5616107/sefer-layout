@@ -680,6 +680,25 @@ fn lib_ornament(i: &LibImg, width: f32, placement: OrnamentPlacement) -> Ornamen
     }
 }
 
+/// The ornament under the title of the table of contents, with a little
+/// space above it (see `gapped`).
+pub fn toc_ornament(meta: &UiMeta, content_w: f32) -> Option<OrnamentRef> {
+    let img = meta.toc_orn.as_ref()?;
+    let a = img_aspect(img);
+    let width = if meta.toc_orn_size > 0.0 {
+        content_w * (meta.toc_orn_size / 100.0).min(1.0)
+    } else if a < 0.34 {
+        content_w * 0.4
+    } else {
+        (content_w * 0.12 / a.max(0.3)).clamp(24.0, content_w * 0.3)
+    };
+    let gap = 4.0;
+    let mut orn = lib_ornament(img, width, OrnamentPlacement::AfterParagraph);
+    orn.height_pt += gap;
+    orn.ornament_id = format!("img:{gap}:top");
+    Some(orn)
+}
+
 /// An ornament at every chapter opening (heading 1), above or below it.
 /// Wide, low pictures are set as dividers; others are kept small.
 pub fn chapter_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f32) {

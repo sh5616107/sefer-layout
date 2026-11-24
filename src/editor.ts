@@ -636,7 +636,7 @@ export class Editor {
   /** The table of contents: built from the headings, and each line can be
    * retyped by hand or left out. */
   private renderToc(_part: Part) {
-    const hs = S.lay?.headings.filter((x) => x.depth <= S.st!.design.toc_depth) ?? [];
+    const hs = S.lay?.headings.filter((x) => x.toc) ?? [];
     const ro = !!S.st?.readonly;
     const row = (x: (typeof hs)[number]) => {
       const own = () => S.st?.toc_overrides?.[x.id];

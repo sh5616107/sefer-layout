@@ -16,7 +16,7 @@ use tok_typeset::gematria::GematriaEngine;
 use tok_typeset::multi_flow::SpreadSide;
 
 use crate::book::heading_depth;
-use crate::design::{mm_to_pt, Design};
+use crate::design::{mm_to_pt, Design, TocStyle};
 use crate::meta::{text_hash, PartMeta, UiMeta};
 
 #[derive(Clone, Serialize, Debug)]
@@ -26,6 +26,14 @@ pub struct HeadingRef {
     pub depth: u8,
     pub text: String,
     pub page: usize,
+    /// Its paragraph style ("" for a part listed under its own name).
+    pub style: String,
+    /// Listed in the table of contents (by its style).
+    pub toc: bool,
+    /// Place among the paragraphs with text of its part, to tell a heading
+    /// that comes right after another.
+    #[serde(skip)]
+    pub seq: usize,
 }
 
 #[derive(Clone, Serialize, Debug)]
@@ -133,32 +141,43 @@ fn fill_generated(
                 pars.push(new_par("cover-place", &pl, &mut idx));
             }
         } else {
-            pars.push(new_par("part-title", "תוכן העניינים", &mut idx));
+            let title = if d.toc_title.trim().is_empty() { "תוכן העניינים" } else { d.toc_title.trim() };
+            let mut head = new_par("toc-title", title, &mut idx);
+            if let Some(orn) = crate::pagetpl::toc_ornament(meta, content_w / f32::from(d.toc_columns.max(1))) {
+                head = head.with_ornament(orn);
+            }
+            pars.push(head);
             let fam = &d.body_font;
-            let session = engine.font_manager.session(fam);
-            let measure = |s: &str, size: f32| session.shape(s, size, true).0.total_width_pt;
-            let dot_w = measure(".", d.body_size).max(0.5);
+            let fm = &engine.font_manager;
+            let (reg, bold) = (fm.session(&fm.face_for(fam, 400)), fm.session(&fm.face_for(fam, 700)));
+            let measure = |s: &str, size: f32, b: bool| (if b { &bold } else { &reg }).shape(s, size, true).0.total_width_pt;
             let avail_full = content_w / f32::from(d.toc_columns.max(1));
-            for h in headings.iter().filter(|h| h.depth <= d.toc_depth && !meta.toc_hidden.contains(&h.id)) {
+            for (h, t, kept) in toc_entries(headings, meta) {
+                let style = if h.style.is_empty() { "h1".to_string() } else { h.style.clone() };
+                let title = meta.toc_overrides.get(&h.id).cloned().unwrap_or_else(|| h.text.clone());
+                let pid = format!("toc-{style}{}", if kept { Design::TOC_KEPT } else { "" });
+                if !t.page {
+                    pars.push(new_par(&pid, &title, &mut idx));
+                    continue;
+                }
                 let label = labels_by_par.get(&h.id).cloned().unwrap_or_default();
-                let title = meta
-                    .toc_overrides
-                    .get(&h.id)
-                    .cloned()
-                    .unwrap_or_else(|| h.text.clone());
-                let indent = 14.0 * f32::from(h.depth.saturating_sub(1));
+                let size = t.size_pt(d.body_size);
+                let indent = t.indent_pt(&style);
                 let text = match d.toc_leader.as_str() {
                     "none" => format!("{title}\u{00A0}\u{00A0}{label}"),
                     _ => {
                         let ch = if d.toc_leader == "line" { "_" } else { "." };
-                        let cw = if d.toc_leader == "line" { measure("_", d.body_size).max(0.5) } else { dot_w };
-                        let used = measure(&format!("{title}  {label}"), d.body_size);
-                        let n = ((avail_full - indent - used) / cw).floor() - 2.0;
+                        let cw = measure(ch, size, t.bold).max(0.5);
+                        // Measured in the line's own size and weight, with room
+                        // to spare: `align_toc_lines` spreads the leader over
+                        // the whole width after.
+                        let used = measure(&format!("{title}  {label}"), size, t.bold);
+                        let n = ((avail_full - indent - used) / cw).floor() - 3.0;
                         let n = n.clamp(1.0, 200.0) as usize;
                         format!("{title}\u{00A0}{}\u{00A0}{label}", ch.repeat(n))
                     }
                 };
-                pars.push(new_par(&format!("toc-{}", h.depth.min(3)), &text, &mut idx));
+                pars.push(new_par(&pid, &text, &mut idx));
             }
         }
         if let Some(flow) = sec.main_flow_mut() {
@@ -167,8 +186,36 @@ fn fill_generated(
     }
 }
 
+/// The lines of the table of contents in order, each with how it is set and
+/// whether it is kept under the line before it. A line set above (the
+/// author's name) goes over the heading it comes right after in the book.
+fn toc_entries<'a>(headings: &'a [HeadingRef], meta: &UiMeta) -> Vec<(&'a HeadingRef, TocStyle, bool)> {
+    let d = &meta.design;
+    let mut out: Vec<(&HeadingRef, TocStyle, bool)> = Vec::new();
+    let mut anchor: Option<usize> = None;
+    let mut prev: Option<&HeadingRef> = None;
+    for h in headings.iter().filter(|h| h.toc && !meta.toc_hidden.contains(&h.id)) {
+        let t = d.toc_style(if h.style.is_empty() { "h1" } else { &h.style });
+        let next_to_prev = prev.is_some_and(|p| p.part_id == h.part_id && p.seq + 1 == h.seq);
+        prev = Some(h);
+        match anchor {
+            Some(a) if t.above && next_to_prev => {
+                out[a].2 = true;
+                out.insert(a, (h, t, false));
+                anchor = Some(a + 1);
+            }
+            _ => {
+                anchor = (!t.above).then_some(out.len());
+                out.push((h, t, false));
+            }
+        }
+    }
+    out
+}
+
 fn collect_headings(doc: &DocumentRoot, meta: &UiMeta) -> Vec<HeadingRef> {
     let mut out = Vec::new();
+    let d = &meta.design;
     for sec in &doc.sections {
         let pm = meta.parts.get(&sec.id.to_string()).cloned().unwrap_or_default();
         if !pm.in_toc || is_generated(&pm.kind) {
@@ -176,8 +223,15 @@ fn collect_headings(doc: &DocumentRoot, meta: &UiMeta) -> Vec<HeadingRef> {
         }
         let Some(flow) = sec.main_flow() else { continue };
         let mut had = false;
+        let mut seq = 0;
         for p in &flow.paragraphs {
-            if let Some(depth) = heading_depth(&p.style_id).filter(|_| meta.design.head_in_toc(&p.style_id)) {
+            if p.text.trim().is_empty() {
+                continue;
+            }
+            seq += 1;
+            let Some(depth) = heading_depth(&p.style_id) else { continue };
+            let toc = d.toc_style(&p.style_id).show;
+            if d.head_in_toc(&p.style_id) || toc {
                 had = true;
                 out.push(HeadingRef {
                     id: p.id.to_string(),
@@ -185,6 +239,9 @@ fn collect_headings(doc: &DocumentRoot, meta: &UiMeta) -> Vec<HeadingRef> {
                     depth,
                     text: p.text.trim().to_string(),
                     page: 0,
+                    style: p.style_id.clone(),
+                    toc,
+                    seq,
                 });
             }
         }
@@ -197,6 +254,9 @@ fn collect_headings(doc: &DocumentRoot, meta: &UiMeta) -> Vec<HeadingRef> {
                     depth: 1,
                     text: sec.name.clone(),
                     page: 0,
+                    style: String::new(),
+                    toc: d.toc_style("h1").show,
+                    seq: 0,
                 });
             }
         }
@@ -1497,7 +1557,13 @@ fn add_headers(
     let Some(style) = doc.paragraph_styles.iter().find(|s| s.id == "header").cloned() else {
         return;
     };
-    let by_id: HashMap<String, &HeadingRef> = headings.iter().map(|h| (h.id.clone(), h)).collect();
+    // Headings listed in the table of contents only (an author's name) are
+    // not running heads.
+    let by_id: HashMap<String, &HeadingRef> = headings
+        .iter()
+        .filter(|h| h.style.is_empty() || d.head_in_toc(&h.style))
+        .map(|h| (h.id.clone(), h))
+        .collect();
     let mut chapter_text = String::new();
     let mut section_text = String::new();
     let mut last_part = String::new();
