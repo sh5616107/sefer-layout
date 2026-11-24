@@ -424,9 +424,11 @@ fn reach(meta: &UiMeta) -> f32 {
 /// Room the frame's drawing takes inside it: (side, top, bottom), in pt.
 fn padding(t: &PageTpl, w: f32, h: f32) -> (f32, f32, f32) {
     match t.look.as_str() {
-        "img" => match t.frame_img.as_ref().and_then(|i| i.inset.map(|k| k * w.min(h))) {
+        "img" => match t.frame_img.as_ref().and_then(|i| i.inset.map(|k| (k * w.min(h), i.inset_tb))) {
+            // A gate from the program's library: its head and foot are deeper.
+            Some((s, Some([top, bottom]))) => (s + 10.0, top * w.min(h) + 12.0, bottom * w.min(h) + 12.0),
             // A frame from the program's library, built for this size.
-            Some(s) => (s + 10.0, s + 12.0, s + 12.0),
+            Some((s, None)) => (s + 10.0, s + 12.0, s + 12.0),
             None => match t.frame_img.as_ref().and_then(|i| i.opening) {
             // The picture's own empty middle, and a little air inside it.
             Some([l, top, r, b]) => (l.max(1.0 - r) * w + 10.0, top * h + 12.0, (1.0 - b) * h + 12.0),

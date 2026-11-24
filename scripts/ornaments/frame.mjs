@@ -48,8 +48,43 @@ function group(s, id) {
   return "";
 }
 
+// A gate (a title page's frame, like the gates of old seforim) is drawn
+// whole, for a page 1000 x GH: a head (arch, cornice, crest) and a foot
+// (bases, steps) that keep their shape, and the columns between them, which
+// are stretched to the page's height. Drawn as it is, the SVG is the gate.
+//
+// <svg data-keter-gate="1" data-h="GH" data-head="top of the columns"
+//      data-foot="height of the foot" data-inner="side" data-inner-top
+//      data-inner-bottom>
+//   <g id="col">both columns</g><g id="head">…</g><g id="foot">…</g>
+// </svg>
+export const GH = 1414;
+
+export function gate({ head, col, foot, headH, footH, inner, innerTop, innerBottom }) {
+  const attrs =
+    ` data-keter-gate="1" data-h="${GH}" data-head="${n(headH)}" data-foot="${n(footH)}"` +
+    ` data-inner="${n(inner)}" data-inner-top="${n(innerTop)}" data-inner-bottom="${n(innerBottom)}"`;
+  return svg(1000, GH, `<g id="col">${col}</g><g id="head">${head}</g><g id="foot">${foot}</g>`, attrs);
+}
+
+function composeGate(src, W, H) {
+  const NH = +attr(src, "data-h") || GH;
+  const a = +attr(src, "data-head") || 0;
+  const f = +attr(src, "data-foot") || 0;
+  const sx = W / 1000;
+  const sy = (H - f - a) / Math.max(1, NH - f - a);
+  return svg(
+    W,
+    H,
+    g(`matrix(${n(sx)} 0 0 ${n(sy)} 0 ${n(a * (1 - sy))})`, group(src, "col")) +
+      g(`matrix(${n(sx)} 0 0 1 0 0)`, group(src, "head")) +
+      g(`matrix(${n(sx)} 0 0 1 0 ${n(H - NH)})`, group(src, "foot")),
+  );
+}
+
 /** The frame for a W x H box (in the recipe's units), as an SVG. */
 export function compose(src, W, H) {
+  if (attr(src, "data-keter-gate") === "1") return composeGate(src, W, H);
   const C = +attr(src, "data-corner") || 0;
   const T = +attr(src, "data-tile") || 0;
   const M = +attr(src, "data-mid") || 0;
