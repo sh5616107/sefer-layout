@@ -7,7 +7,12 @@
 
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { dividers, frames, tails } from "./catalog.mjs";
+import { calliDividers, calliFrames, calliTails } from "./calli.mjs";
+import { dividers as plainDividers, frames as plainFrames, tails as plainTails } from "./catalog.mjs";
+
+const dividers = [...calliDividers, ...plainDividers];
+const tails = [...calliTails, ...plainTails];
+const frames = [...calliFrames, ...plainFrames];
 import { compose } from "./frame.mjs";
 
 const root = join(import.meta.dirname, "..", "..");
