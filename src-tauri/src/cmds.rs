@@ -1568,7 +1568,14 @@ pub fn set_note_sep_ornament(img: Option<crate::library::LibImg>, side: bool, ap
         b.edit("עיטור בקו ההערות", |_, meta| {
             let d = &mut meta.design;
             if side {
-                d.note_sep_ends = if img.is_some() { "orn".into() } else if d.note_sep_ends == "orn" { "none".into() } else { d.note_sep_ends.clone() };
+                // A half ornament stays one ("orn1"); taking it away leaves a plain end.
+                let had = d.note_sep_ends == "orn" || d.note_sep_ends == "orn1";
+                d.note_sep_ends = match (img.is_some(), d.note_sep_ends == "orn1") {
+                    (true, true) => "orn1".into(),
+                    (true, false) => "orn".into(),
+                    (false, _) if had => "none".into(),
+                    _ => d.note_sep_ends.clone(),
+                };
                 meta.note_sep_side_orn = img;
             } else {
                 d.note_sep_mid = if img.is_some() { "orn".into() } else if d.note_sep_mid == "orn" { "none".into() } else { d.note_sep_mid.clone() };
@@ -3017,6 +3024,38 @@ mod library_page_tests {
         tok_pdf::PdfPrePressEngine::export_pdf_with_fonts(&lay.pages, &o, &b.engine.font_manager).unwrap();
     }
 
+    /// A half ornament: one only, at the line's free end, the line stopping
+    /// where it starts; mirrored at the left end, as drawn at the right one.
+    #[test]
+    fn note_separator_half_ornament() {
+        let mut b = book_with_note("שורה ראשונה של הספר עם הערה");
+        b.pkg.add_ornament_asset("ornaments/s.svg", SEP_ORN.as_bytes().to_vec());
+        b.meta.note_sep_side_orn = Some(LibImg { asset: "ornaments/s.svg".into(), w_px: 200, h_px: 50, opening: None, name: "s".into(), inset: None, inset_tb: None });
+        for (pos, flipped) in [("right", true), ("left", false)] {
+            let d = &mut b.meta.design;
+            (d.note_sep_line, d.note_sep_pos, d.note_rule_ratio, d.note_sep_ends, d.note_sep_orn_size) = ("single".into(), pos.into(), 0.4, "orn1".into(), 10.0);
+            b.sync_meta();
+            let lay = b.relayout_now();
+            let page = lay.pages.iter().find(|p| p.frames.iter().any(|f| f.flow_id == "notes")).unwrap();
+            let ends: Vec<_> = page.ornaments.iter().filter(|o| o.ornament_id == "notesep-orn").collect();
+            assert_eq!(ends.len(), 1, "{pos}: one ornament");
+            let o = ends[0];
+            assert_eq!(o.asset_path.as_deref().unwrap().starts_with("libflip/"), flipped, "{pos}");
+            assert!((o.rect.width - 40.0).abs() < 0.01, "10pt high, by its shape");
+            let line = page.ornaments.iter().find(|o| o.ornament_id == "notesep").expect("the line");
+            assert!(line.asset_path.as_deref().unwrap().contains("/none/none/"), "{:?}", line.asset_path);
+            let c = b.engine.content_rect_for_side(if page.page_index % 2 == 0 { tok_typeset::multi_flow::SpreadSide::Recto } else { tok_typeset::multi_flow::SpreadSide::Verso });
+            if flipped {
+                // From the right margin, the ornament at its left end.
+                assert!((line.rect.x + line.rect.width - (c.x + c.width)).abs() < 0.01);
+                assert!((o.rect.x + o.rect.width - line.rect.x).abs() < 0.5);
+            } else {
+                assert!((line.rect.x - c.x).abs() < 0.01);
+                assert!((line.rect.x + line.rect.width - o.rect.x).abs() < 0.5);
+            }
+        }
+    }
+
     /// One page for each kind of notes' separator, to look at by eye:
     /// `SEP_OUT=dir cargo test --lib note_separator_samples -- --ignored`
     /// (page-N.svg and samples.pdf).
@@ -3027,6 +3066,7 @@ mod library_page_tests {
         let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ornaments/keter-ornaments.json")).unwrap();
         let pack: crate::libpack::Pack = serde_json::from_slice(&bytes).unwrap();
         let div = pack.items.iter().find(|i| i.kind != "frame" && i.kind != "gate").unwrap();
+        let half = pack.items.iter().find(|i| i.kind == "half").unwrap_or(div);
         let small = pack.items.iter().filter(|i| i.kind != "frame" && i.kind != "gate").min_by(|a, b| {
             let (aw, ah) = crate::libpack::view_box(&a.svg);
             let (bw, bh) = crate::libpack::view_box(&b.svg);
@@ -3041,6 +3081,9 @@ mod library_page_tests {
             ("single", "center", 0.7, "text", "הערות וציונים", "none"),
             ("single", "center", 0.6, "orn", "", "none"),
             ("single", "center", 0.8, "none", "", "orn"),
+            ("single", "right", 0.3, "none", "", "orn1"),
+            ("none", "right", 0.2, "none", "", "orn1"),
+            ("single", "left", 0.35, "none", "", "orn1"),
             ("dotted", "center", 0.5, "three", "", "diamond"),
             ("none", "center", 0.5, "three", "", "none"),
         ];
@@ -3049,7 +3092,7 @@ mod library_page_tests {
         let mut font = None;
         for (n, (line, pos, ratio, mid, text, ends)) in kinds.iter().enumerate() {
             let mut b = book_with_note(&"ברכת המוציא לחם מן הארץ היא ברכה יותר מפורשת מברכת בורא פרי האדמה, ודברכת בורא פרי הגפן היא ברכה יותר כוללת. ".repeat(40));
-            for it in [div, small] {
+            for it in [div, small, half] {
                 b.pkg.add_ornament_asset(&format!("ornaments/{}.svg", it.id), it.svg.as_bytes().to_vec());
             }
             let lib = |it: &crate::libpack::PackItem| {
@@ -3060,7 +3103,7 @@ mod library_page_tests {
             (d.note_sep_line, d.note_sep_pos, d.note_rule_ratio) = (line.to_string(), pos.to_string(), *ratio);
             (d.note_sep_mid, d.note_sep_text, d.note_sep_ends) = (mid.to_string(), text.to_string(), ends.to_string());
             b.meta.note_sep_orn = Some(lib(div));
-            b.meta.note_sep_side_orn = Some(lib(small));
+            b.meta.note_sep_side_orn = Some(lib(if *ends == "orn1" { half } else { small }));
             b.sync_meta();
             let lay = b.relayout_now();
             let page = lay.pages.iter().find(|p| p.frames.iter().any(|f| f.flow_id == "notes")).unwrap().clone();
