@@ -2846,6 +2846,36 @@ mod library_page_tests {
         assert!(lay.pages.iter().all(|p| p.ornaments.iter().all(|o| !o.asset_path.as_deref().unwrap_or("").starts_with("lib/"))));
     }
 
+    /// The author's name right above a chapter heading goes with it to the
+    /// new page, instead of staying alone at the foot of the page before.
+    #[test]
+    fn author_over_chapter_heading_starts_its_page() {
+        for cols in [1u8, 2] {
+            let mut b = new_book("פרק א\nטקסט של הפרק הראשון\nרבי שמעון\nפרק ב\nטקסט של הפרק השני");
+            let author = b.meta.design.new_extra_head("שם הכותב", 1, "auth");
+            let aid = author.id.clone();
+            b.meta.design.extra_heads.push(crate::design::HeadStyle { chapter: false, ..author });
+            b.meta.design.columns = cols;
+            let body = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 5)).expect("text");
+            body.paragraphs[0].style_id = "h1".into();
+            body.paragraphs[2].style_id = aid.clone();
+            body.paragraphs[3].style_id = "h1".into();
+            let ids: Vec<_> = body.paragraphs.iter().map(|p| p.id).collect();
+            b.sync_meta();
+            let lay = b.relayout_now();
+            let page_of = |id| {
+                lay.pages
+                    .iter()
+                    .position(|p| p.frames.iter().flat_map(|f| f.lines.iter()).any(|l| l.paragraph_id == Some(id)))
+                    .expect("on a page")
+            };
+            let (first, auth, second) = (page_of(ids[1]), page_of(ids[2]), page_of(ids[3]));
+            assert_eq!(auth, second, "{cols} columns: the author is on the chapter's page");
+            assert!(auth > first, "{cols} columns: the chapter still starts a new page");
+            assert_eq!(page_of(ids[4]), second, "{cols} columns: no extra page between them");
+        }
+    }
+
     /// The chapter ornament's width and its space to the heading, set by hand.
     #[test]
     fn chapter_ornament_size_and_gap() {

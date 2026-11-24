@@ -612,6 +612,7 @@ fn prepare(doc: &mut DocumentRoot, meta: &UiMeta) {
             }
         }
     }
+    lead_chapters(doc, d);
     for (i, sec) in doc.sections.iter_mut().enumerate() {
         let pm: PartMeta = meta.parts.get(&sec.id.to_string()).cloned().unwrap_or_default();
         sec.column_count = Some(usize::from(pm.columns_in(d.columns)));
@@ -632,6 +633,53 @@ fn prepare(doc: &mut DocumentRoot, meta: &UiMeta) {
                 if meta.design.opens_chapter(&first.style_id) {
                     first.overrides = None;
                 }
+            }
+        }
+    }
+}
+
+/// Most headings a chapter heading takes with it to its new page.
+const MAX_CHAPTER_LEAD: usize = 3;
+
+/// The headings set right above a chapter heading, such as the author's name
+/// over the title of a חבורה: other heading styles, with text, that do not
+/// open a chapter themselves. Returns the index of the first of them (`i`
+/// itself when there are none).
+fn chapter_lead_start(pars: &[ParagraphNode], i: usize, d: &Design) -> usize {
+    let mut j = i;
+    while j > 0 && i - j < MAX_CHAPTER_LEAD {
+        let p = &pars[j - 1];
+        if heading_depth(&p.style_id).is_none() || d.opens_chapter(&p.style_id) || p.image.is_some() || p.text.trim().is_empty() {
+            break;
+        }
+        j -= 1;
+    }
+    j
+}
+
+/// A chapter that starts on a new page takes the headings right above its
+/// heading along: the new page starts at the first of them, and the heading
+/// itself no longer breaks the page, so the author's name is not left alone
+/// at the foot of the page before.
+fn lead_chapters(doc: &mut DocumentRoot, d: &Design) {
+    if !d.chapter_new_page {
+        return;
+    }
+    for sec in doc.sections.iter_mut() {
+        let Some(flow) = sec.main_flow_mut() else { continue };
+        let pars = &mut flow.paragraphs;
+        for i in 1..pars.len() {
+            if !d.opens_chapter(&pars[i].style_id) {
+                continue;
+            }
+            let j = chapter_lead_start(pars, i, d);
+            if j == i {
+                continue;
+            }
+            pars[i].style_patches.push(StylePatch { break_before: Some(PageBreakMode::Auto), ..Default::default() });
+            // The first paragraph of a part already starts a page.
+            if j > 0 {
+                force_break_before(&mut pars[j]);
             }
         }
     }
@@ -2221,6 +2269,18 @@ fn prepared(root: &DocumentRoot, meta: &UiMeta) -> DocumentRoot {
     doc
 }
 
+/// Whether the paragraph is the first of the headings a chapter heading
+/// takes along to its new page (`lead_chapters`).
+fn leads_chapter(root: &DocumentRoot, d: &Design, par: &ParagraphNode) -> bool {
+    let Some(pars) = root.sections.iter().filter_map(|s| s.main_flow()).map(|f| &f.paragraphs).find(|ps| ps.iter().any(|p| p.id == par.id)) else {
+        return false;
+    };
+    let Some(j) = pars.iter().position(|p| p.id == par.id) else { return false };
+    (j + 1..pars.len().min(j + 1 + MAX_CHAPTER_LEAD))
+        .find(|&i| d.opens_chapter(&pars[i].style_id))
+        .is_some_and(|i| chapter_lead_start(pars, i, d) == j)
+}
+
 fn find_par<'a>(doc: &'a DocumentRoot, id: &str) -> Option<&'a ParagraphNode> {
     doc.sections
         .iter()
@@ -2524,7 +2584,7 @@ fn page_ends_flow(root: &DocumentRoot, meta: &UiMeta, lay: &Layout, page: usize)
     }
     let first = next.frames.iter().filter(|f| f.frame_id.contains("_col_")).flat_map(|f| f.lines.iter()).find_map(|l| l.paragraph_id)?;
     let par = find_par(root, &first.to_string())?;
-    let forced = (meta.design.opens_chapter(&par.style_id) && meta.design.chapter_new_page)
+    let forced = (meta.design.chapter_new_page && (meta.design.opens_chapter(&par.style_id) || leads_chapter(root, &meta.design, par)))
         || par.overrides.as_ref().is_some_and(|o| o.page_break_mode == PageBreakMode::Page);
     forced.then_some(last)
 }
