@@ -2664,8 +2664,8 @@ mod library_page_tests {
         b.meta.cover.title = "שם הספר".into();
         b.meta.cover.author = "המחבר".into();
         b.meta.cover.place = "ירושלים".into();
-        b.meta.cover.frame = Some(LibImg { asset: "images/f.jpg".into(), w_px: 780, h_px: 1000, opening: Some([0.15, 0.15, 0.85, 0.85]), name: "f".into(), inset: None });
-        b.meta.cover.ornament = Some(LibImg { asset: "images/o.png".into(), w_px: 400, h_px: 80, opening: None, name: "o".into(), inset: None });
+        b.meta.cover.frame = Some(LibImg { asset: "images/f.jpg".into(), w_px: 780, h_px: 1000, opening: Some([0.15, 0.15, 0.85, 0.85]), name: "f".into(), inset: None, inset_tb: None });
+        b.meta.cover.ornament = Some(LibImg { asset: "images/o.png".into(), w_px: 400, h_px: 80, opening: None, name: "o".into(), inset: None, inset_tb: None });
         b.sync_meta();
         let lay = b.relayout_now();
         let cover_id = b.meta.parts.iter().find(|(_, m)| m.kind == "cover").map(|(k, _)| k.clone()).expect("a cover");
@@ -2687,6 +2687,35 @@ mod library_page_tests {
         assert!(n >= 3, "title, author and place ({n})");
     }
 
+    /// A gate from the program's library on the title page: drawn for the
+    /// page, and the lines kept below its head and above its foot.
+    #[test]
+    fn cover_in_a_library_gate() {
+        let mut b = new_book("שורה ראשונה");
+        b.meta.cover.title = "שם הספר".into();
+        b.meta.cover.author = "המחבר".into();
+        b.meta.cover.place = "ירושלים".into();
+        b.meta.cover.frame = Some(LibImg { asset: "ornaments/g.svg".into(), w_px: 700, h_px: 1000, opening: None, name: "g".into(), inset: Some(0.14), inset_tb: Some([0.34, 0.24]) });
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let cover_id = b.meta.parts.iter().find(|(_, m)| m.kind == "cover").map(|(k, _)| k.clone()).expect("a cover");
+        let first = b.root.sections.iter().position(|s| s.id.to_string() == cover_id).unwrap();
+        let page = lay.pages.iter().filter(|p| !p.is_blank).nth(first).expect("cover page");
+        let fr = page.ornaments.iter().find(|o| o.ornament_id == "libframe").expect("the gate").rect;
+        assert!(page.ornaments[0].asset_path.as_deref().is_some_and(|a| a.starts_with("libframe/ornaments/g.svg/")));
+        let k = fr.width.min(fr.height);
+        let (top, bottom) = (fr.y + 0.34 * k, fr.y + fr.height - 0.24 * k);
+        let mut n = 0;
+        for f in &page.frames {
+            for l in f.lines.iter().filter(|l| !l.glyphs.is_empty()) {
+                let y = f.rect.y + l.baseline_y;
+                n += 1;
+                assert!(y > top && y < bottom, "line at {y} outside {top}..{bottom}");
+            }
+        }
+        assert!(n >= 3, "title, author and place ({n})");
+    }
+
     /// Every chapter heading gets the ornament above it.
     #[test]
     fn ornament_at_each_chapter() {
@@ -2697,7 +2726,7 @@ mod library_page_tests {
         let body = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 4)).expect("text");
         body.paragraphs[0].style_id = "h1".into();
         body.paragraphs[2].style_id = "h1".into();
-        b.meta.chapter_orn = Some(LibImg { asset: "images/c.png".into(), w_px: 300, h_px: 60, opening: None, name: "c".into(), inset: None });
+        b.meta.chapter_orn = Some(LibImg { asset: "images/c.png".into(), w_px: 300, h_px: 60, opening: None, name: "c".into(), inset: None, inset_tb: None });
         b.sync_meta();
         let lay = b.relayout_now();
         let imgs: Vec<_> = lay.pages.iter().flat_map(|p| p.images.iter()).filter(|i| i.asset_path == "images/c.png").collect();
@@ -2712,7 +2741,7 @@ mod library_page_tests {
             let mut b = new_book("פרק א\nטקסט של הפרק הראשון");
             let body = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 2)).expect("text");
             body.paragraphs[0].style_id = "h1".into();
-            b.meta.chapter_orn = Some(LibImg { asset: "images/c.png".into(), w_px: 300, h_px: 60, opening: None, name: "c".into(), inset: None });
+            b.meta.chapter_orn = Some(LibImg { asset: "images/c.png".into(), w_px: 300, h_px: 60, opening: None, name: "c".into(), inset: None, inset_tb: None });
             b.meta.chapter_orn_pos = "after".into();
             b.meta.chapter_orn_size = size;
             b.meta.chapter_orn_gap = gap;
@@ -2746,9 +2775,9 @@ mod library_page_tests {
         let mut pm = PartMeta::for_kind("dedication");
         let mut tpl = crate::pagetpl::PageTpl::default();
         tpl.look = "img".into();
-        tpl.frame_img = Some(LibImg { asset: "images/f.jpg".into(), w_px: 780, h_px: 1000, opening: Some([0.2, 0.2, 0.8, 0.8]), name: "f".into(), inset: None });
+        tpl.frame_img = Some(LibImg { asset: "images/f.jpg".into(), w_px: 780, h_px: 1000, opening: Some([0.2, 0.2, 0.8, 0.8]), name: "f".into(), inset: None, inset_tb: None });
         tpl.ornament = "img".into();
-        tpl.orn_img = Some(LibImg { asset: "images/o.png".into(), w_px: 300, h_px: 300, opening: None, name: "o".into(), inset: None });
+        tpl.orn_img = Some(LibImg { asset: "images/o.png".into(), w_px: 300, h_px: 300, opening: None, name: "o".into(), inset: None, inset_tb: None });
         pm.page = Some(tpl);
         meta.parts = HashMap::from([(sec.id.to_string(), pm)]);
         root.sections = vec![sec];
@@ -2793,9 +2822,9 @@ mod library_page_tests {
         let mut pm = PartMeta::for_kind("dedication");
         let mut tpl = crate::pagetpl::PageTpl::default();
         tpl.look = "img".into();
-        tpl.frame_img = Some(LibImg { asset: "ornaments/f.svg".into(), w_px: 700, h_px: 1000, opening: Some([0.11, 0.08, 0.89, 0.92]), name: "f".into(), inset: Some(0.08) });
+        tpl.frame_img = Some(LibImg { asset: "ornaments/f.svg".into(), w_px: 700, h_px: 1000, opening: Some([0.11, 0.08, 0.89, 0.92]), name: "f".into(), inset: Some(0.08), inset_tb: None });
         tpl.ornament = "img".into();
-        tpl.orn_img = Some(LibImg { asset: "ornaments/o.svg".into(), w_px: 600, h_px: 60, opening: None, name: "o".into(), inset: None });
+        tpl.orn_img = Some(LibImg { asset: "ornaments/o.svg".into(), w_px: 600, h_px: 60, opening: None, name: "o".into(), inset: None, inset_tb: None });
         pm.page = Some(tpl);
         meta.parts = HashMap::from([(sec.id.to_string(), pm)]);
         root.sections = vec![sec];
@@ -2836,7 +2865,7 @@ mod library_page_tests {
             for (i, st) in [(0, "h1"), (2, "h2"), (4, "h1"), (6, "h1")] {
                 body.paragraphs[i].style_id = st.into();
             }
-            b.meta.chapter_end_orn = Some(LibImg { asset: "images/e.png".into(), w_px: 200, h_px: 100, opening: None, name: "e".into(), inset: None });
+            b.meta.chapter_end_orn = Some(LibImg { asset: "images/e.png".into(), w_px: 200, h_px: 100, opening: None, name: "e".into(), inset: None, inset_tb: None });
             b.meta.chapter_end_level = level;
             b.sync_meta();
             let lay = b.relayout_now();
@@ -2863,7 +2892,7 @@ mod library_page_tests {
             let last = body.paragraphs.len() - 2;
             body.paragraphs[last].style_id = "h1".into();
             b.pkg.add_ornament_asset("ornaments/d.svg", r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 60"><circle cx="300" cy="30" r="20" fill="#000000"/></svg>"##.as_bytes().to_vec());
-            b.meta.chapter_orn = Some(LibImg { asset: "ornaments/d.svg".into(), w_px: 600, h_px: 60, opening: None, name: "d".into(), inset: None });
+            b.meta.chapter_orn = Some(LibImg { asset: "ornaments/d.svg".into(), w_px: 600, h_px: 60, opening: None, name: "d".into(), inset: None, inset_tb: None });
             b.meta.chapter_orn_pos = pos.into();
             b.meta.chapter_orn_gap = 21.0;
             b.sync_meta();
@@ -2919,9 +2948,9 @@ mod library_page_tests {
             let mut pm = PartMeta::for_kind("dedication");
             let mut tpl = crate::pagetpl::PageTpl::new(if f.use_for == "לעילוי נשמת" { "ilui" } else { "hakdasha" });
             tpl.look = "img".into();
-            tpl.frame_img = Some(LibImg { asset: format!("ornaments/{}.svg", f.id), w_px: 700, h_px: 1000, opening: None, name: f.name.clone(), inset: Some(crate::libpack::frame_inner(&f.svg)) });
+            tpl.frame_img = Some(LibImg { asset: format!("ornaments/{}.svg", f.id), w_px: 700, h_px: 1000, opening: None, name: f.name.clone(), inset: Some(crate::libpack::frame_inner(&f.svg)), inset_tb: crate::libpack::gate_insets(&f.svg) });
             tpl.ornament = "img".into();
-            tpl.orn_img = Some(LibImg { asset: format!("ornaments/{}.svg", d.id), w_px: dw as u32, h_px: dh as u32, opening: None, name: d.name.clone(), inset: None });
+            tpl.orn_img = Some(LibImg { asset: format!("ornaments/{}.svg", d.id), w_px: dw as u32, h_px: dh as u32, opening: None, name: d.name.clone(), inset: None, inset_tb: None });
             pm.page = Some(tpl);
             meta.parts.insert(sec.id.to_string(), pm);
             root.sections.push(sec);
@@ -2933,5 +2962,34 @@ mod library_page_tests {
             ..Default::default()
         };
         std::fs::write(out, tok_pdf::PdfPrePressEngine::export_pdf_with_fonts(&lay.pages, &o, &b.engine.font_manager).unwrap()).unwrap();
+    }
+
+    /// A title page in each gate of the library, one PDF for each, to look at:
+    /// `GATE_PDF=dir cargo test --lib gates_sample_pdf -- --ignored`
+    #[test]
+    #[ignore]
+    fn gates_sample_pdf() {
+        let Ok(dir) = std::env::var("GATE_PDF") else { return };
+        let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ornaments/keter-ornaments.json")).unwrap();
+        let pack: crate::libpack::Pack = serde_json::from_slice(&bytes).unwrap();
+        for it in pack.items.iter().filter(|i| i.kind == "gate") {
+            let mut b = new_book("שורה");
+            b.meta.cover.title = "ספר שערי חכמה".into();
+            b.meta.cover.subtitle = "חידושים וביאורים על מסכת ברכות".into();
+            b.meta.cover.author = "מאת פלוני בן פלוני".into();
+            b.meta.cover.place = "ירושלים תשפ״ז".into();
+            let asset = format!("ornaments/{}.svg", it.id);
+            b.pkg.add_ornament_asset(&asset, it.svg.as_bytes().to_vec());
+            b.meta.cover.frame = Some(LibImg { asset, w_px: 700, h_px: 1000, opening: None, name: it.name.clone(), inset: Some(crate::libpack::frame_inner(&it.svg)), inset_tb: crate::libpack::gate_insets(&it.svg) });
+            b.sync_meta();
+            let lay = b.relayout_now();
+            let o = tok_pdf::PdfExportOptions {
+                draw_page_numbers: false,
+                ornament_assets: lay.pages.iter().flat_map(|p| p.ornaments.iter()).filter_map(|o| o.asset_path.clone()).filter_map(|a| crate::pagetpl::svg_for_book(&a, &b.pkg.assets).map(|s| (a, s))).collect(),
+                ..Default::default()
+            };
+            let first: Vec<_> = lay.pages.iter().take(1).cloned().collect();
+            std::fs::write(format!("{dir}/{}.pdf", it.id), tok_pdf::PdfPrePressEngine::export_pdf_with_fonts(&first, &o, &b.engine.font_manager).unwrap()).unwrap();
+        }
     }
 }

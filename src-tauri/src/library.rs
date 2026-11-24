@@ -286,6 +286,10 @@ pub struct LibImg {
     /// page's size, see `libpack::compose`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inset: Option<f32>,
+    /// A gate from the program's library: how far its head and its foot
+    /// reach in (top, bottom), as parts of the gate's short side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset_tb: Option<[f32; 2]>,
 }
 
 /// Puts a library picture into the open book (once, by its bytes) and says
@@ -326,7 +330,7 @@ pub fn library_use(path: String, st: State<'_, AppState>) -> Res<LibImg> {
     if !b.pkg.assets.contains_key(&asset) {
         b.pkg.add_image_asset(&asset, bytes);
     }
-    Ok(LibImg { asset, w_px: img.width(), h_px: img.height(), opening: o, name: pretty(Path::new(&path)), inset: None })
+    Ok(LibImg { asset, w_px: img.width(), h_px: img.height(), opening: o, name: pretty(Path::new(&path)), inset: None, inset_tb: None })
 }
 
 #[cfg(test)]

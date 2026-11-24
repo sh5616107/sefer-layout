@@ -164,8 +164,19 @@ pub fn view_box(svg: &str) -> (f32, f32) {
     }
 }
 
+/// A frame recipe, or a gate (a title page's frame, see `compose_gate`).
 pub fn is_frame(svg: &str) -> bool {
-    root_attr(svg, "data-keter-frame") == Some("1")
+    root_attr(svg, "data-keter-frame") == Some("1") || is_gate(svg)
+}
+
+pub fn is_gate(svg: &str) -> bool {
+    root_attr(svg, "data-keter-gate") == Some("1")
+}
+
+/// A gate's head and foot: how far in from the top and from the bottom the
+/// text may come, as parts of the gate's short side.
+pub fn gate_insets(svg: &str) -> Option<[f32; 2]> {
+    is_gate(svg).then(|| [num_attr(svg, "data-inner-top") / 1000.0, num_attr(svg, "data-inner-bottom") / 1000.0])
 }
 
 /// The inside of a group `<g id="...">`, nested groups and all.
@@ -215,6 +226,9 @@ pub fn frame_inner(svg: &str) -> f32 {
 /// Builds a frame recipe for a box `w` x `h` (any unit) as a plain SVG. The
 /// recipe's units are a thousandth of the box's short side.
 pub fn compose(src: &str, w: f32, h: f32) -> String {
+    if is_gate(src) {
+        return compose_gate(src, w, h);
+    }
     let k = w.min(h).max(1.0) / 1000.0;
     let (bw, bh) = (w / k, h / k);
     let c = num_attr(src, "data-corner");
@@ -274,6 +288,26 @@ pub fn compose(src: &str, w: f32, h: f32) -> String {
     format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {} {}" preserveAspectRatio="none">{out}</svg>"#, f(bw), f(bh))
 }
 
+/// A gate for a box `w` x `h`: drawn for a page 1000 wide and `data-h` high,
+/// its head and foot keep their shape and the columns between them are
+/// stretched to the box's height (scripts/ornaments/frame.mjs, `gate`).
+fn compose_gate(src: &str, w: f32, h: f32) -> String {
+    let k = w.min(h).max(1.0) / 1000.0;
+    let (bw, bh) = (w / k, h / k);
+    let nh = match num_attr(src, "data-h") {
+        v if v > 0.0 => v,
+        _ => 1414.0,
+    };
+    let (a, ft) = (num_attr(src, "data-head"), num_attr(src, "data-foot"));
+    let sx = bw / 1000.0;
+    let sy = (bh - ft - a) / (nh - ft - a).max(1.0);
+    let g = |m: String, body: &str| format!(r#"<g transform="matrix({m})">{body}</g>"#);
+    let mut out = g(format!("{} 0 0 {} 0 {}", f(sx), f(sy), f(a * (1.0 - sy))), group(src, "col"));
+    out += &g(format!("{} 0 0 1 0 0", f(sx)), group(src, "head"));
+    out += &g(format!("{} 0 0 1 0 {}", f(sx), f(bh - nh)), group(src, "foot"));
+    format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {} {}" preserveAspectRatio="none">{out}</svg>"#, f(bw), f(bh))
+}
+
 fn svg_data_url(svg: &str) -> String {
     crate::svg::data_url_typed("image/svg+xml", svg.as_bytes())
 }
@@ -283,6 +317,7 @@ fn folder_name(kind: &str) -> &'static str {
         "divider" => "מתחת לכותרת",
         "end" => "סוף חבורה",
         "frame" => "מסגרות",
+        "gate" => "שערים",
         _ => "עיטורים",
     }
 }
@@ -293,11 +328,9 @@ pub fn items(data: &Path) -> Vec<LibItem> {
     p.items
         .iter()
         .map(|it| {
-            let frame = it.kind == "frame" && is_frame(&it.svg);
+            let frame = (it.kind == "frame" || it.kind == "gate") && is_frame(&it.svg);
             let (w, h, thumb, opening) = if frame {
-                let i = frame_inner(&it.svg) * NOMINAL.0.min(NOMINAL.1);
-                let o = [i / NOMINAL.0, i / NOMINAL.1, 1.0 - i / NOMINAL.0, 1.0 - i / NOMINAL.1];
-                (NOMINAL.0, NOMINAL.1, svg_data_url(&compose(&it.svg, NOMINAL.0, NOMINAL.1)), Some(o))
+                (NOMINAL.0, NOMINAL.1, svg_data_url(&compose(&it.svg, NOMINAL.0, NOMINAL.1)), Some(nominal_opening(&it.svg)))
             } else {
                 let (w, h) = view_box(&it.svg);
                 (w, h, svg_data_url(&it.svg), None)
@@ -337,11 +370,16 @@ pub fn take(data: &Path, id: &str, pkg: &mut tok_storage::package::TokPackage) -
     let frame = is_frame(&it.svg);
     let (w, h) = if frame { NOMINAL } else { view_box(&it.svg) };
     let inset = frame.then(|| frame_inner(&it.svg));
-    let opening = inset.map(|i| {
-        let i = i * NOMINAL.0.min(NOMINAL.1);
-        [i / NOMINAL.0, i / NOMINAL.1, 1.0 - i / NOMINAL.0, 1.0 - i / NOMINAL.1]
-    });
-    Ok(LibImg { asset, w_px: w.round() as u32, h_px: h.round() as u32, opening, name: it.name.clone(), inset })
+    let opening = frame.then(|| nominal_opening(&it.svg));
+    Ok(LibImg { asset, w_px: w.round() as u32, h_px: h.round() as u32, opening, name: it.name.clone(), inset, inset_tb: gate_insets(&it.svg) })
+}
+
+/// A frame's (or gate's) empty middle at its nominal size, as parts of it.
+fn nominal_opening(svg: &str) -> [f32; 4] {
+    let k = NOMINAL.0.min(NOMINAL.1);
+    let i = frame_inner(svg) * k;
+    let [t, b] = gate_insets(svg).map_or([i, i], |[t, b]| [t * k, b * k]);
+    [i / NOMINAL.0, t / NOMINAL.1, 1.0 - i / NOMINAL.0, 1.0 - b / NOMINAL.1]
 }
 
 /// Whether a book asset is a drawing from this library.
@@ -370,6 +408,20 @@ mod tests {
     }
 
     #[test]
+    fn gates_keep_head_and_foot() {
+        const GATE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1300" data-keter-gate="1" data-h="1300" data-head="300" data-foot="200" data-inner="120" data-inner-top="320" data-inner-bottom="220"><g id="col"><rect x="40" y="300" width="60" height="800" fill="#000000"/></g><g id="head"><circle cx="500" cy="100" r="40" fill="#000000"/></g><g id="foot"><circle cx="500" cy="1200" r="30" fill="#000000"/></g></svg>"##;
+        assert!(is_frame(GATE) && is_gate(GATE) && !is_gate(FRAME));
+        assert_eq!(gate_insets(GATE), Some([0.32, 0.22]));
+        // A taller page: the head stays, the foot moves down, the columns stretch.
+        let s = compose(GATE, 100.0, 160.0);
+        assert_eq!(view_box(&s), (1000.0, 1600.0));
+        assert!(s.contains(r#"matrix(1 0 0 1 0 0)"><circle cx="500" cy="100""#), "{s}");
+        assert!(s.contains(r#"matrix(1 0 0 1 0 300)"><circle cx="500" cy="1200""#), "{s}");
+        // (1600 - 200 - 300) / (1300 - 200 - 300) = 1.375
+        assert!(s.contains(r#"matrix(1 0 0 1.38 0 -112.5)"><rect"#), "{s}");
+    }
+
+    #[test]
     fn nested_groups() {
         let s = r#"<svg viewBox="0 0 10 10"><g id="corner"><g transform="x"><rect/></g><circle/></g><g id="edge"></g></svg>"#;
         assert_eq!(group(s, "corner"), r#"<g transform="x"><rect/></g><circle/>"#);
@@ -394,7 +446,7 @@ mod tests {
         let p = parse(&bytes).expect("the library reads");
         assert!(p.items.len() >= 40);
         for it in &p.items {
-            let svg = if it.kind == "frame" { compose(&it.svg, 400.0, 600.0) } else { it.svg.clone() };
+            let svg = if it.kind == "frame" || it.kind == "gate" { compose(&it.svg, 400.0, 600.0) } else { it.svg.clone() };
             let mut c = pdf_writer::Content::new();
             let n = tok_pdf::SvgVectorCompiler::compile_into_content(
                 &svg,

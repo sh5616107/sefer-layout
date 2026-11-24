@@ -11,10 +11,10 @@ export interface LibItem {
   path: string; name: string; folder: string; kind: "frame" | "ornament";
   w: number; h: number; opening: [number, number, number, number] | null; thumb: string;
   /** From the program's own library: its kind there, and what a frame suits. */
-  pack?: boolean; cat?: "divider" | "end" | "frame"; use_for?: string;
+  pack?: boolean; cat?: "divider" | "end" | "frame" | "gate"; use_for?: string;
 }
 /** A library picture as the book keeps it. */
-export interface LibImg { asset: string; w_px: number; h_px: number; opening: [number, number, number, number] | null; name: string; inset?: number }
+export interface LibImg { asset: string; w_px: number; h_px: number; opening: [number, number, number, number] | null; name: string; inset?: number; inset_tb?: [number, number] }
 interface PackStatus { installed: boolean; name: string; version: string; count: number; license: string }
 
 let scanned: { dir: string | null; items: LibItem[]; pack: LibItem[] } | null = null;
@@ -31,7 +31,7 @@ async function scan(progress: (done: number, total: number) => void): Promise<{ 
   }
 }
 
-type Cat = "divider" | "end" | "frame" | "all";
+type Cat = "divider" | "end" | "frame" | "gate" | "all";
 
 /** Opens the library to choose a frame or an ornament; resolves with the
  * picture put into the book, or null. */
@@ -101,7 +101,11 @@ export function openLibrary(want: "frame" | "ornament" | "all", browse = false):
     function drawKinds() {
       if (source === "pack") {
         const opts: [Cat, string][] =
-          want === "frame" ? [] : want === "ornament" ? [["divider", "מתחת לכותרת"], ["end", "סוף חבורה"], ["all", "הכול"]] : [["divider", "מתחת לכותרת"], ["end", "סוף חבורה"], ["frame", "מסגרות"], ["all", "הכול"]];
+          want === "frame"
+            ? [["frame", "מסגרות"], ["gate", "שערים"]]
+            : want === "ornament"
+              ? [["divider", "מתחת לכותרת"], ["end", "סוף חבורה"], ["all", "הכול"]]
+              : [["divider", "מתחת לכותרת"], ["end", "סוף חבורה"], ["frame", "מסגרות"], ["gate", "שערים"], ["all", "הכול"]];
         kinds.hidden = !opts.length;
         kinds.replaceChildren(...opts.map(([v, t]) => h("button", { class: cat === v ? "on" : "", text: t, onclick: () => { cat = v; drawKinds(); draw(); } })));
       } else {
@@ -147,8 +151,8 @@ export function openLibrary(want: "frame" | "ornament" | "all", browse = false):
         { class: "empty-state lib-welcome" },
         h("div", { class: "lib-welcome-art", html: WELCOME_ART }),
         h("p", { class: "strong", text: "ספריית העיטורים של כתר הספר" }),
-        h("p", { class: "muted", text: "עיטורים מתחת לכותרות, עיטורים לסוף כל חבורה, ומסגרות לדף הקדשה ולעילוי נשמת. הכול צויר במיוחד לתוכנה, כקווים חדים שנראים טוב בכל גודל, ומותר להשתמש בהם בכל ספר בלי חשש לזכויות יוצרים." }),
-        h("p", { class: "muted small", text: "ההורדה קטנה (כ-120 ק״ב) ונעשית פעם אחת." }),
+        h("p", { class: "muted", text: "עיטורים מתחת לכותרות, עיטורים לסוף כל חבורה, מסגרות לדף הקדשה ולעילוי נשמת, ושערים מפוארים לעמוד השער. הכול צויר במיוחד לתוכנה, כקווים חדים שנראים טוב בכל גודל, ומותר להשתמש בהם בכל ספר בלי חשש לזכויות יוצרים." }),
+        h("p", { class: "muted small", text: "ההורדה קטנה (פחות ממגה־בייט) ונעשית פעם אחת." }),
         h("div", { class: "row center" }, dl, h("button", { class: "link small", text: "ייבוא מקובץ", onclick: () => void getPack("import") })),
       );
     }
@@ -158,7 +162,7 @@ export function openLibrary(want: "frame" | "ornament" | "all", browse = false):
       return h(
         "button",
         {
-          class: "lib-item" + (wide ? " wide" : "") + (it.cat === "frame" ? " tall" : ""),
+          class: "lib-item" + (wide ? " wide" : "") + (it.cat === "frame" || it.cat === "gate" ? " tall" : ""),
           title: it.pack ? `${it.folder} / ${it.name}${it.use_for ? `\nמתאימה ל${it.use_for}` : ""}` : `${it.folder ? it.folder + " / " : ""}${it.name}\n${it.w}×${it.h} פיקסלים`,
           onclick: async (e: Event) => {
             const b = e.currentTarget as HTMLButtonElement;
@@ -191,7 +195,8 @@ export function openLibrary(want: "frame" | "ornament" | "all", browse = false):
           return;
         }
         bar.hidden = false;
-        const allowed = (it: LibItem) => (want === "frame" ? it.cat === "frame" : want === "ornament" ? it.cat !== "frame" : true);
+        const isFrame = (it: LibItem) => it.cat === "frame" || it.cat === "gate";
+        const allowed = (it: LibItem) => (want === "frame" ? isFrame(it) : want === "ornament" ? !isFrame(it) : true);
         const items = all.filter((it) => allowed(it) && (cat === "all" || it.cat === cat) && (!query || it.name.includes(query) || (it.use_for ?? "").includes(query)));
         grid.replaceChildren(...items.map(card));
         status.textContent = `${items.length} מתוך ${all.filter(allowed).length}`;
@@ -304,7 +309,9 @@ function useMenu(anchor: HTMLElement, it: LibItem, close: () => void) {
   const setCover = (patch: object) => mutate(call("set_cover", { cover: { ...S.st!.cover, ...patch } }));
   const page = part?.page;
   menu(anchor, [
-    { label: "מסגרת לשער", onClick: run((img) => setCover({ frame: img }), "המסגרת נוספה לשער") },
+    it.cat === "gate"
+      ? { label: "שער לעמוד השער של הספר", onClick: run((img) => setCover({ frame: img }), "השער נוסף לעמוד השער") }
+      : { label: "מסגרת לשער", onClick: run((img) => setCover({ frame: img }), "המסגרת נוספה לשער") },
     { label: "עיטור בשער, מתחת לשם הספר", onClick: run((img) => setCover({ ornament: img }), "העיטור נוסף לשער") },
     {
       label: "עיטור בפתיחת כל פרק",
