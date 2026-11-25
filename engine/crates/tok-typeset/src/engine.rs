@@ -1658,10 +1658,23 @@ impl TypesettingEngine {
             });
 
             let style = doc.paragraph_styles.iter().find(|s| s.id == p.style_id);
-            let style_forces_odd = style.is_some_and(|s| {
-                s.force_odd_page || s.break_before == tok_core::overrides::PageBreakMode::OddPage
-            });
+            // The paragraph's own patches can lift its style's break.
+            let break_before = if p.style_patches.is_empty() {
+                style.map(|s| s.break_before).unwrap_or_default()
+            } else {
+                p.effective_style(&doc.paragraph_styles).break_before
+            };
+            let style_forces_odd = style.is_some_and(|s| s.force_odd_page)
+                || break_before == tok_core::overrides::PageBreakMode::OddPage;
 
+            let force_even_before = p.has_forced_even_page_break_before()
+                || break_before == tok_core::overrides::PageBreakMode::EvenPage
+                || (is_new_section
+                    && p_idx == 0
+                    && sec_idx > 0
+                    && sec.is_some_and(|s| {
+                        s.page_break_mode == tok_core::overrides::PageBreakMode::EvenPage
+                    }));
             let force_odd_before = p.has_forced_odd_page_break_before()
                 || style_forces_odd
                 || (is_new_section && p_idx == 0 && sec_idx > 0 && sec_starts_on_odd);
@@ -1730,6 +1743,7 @@ impl TypesettingEngine {
                         .as_ref()
                         .is_some_and(|o| o.keep_lines_together),
                     force_odd_page_break_before: line_forces_odd,
+                    force_even_page_break_before: l_idx == 0 && force_even_before,
                 });
             }
             prev_space_after = space_after;
@@ -1988,7 +2002,14 @@ impl TypesettingEngine {
                         if i == 0 && sec_starts_odd {
                             force_odd = true;
                         }
-                        let mut break_before = if p.has_forced_page_break_before() {
+                        let mut break_before = if let Some(m) = p
+                            .overrides
+                            .as_ref()
+                            .map(|o| o.page_break_mode)
+                            .filter(|m| *m != tok_core::overrides::PageBreakMode::Auto)
+                        {
+                            m
+                        } else if p.has_forced_page_break_before() {
                             tok_core::overrides::PageBreakMode::Page
                         } else {
                             style.break_before
@@ -2446,10 +2467,23 @@ impl TypesettingEngine {
             });
 
             let style = doc.paragraph_styles.iter().find(|s| s.id == p.style_id);
-            let style_forces_odd = style.is_some_and(|s| {
-                s.force_odd_page || s.break_before == tok_core::overrides::PageBreakMode::OddPage
-            });
+            // The paragraph's own patches can lift its style's break.
+            let break_before = if p.style_patches.is_empty() {
+                style.map(|s| s.break_before).unwrap_or_default()
+            } else {
+                p.effective_style(&doc.paragraph_styles).break_before
+            };
+            let style_forces_odd = style.is_some_and(|s| s.force_odd_page)
+                || break_before == tok_core::overrides::PageBreakMode::OddPage;
 
+            let force_even_before = p.has_forced_even_page_break_before()
+                || break_before == tok_core::overrides::PageBreakMode::EvenPage
+                || (is_new_section
+                    && p_idx == 0
+                    && sec_idx > 0
+                    && sec.is_some_and(|s| {
+                        s.page_break_mode == tok_core::overrides::PageBreakMode::EvenPage
+                    }));
             let force_odd_before = p.has_forced_odd_page_break_before()
                 || style_forces_odd
                 || (is_new_section && p_idx == 0 && sec_idx > 0 && sec_starts_on_odd);
@@ -2518,6 +2552,7 @@ impl TypesettingEngine {
                         .as_ref()
                         .is_some_and(|o| o.keep_lines_together),
                     force_odd_page_break_before: line_forces_odd,
+                    force_even_page_break_before: l_idx == 0 && force_even_before,
                 });
             }
             prev_space_after = space_after;

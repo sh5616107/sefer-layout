@@ -99,3 +99,9 @@
 ## תמונות ועיטורים מתחת לטקסט
 
 `tok-pdf/src/pdf_engine.rs`: תמונות (`p_box.images`) ועיטורים וקטוריים (`p_box.ornaments`) נכתבים לעמוד לפני הטקסט, ולא אחריו. כך מסגרת סרוקה עם רקע לבן (JPEG) לא מכסה את השורות שבתוכה, והתצוגה (`src-tauri/src/svg.rs`) וה-PDF מסודרים באותו סדר.
+
+## פתיחה בעמוד זוגי
+
+- `tok-typeset/src/page_break.rs`: נוסף שדה `force_even_page_break_before` ל-`PaginationLineInput`. כשהוא דלוק והעמוד הבא אי־זוגי, נוסף עמוד ריק, כמו בפתיחה בעמוד אי־זוגי.
+- `tok-typeset/src/engine.rs`: בעימוד בטור אחד, `break_before` של סגנון (אחרי התיקונים של הפסקה עצמה) מסוג `OddPage` או `EvenPage`, ו-`page_break_mode` של חלק מסוג `EvenPage`, נשמרים. בעימוד בטורים, `page_break_mode` שנקבע על הפסקה עצמה גובר על הסגנון.
+- `tok-core/src/model.rs`: `has_forced_even_page_break_before`.

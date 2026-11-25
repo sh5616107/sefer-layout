@@ -41,7 +41,7 @@ export interface Design {
   body_font: string; body_size: number; leading: number; indent: number; para_space: number; align: string;
   head_font: string; head_sizes: number[]; head_space_before: number[]; head_space_after: number[]; head_align: string;
   head_fonts: string[]; head_aligns: string[]; head_bold: boolean[]; head_span: boolean[];
-  chapter_new_page: boolean; columns: number; gutter_mm: number; column_rule: boolean;
+  chapter_new_page: boolean; chapter_side?: string; columns: number; gutter_mm: number; column_rule: boolean;
   opening: string; opening_scope: string; opening_size: number; last_line_center: boolean; dropcap_lines: number; dropcap_words: number;
   /** Numbers before the paragraphs of the running text: "off" | "hebrew" | "digits"; written "dot" | "paren" | "plain"; counted again at every "chapter" | "heading" | never ("book"). */
   par_numbers: string; par_number_form: string; par_number_restart: string; par_number_bold: boolean;

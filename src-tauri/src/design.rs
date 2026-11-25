@@ -40,6 +40,9 @@ pub struct Design {
     /// Heading levels that span all the columns of the page.
     pub head_span: Vec<bool>,
     pub chapter_new_page: bool,
+    /// Which side of the spread a chapter that starts a new page opens on:
+    /// "" any page, "left" or "right" (a blank page is added when needed).
+    pub chapter_side: String,
     // Columns for body parts
     pub columns: u8,
     /// Space between columns, in millimetres.
@@ -301,6 +304,7 @@ impl Design {
             head_bold: Vec::new(),
             head_span: vec![true, false, false, false],
             chapter_new_page: true,
+            chapter_side: String::new(),
             columns: 1,
             gutter_mm: 5.0,
             column_rule: false,
@@ -505,7 +509,7 @@ impl Design {
                 h.column_span = tok_core::styles::ColumnSpanMode::SpanAllColumns;
             }
             if i == 0 && self.chapter_new_page {
-                h.break_before = PageBreakMode::Page;
+                h.break_before = self.chapter_break();
             }
             styles.push(h);
         }
@@ -534,7 +538,7 @@ impl Design {
                 ..level
             };
             if e.chapter && self.chapter_new_page {
-                h.break_before = PageBreakMode::Page;
+                h.break_before = self.chapter_break();
             }
             styles.push(h);
         }
@@ -660,6 +664,19 @@ impl Design {
 
     /// Whether paragraphs of this style open a chapter: heading 1, and the
     /// user's heading styles marked so.
+    /// The page break before a chapter that starts a new page, by the side
+    /// it opens on. Bound on the right, odd pages are the left-hand ones.
+    pub fn chapter_break(&self) -> PageBreakMode {
+        let left_odd = self.binding_right;
+        match self.chapter_side.as_str() {
+            "left" if left_odd => PageBreakMode::OddPage,
+            "left" => PageBreakMode::EvenPage,
+            "right" if left_odd => PageBreakMode::EvenPage,
+            "right" => PageBreakMode::OddPage,
+            _ => PageBreakMode::Page,
+        }
+    }
+
     pub fn opens_chapter(&self, style: &str) -> bool {
         style == "h1" || self.extra_head(style).is_some_and(|e| e.chapter)
     }
