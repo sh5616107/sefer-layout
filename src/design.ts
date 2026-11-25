@@ -382,6 +382,7 @@ function stepRunning(b: HTMLElement) {
   if (d.header_on) {
     b.append(
       toggle("קו מפריד בין הכותרת לטקסט", d.header_rule, (v) => setD({ header_rule: v }, "קו כותרת", true)),
+      toggle("קו מילוי בין הכותרת למספר העמוד", d.header_leader, (v) => setD({ header_leader: v }, "קו מילוי בכותרת עליונה", true)),
       headPreview(),
     );
     // Ready-made arrangements: one click sets both sides.
@@ -1211,6 +1212,7 @@ const GROUPS: [string, string, Field[]][] = [
     { k: "header_verso", label: "בעמוד שמאלי", t: "select", opts: HEAD_KINDS },
     { k: "header_left_tpl", label: "תבנית לעמוד שמאלי", t: "text" },
     { k: "header_rule", label: "קו מתחת לכותרת", t: "bool" },
+    { k: "header_leader", label: "קו מילוי בין הכותרת למספר העמוד", t: "bool" },
     { k: "folio", label: "מיקום מספר העמוד", t: "select", opts: [["outer", "חיצוני"], ["center", "מרכז"], ["inner", "פנימי"], ["none", "בלי"]] },
     { k: "folio_bottom", label: "מספר העמוד בתחתית", t: "bool" },
     { k: "folio_marks", label: "גרש וגרשיים במספרי העמודים (י״ב)", t: "bool" },

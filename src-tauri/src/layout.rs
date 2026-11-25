@@ -1907,6 +1907,16 @@ fn add_headers(
                     m = one_line(&middle, &small);
                 }
             }
+            // With a leader line between them, the outer places go to the
+            // edges, leaving the line all the room in between.
+            if d.header_leader {
+                if r.is_some() {
+                    cr = lim_r - wr / 2.0;
+                }
+                if l.is_some() {
+                    cl = lim_l + wl / 2.0;
+                }
+            }
             let mut made: Vec<TextFrameBox> = Vec::new();
             if let Some((f, w)) = r {
                 made.push(place(f, w, cr));
@@ -1959,6 +1969,9 @@ fn add_headers(
                 head_bottom = head_bottom.max(f.rect.y + f.rect.height);
                 frames.push(f);
             }
+        }
+        if show_header && has_head && d.header_leader {
+            pages[i].column_rules.extend(leader_rules(&frames, content.x, content.x + content.width));
         }
         pages[i].frames.extend(frames);
         if show_header && d.header_rule && has_head {
@@ -2034,6 +2047,40 @@ fn align_toc_lines(pages: &mut [PageLayoutBox], meta: &UiMeta, page_part: &[Stri
             }
         }
     }
+}
+
+/// The running head's leader: a line on its baseline across each stretch of
+/// the text area its parts (and a folio set beside them) leave empty.
+fn leader_rules(frames: &[TextFrameBox], left: f32, right: f32) -> Vec<(f32, f32, f32, f32)> {
+    const GAP: f32 = 4.0;
+    let mut ink: Vec<(f32, f32)> = Vec::new();
+    let mut base = f32::MIN;
+    for f in frames {
+        for l in &f.lines {
+            let mut ext: Option<(f32, f32)> = None;
+            for g in l.glyphs.iter().filter(|g| !g.character.is_some_and(char::is_whitespace)) {
+                let (a, z) = (f.rect.x + g.x, f.rect.x + g.x + g.width);
+                ext = Some(ext.map_or((a, z), |(x, y)| (x.min(a), y.max(z))));
+            }
+            if let Some(e) = ext {
+                ink.push(e);
+                base = base.max(f.rect.y + l.baseline_y);
+            }
+        }
+    }
+    if ink.is_empty() {
+        return Vec::new();
+    }
+    ink.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out = Vec::new();
+    let mut from = left - GAP;
+    for (a, z) in ink.into_iter().chain(std::iter::once((right + GAP, right + GAP))) {
+        if a - from >= 2.0 * GAP + 8.0 {
+            out.push((from + GAP, base, a - GAP, base));
+        }
+        from = from.max(z);
+    }
+    out
 }
 
 fn engine_bottom(page_h: f32, content: PhysicalRect) -> f32 {

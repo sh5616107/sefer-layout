@@ -116,6 +116,9 @@ pub struct Design {
     pub header_recto: String,
     pub header_verso: String,
     pub header_rule: bool,
+    /// A thin line on the running head's baseline, filling the space between
+    /// its parts: the head and the folio, or the places of a template.
+    pub header_leader: bool,
     /// Running head templates for "custom" (right-hand page, left-hand page):
     /// free text with {ספר} {מחבר} {חלק} {פרק} {סעיף}; *words* are set
     /// larger and bold.
@@ -344,6 +347,7 @@ impl Design {
             header_recto: "chapter".into(),
             header_verso: "book".into(),
             header_rule: true,
+            header_leader: false,
             header_right_tpl: String::new(),
             header_left_tpl: String::new(),
             header_size: 0.0,

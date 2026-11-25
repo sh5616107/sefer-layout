@@ -3549,4 +3549,76 @@ mod toc_style_tests {
         // And what the design panel is given, to look at it in a browser.
         let _ = std::fs::write(format!("{out}.json"), serde_json::to_string(&structure_of(&b)).unwrap());
     }
+
+    /// A running head with a leader: the chapter by the outer edge, the
+    /// folio by the binding, a line between them.
+    fn header_leader_book() -> Book {
+        let body = "טקסט ארוך של הסימן שממלא את העמוד. ".repeat(400);
+        let inp: NewBookIn = serde_json::from_value(serde_json::json!({
+            "title": "שם הספר", "author": "המחבר", "kind": "iyun", "size": "17x24",
+            "custom_w": null, "custom_h": null,
+            "text": format!("הברכה על מאכלים שנשתנו\n{body}"),
+            "docx": null, "docx_map": null
+        }))
+        .unwrap();
+        let mut b = build_new_book(&inp, tok_typeset::font::FontManager::default(), None);
+        let flow = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 2 && f.paragraphs[0].text.contains("מאכלים"))).expect("text");
+        flow.paragraphs[0].style_id = "h1".into();
+        let d = &mut b.meta.design;
+        d.header_on = true;
+        d.header_recto = "chapter".into();
+        d.header_verso = "chapter".into();
+        d.header_align = "outer".into();
+        d.header_rule = false;
+        d.folio = "inner".into();
+        d.folio_bottom = false;
+        d.header_leader = true;
+        b.sync_meta();
+        b
+    }
+
+    #[test]
+    fn running_head_leader_fills_to_the_folio() {
+        let mut b = header_leader_book();
+        let lay = b.relayout_now();
+        let mut seen = 0;
+        for p in &lay.pages {
+            let heads: Vec<_> = p.frames.iter().filter(|f| f.flow_id == "header").collect();
+            if heads.len() < 2 {
+                continue;
+            }
+            let top = heads.iter().map(|f| f.rect.y + f.rect.height).fold(f32::MIN, f32::max);
+            let rules: Vec<_> = p.column_rules.iter().filter(|r| r.1 <= top && (r.1 - r.3).abs() < 0.01).collect();
+            assert_eq!(rules.len(), 1, "one line between head and folio: {rules:?}");
+            let r = rules[0];
+            // The line reaches from one text to the other.
+            let ink = |f: &tok_typeset::geometry::TextFrameBox| f.lines[0].horizontal_extent();
+            let mut ends: Vec<(f32, f32)> = heads.iter().map(|f| { let (a, z) = ink(f); (f.rect.x + a, f.rect.x + z) }).collect();
+            ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert!((r.0 - (ends[0].1 + 4.0)).abs() < 1.0 && (r.2 - (ends[1].0 - 4.0)).abs() < 1.0, "{r:?} {ends:?}");
+            seen += 1;
+        }
+        assert!(seen >= 2, "pages with a running head: {seen}");
+        // Off: no line.
+        b.meta.design.header_leader = false;
+        b.sync_meta();
+        let lay = b.relayout_now();
+        assert!(lay.pages.iter().all(|p| p.column_rules.iter().all(|r| r.1 > 60.0)));
+    }
+
+    /// HEADER_SVG=/path/out.svg cargo test header_leader_preview -- --ignored
+    #[test]
+    #[ignore]
+    fn header_leader_preview() {
+        let mut b = header_leader_book();
+        b.meta.design.body_font = "David Libre".into();
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let mut cache = crate::svg::GlyphCache::default();
+        let out = std::env::var("HEADER_SVG").unwrap_or_else(|_| "/tmp/header".into());
+        let with_head: Vec<_> = lay.pages.iter().filter(|p| p.frames.iter().filter(|f| f.flow_id == "header").count() >= 2).take(2).collect();
+        for (k, p) in with_head.iter().enumerate() {
+            std::fs::write(format!("{out}-{k}.svg"), crate::svg::page_svg(p, &b.engine.font_manager, &mut cache, &HashMap::new())).unwrap();
+        }
+    }
 }
