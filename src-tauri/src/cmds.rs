@@ -3621,4 +3621,24 @@ mod toc_style_tests {
             std::fs::write(format!("{out}-{k}.svg"), crate::svg::page_svg(p, &b.engine.font_manager, &mut cache, &HashMap::new())).unwrap();
         }
     }
+
+    #[test]
+    fn bold_running_head_is_set_bold() {
+        let mut b = header_leader_book();
+        b.meta.design.body_font = "Frank Ruhl Libre".into();
+        let face = |b: &mut Book| -> String {
+            let lay = b.relayout_now();
+            let p = lay.pages.iter().find(|p| p.frames.iter().filter(|f| f.flow_id == "header").count() >= 2).expect("a running head");
+            let f = p.frames.iter().filter(|f| f.flow_id == "header").max_by(|a, b| a.rect.width.total_cmp(&b.rect.width)).unwrap();
+            let l = &f.lines[0];
+            l.font_of(&l.glyphs[0]).unwrap_or("").to_string()
+        };
+        b.meta.design.header_bold = false;
+        b.sync_meta();
+        let plain = face(&mut b);
+        b.meta.design.header_bold = true;
+        b.sync_meta();
+        let bold = face(&mut b);
+        assert_ne!(plain, bold, "the bold face: {plain} / {bold}");
+    }
 }

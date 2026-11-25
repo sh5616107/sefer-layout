@@ -382,15 +382,15 @@ function stepRunning(b: HTMLElement) {
   if (d.header_on) {
     b.append(
       toggle("קו מפריד בין הכותרת לטקסט", d.header_rule, (v) => setD({ header_rule: v }, "קו כותרת", true)),
-      toggle("קו מילוי בין הכותרת למספר העמוד", d.header_leader, (v) => setD({ header_leader: v }, "קו מילוי בכותרת עליונה", true)),
       headPreview(),
     );
     // Ready-made arrangements: one click sets both sides.
     const looks: [string, string, Partial<Design>][] = [
-      ["פרק וספר", "ימין: הפרק · שמאל: הספר", { header_recto: "chapter", header_verso: "book" }],
-      ["פרק בשני הצדדים", "אותה כותרת בכל עמוד", { header_recto: "chapter", header_verso: "chapter" }],
-      ["חוברת תורנית", "ימין: הכותב · שמאל: החבורה", { header_recto: "custom", header_right_tpl: " | {פרק} | ", header_verso: "custom", header_left_tpl: " | {ספר} | " }],
-      ["שם הספר סביב הענין", "חצי השם · הענין · חצי השם", { header_recto: "custom", header_right_tpl: "*{ספר:1}* | {פרק} | *{ספר:2}*", header_verso: "custom", header_left_tpl: "*{ספר:1}* | {פרק} | *{ספר:2}*" }],
+      ["פרק וספר", "ימין: הפרק · שמאל: הספר", { header_recto: "chapter", header_verso: "book", header_leader: false }],
+      ["פרק בשני הצדדים", "אותה כותרת בכל עמוד", { header_recto: "chapter", header_verso: "chapter", header_leader: false }],
+      ["חוברת תורנית", "ימין: הכותב · שמאל: החבורה", { header_recto: "custom", header_right_tpl: " | {פרק} | ", header_verso: "custom", header_left_tpl: " | {ספר} | ", header_leader: false }],
+      ["שם הספר סביב הענין", "חצי השם · הענין · חצי השם", { header_recto: "custom", header_right_tpl: "*{ספר:1}* | {פרק} | *{ספר:2}*", header_verso: "custom", header_left_tpl: "*{ספר:1}* | {פרק} | *{ספר:2}*", header_leader: false }],
+      ["כותרת וקו עד המספר", "הכותרת בצד החיצוני, קו, ומספר העמוד ליד הכריכה", { header_leader: true, header_align: "outer", folio: "inner", folio_bottom: false, header_rule: false }],
     ];
     const grid = h("div", { class: "cards two" });
     for (const [n, sub, patch] of looks) {
@@ -456,6 +456,11 @@ function headPreview(): HTMLElement {
       class: "hp-head" + (d.header_rule ? " rule" : "") + (slots ? " slots" : ""),
       style: slots ? { fontWeight: d.header_bold ? "700" : "400" } : { justifyContent: d.header_align === "center" || !d.header_align ? "center" : (d.header_align === "outer") === right ? "flex-start" : "flex-end", fontWeight: d.header_bold ? "700" : "400" },
     }, ...(slots ? (slots.length === 2 ? [slots[0], "", slots[1]] : slots.slice(0, 3)).map(piece) : [piece(text)]));
+    // The leader: a line across the room the head leaves (up to the folio).
+    if (d.header_leader && !slots && text.trim()) {
+      const lead = h("span", { class: "hp-lead" });
+      if (head.style.justifyContent === "flex-end") head.prepend(lead); else head.append(lead);
+    }
     const folio = d.folio === "none" ? null : h("span", { class: `hp-folio ${folioSide}`, text: n });
     return h("div", { class: "hp-page" }, d.folio_bottom ? null : folio, head, h("div", { class: "hp-body" }), d.folio_bottom ? folio : null);
   };

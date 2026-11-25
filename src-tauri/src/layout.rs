@@ -1650,7 +1650,9 @@ fn small_frame_spans(
     let mut node = ParagraphNode::new(FractionalIndex::initial(), &style.id, text);
     node.spans = spans.to_vec();
     node.style_patches.push(StylePatch { alignment: Some(align), ..Default::default() });
-    let mut lines = engine.typeset_paragraph_with_font(&node, &style.font_family, rect.width, style.font_size_pt, rect.height - 2.0);
+    // The face of the style's weight: a bold running head is set bold.
+    let face = engine.font_manager.face_for(&style.font_family, style.font_weight);
+    let mut lines = engine.typeset_paragraph_with_font(&node, &face, rect.width, style.font_size_pt, rect.height - 2.0);
     if lines.is_empty() {
         return None;
     }
@@ -1673,9 +1675,10 @@ fn small_frame(
     }
     let mut node = ParagraphNode::new(FractionalIndex::initial(), &style.id, text);
     node.style_patches.push(StylePatch { alignment: Some(align), ..Default::default() });
+    let face = engine.font_manager.face_for(&style.font_family, style.font_weight);
     let lines = engine.typeset_paragraph_with_font(
         &node,
-        &style.font_family,
+        &face,
         rect.width,
         style.font_size_pt,
         style.line_height_pt,
