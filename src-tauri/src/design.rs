@@ -39,10 +39,6 @@ pub struct Design {
     pub head_bold: Vec<bool>,
     /// Heading levels that span all the columns of the page.
     pub head_span: Vec<bool>,
-    /// Per heading level: "line" sets the heading flush right, its last word
-    /// (or what follows a `|`) flush left, and a line between the two;
-    /// "" (or missing) sets the heading as usual.
-    pub head_leaders: Vec<String>,
     pub chapter_new_page: bool,
     /// Which side of the spread a chapter that starts a new page opens on:
     /// "" any page, "left" or "right" (a blank page is added when needed).
@@ -209,8 +205,6 @@ pub struct HeadStyle {
     pub space_before: f32,
     pub space_after: f32,
     pub span: bool,
-    /// As `Design::head_leaders`: "line" or "".
-    pub leader: String,
 }
 
 impl Default for HeadStyle {
@@ -227,7 +221,6 @@ impl Default for HeadStyle {
             space_before: 0.0,
             space_after: 0.0,
             span: false,
-            leader: String::new(),
         }
     }
 }
@@ -313,7 +306,6 @@ impl Design {
             head_aligns: Vec::new(),
             head_bold: Vec::new(),
             head_span: vec![true, false, false, false],
-            head_leaders: Vec::new(),
             chapter_new_page: true,
             chapter_side: String::new(),
             columns: 1,
@@ -670,19 +662,6 @@ impl Design {
     }
 
     /// The extra heading style with this id.
-    /// Whether headings of this style are set with a leader line and a label
-    /// at the far end (see `head_leaders`).
-    pub fn head_leader(&self, style: &str) -> bool {
-        let v = match self.extra_head(style) {
-            Some(e) => e.leader.as_str(),
-            None => match crate::book::heading_depth(style) {
-                Some(n) if style.len() == 2 => self.head_leaders.get(usize::from(n.clamp(1, 4) - 1)).map_or("", String::as_str),
-                _ => "",
-            },
-        };
-        v == "line"
-    }
-
     pub fn extra_head(&self, id: &str) -> Option<&HeadStyle> {
         self.extra_heads.iter().find(|e| e.id == id)
     }
@@ -797,7 +776,6 @@ impl Design {
                 space_before: s.space_before_pt,
                 space_after: s.space_after_pt,
                 span: s.column_span == tok_core::styles::ColumnSpanMode::SpanAllColumns,
-                leader: String::new(),
             });
             any = true;
         }
@@ -819,7 +797,6 @@ impl Design {
             space_before: self.head_space_before[i],
             space_after: self.head_space_after[i],
             span: self.head_span.get(i).copied().unwrap_or(i == 0),
-            leader: self.head_leaders.get(i).cloned().unwrap_or_default(),
         }
     }
 

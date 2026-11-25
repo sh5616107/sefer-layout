@@ -237,7 +237,7 @@ fn collect_headings(doc: &DocumentRoot, meta: &UiMeta) -> Vec<HeadingRef> {
                     id: p.id.to_string(),
                     part_id: sec.id.to_string(),
                     depth,
-                    text: if d.head_leader(&p.style_id) { leader_plain(&p.text) } else { p.text.trim().to_string() },
+                    text: p.text.trim().to_string(),
                     page: 0,
                     style: p.style_id.clone(),
                     toc,
@@ -976,7 +976,6 @@ fn layout_once(
     settle_drop_caps(&mut pages, usize::from(meta.design.dropcap_lines.clamp(2, 5)));
     let raw_gap: Vec<f32> = pages.iter().map(column_gap).collect();
     balance_columns(&mut pages, &meta.page_fill);
-    set_heading_leaders(&mut pages, &doc, meta);
     crate::pagetpl::add_frames(&mut pages, &page_part, meta, engine);
 
     let page_first_par: Vec<Option<String>> = pages
@@ -1034,87 +1033,6 @@ fn layout_once(
 /// its second word lands further in than the lines below it. Gives that space
 /// back its plain width and spreads the difference over the line's other
 /// spaces, so the second word lines up with the text under the window.
-/// Where a heading set with a leader splits: the byte offset of its
-/// separator (the last `|`, else the last space) and whether it is a `|`,
-/// which is not printed. `None` for a heading of one word.
-fn leader_split(text: &str) -> Option<(usize, bool)> {
-    if let Some(i) = text.rfind('|') {
-        return Some((i, true));
-    }
-    text.trim_end().rfind(' ').map(|i| (i, false))
-}
-
-/// What a heading set with a leader says in the table of contents and the
-/// running head: its words without the `|`.
-pub(crate) fn leader_plain(text: &str) -> String {
-    text.replace('|', " ").split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// A heading whose style asks for a leader is set across the whole column:
-/// the title flush right, its last word (or what follows a `|`, such as
-/// "סימן קלט") flush left, and a thin line between the two.
-fn set_heading_leaders(pages: &mut [PageLayoutBox], doc: &DocumentRoot, meta: &UiMeta) {
-    let d = &meta.design;
-    let splits: HashMap<NodeId, Option<(usize, bool)>> = doc
-        .sections
-        .iter()
-        .filter_map(|s| s.main_flow())
-        .flat_map(|f| f.paragraphs.iter())
-        .filter(|p| d.head_leader(&p.style_id))
-        .map(|p| (p.id, leader_split(&p.text)))
-        .collect();
-    if splits.is_empty() {
-        return;
-    }
-    let is_space = |g: &GlyphBox| g.character.is_some_and(char::is_whitespace);
-    const GAP: f32 = 4.0;
-    for p in pages.iter_mut() {
-        let mut rules = Vec::new();
-        for f in p.frames.iter_mut() {
-            for i in 0..f.lines.len() {
-                let Some(pid) = f.lines[i].paragraph_id else { continue };
-                let Some(split) = splits.get(&pid) else { continue };
-                // Only the heading's last line.
-                if f.lines[i + 1..].iter().any(|l| l.paragraph_id == Some(pid)) {
-                    continue;
-                }
-                let line = &mut f.lines[i];
-                let sep = split.map(|(at, pipe)| {
-                    if pipe {
-                        line.glyphs.retain(|g| g.cluster as usize != at);
-                    }
-                    at as u32
-                });
-                let is_label = |g: &GlyphBox| sep.is_some_and(|s| g.cluster > s);
-                let ink = |label: bool| {
-                    line.glyphs
-                        .iter()
-                        .filter(|g| !is_space(g) && is_label(g) == label)
-                        .fold(None, |acc: Option<(f32, f32)>, g| {
-                            let (l, r) = (g.x, g.x + g.width);
-                            Some(acc.map_or((l, r), |(a, b)| (a.min(l), b.max(r))))
-                        })
-                };
-                let Some((t_left, t_right)) = ink(false) else { continue };
-                let label = ink(true);
-                let width = f.rect.width;
-                let t_shift = width - t_right;
-                let l_shift = label.map_or(0.0, |(l, _)| -l);
-                for g in line.glyphs.iter_mut() {
-                    g.x += if is_label(g) { l_shift } else { t_shift };
-                }
-                let from = label.map_or(0.0, |(l, r)| r - l + GAP);
-                let to = t_left + t_shift - GAP;
-                if to - from >= 6.0 {
-                    let y = f.rect.y + line.baseline_y;
-                    rules.push((f.rect.x + from, y, f.rect.x + to, y));
-                }
-            }
-        }
-        p.column_rules.extend(rules);
-    }
-}
-
 fn align_window_lines(pages: &mut [PageLayoutBox], doc: &DocumentRoot) {
     let windows: HashSet<NodeId> = doc
         .sections
