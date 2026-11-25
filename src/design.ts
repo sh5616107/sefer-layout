@@ -390,7 +390,7 @@ function stepRunning(b: HTMLElement) {
       ["פרק בשני הצדדים", "אותה כותרת בכל עמוד", { header_recto: "chapter", header_verso: "chapter", header_leader: false }],
       ["חוברת תורנית", "ימין: הכותב · שמאל: החבורה", { header_recto: "custom", header_right_tpl: " | {פרק} | ", header_verso: "custom", header_left_tpl: " | {ספר} | ", header_leader: false }],
       ["שם הספר סביב הענין", "חצי השם · הענין · חצי השם", { header_recto: "custom", header_right_tpl: "*{ספר:1}* | {פרק} | *{ספר:2}*", header_verso: "custom", header_left_tpl: "*{ספר:1}* | {פרק} | *{ספר:2}*", header_leader: false }],
-      ["כותרת וקו עד המספר", "הכותרת בצד החיצוני, קו, ומספר העמוד ליד הכריכה", { header_leader: true, header_align: "outer", folio: "inner", folio_bottom: false, header_rule: false }],
+      ["כותרת וקו עד המספר", "הכותרת ליד הכריכה, קו, ומספר העמוד בצד החיצוני", { header_leader: true, header_align: "inner", folio: "outer", folio_bottom: false, header_rule: false }],
     ];
     const grid = h("div", { class: "cards two" });
     for (const [n, sub, patch] of looks) {
@@ -398,6 +398,7 @@ function stepRunning(b: HTMLElement) {
       grid.append(card(n, sub, sel, () => setD(patch, "סגנון כותרת עליונה", true)));
     }
     b.append(h("div", { class: "lbl", text: "סידור מוכן" }), grid);
+    if (d.header_leader) b.append(leaderOrnament());
     b.append(
       headSide("בעמוד ימני", "header_recto", "header_right_tpl"),
       headSide("בעמוד שמאלי", "header_verso", "header_left_tpl"),
@@ -436,6 +437,21 @@ function headValues(): Record<string, string> {
   };
 }
 
+/** The ornament at the ends of the running head's leader line, and its height. */
+function leaderOrnament(): HTMLElement {
+  const st = S.st!;
+  const d = D();
+  const set = async (img: LibImg | null) => {
+    await mutate(call("set_header_leader_ornament", { img }));
+    draw();
+  };
+  return h("div", { class: "lib-slots" },
+    libSlot("עיטור בקצות הקו", "ornament", st.header_leader_orn, (img) => set(img)),
+    h("div", { class: "muted small", text: "העיטור שבצד שמאל מוצג בהיפוך. חצאי העיטורים (בלשונית ״לקו ההערות״) מתחברים יפה לקו." }),
+    st.header_leader_orn ? slider("גובה העיטור", 4, 30, 1, d.header_leader_orn_size || 10, (v) => `${v} נק׳`, (v) => setD({ header_leader_orn_size: v }, "גודל עיטור בכותרת עליונה"), "נק׳") : null,
+  );
+}
+
 /** A small spread showing both running heads as they will read. */
 function headPreview(): HTMLElement {
   const d = D();
@@ -450,11 +466,14 @@ function headPreview(): HTMLElement {
   };
   const page = (right: boolean, kind: string, tpl: string, n: string) => {
     const folioSide = d.folio === "center" ? "center" : (d.folio === "outer") === right ? "right" : "left";
-    const text = textOf(kind, tpl);
+    // With a leader line the head is one piece by the binding (as the layout sets it).
+    const raw = textOf(kind, tpl);
+    const text = d.header_leader ? raw.split("|").map((x) => x.trim()).filter(Boolean).join(" ") : raw;
+    const align = d.header_leader && d.header_align !== "outer" ? "inner" : d.header_align;
     const slots = text.includes("|") ? text.split("|") : null;
     const head = h("div", {
       class: "hp-head" + (d.header_rule ? " rule" : "") + (slots ? " slots" : ""),
-      style: slots ? { fontWeight: d.header_bold ? "700" : "400" } : { justifyContent: d.header_align === "center" || !d.header_align ? "center" : (d.header_align === "outer") === right ? "flex-start" : "flex-end", fontWeight: d.header_bold ? "700" : "400" },
+      style: slots ? { fontWeight: d.header_bold ? "700" : "400" } : { justifyContent: align === "center" || !align ? "center" : (align === "outer") === right ? "flex-start" : "flex-end", fontWeight: d.header_bold ? "700" : "400" },
     }, ...(slots ? (slots.length === 2 ? [slots[0], "", slots[1]] : slots.slice(0, 3)).map(piece) : [piece(text)]));
     // The leader: a line across the room the head leaves (up to the folio).
     if (d.header_leader && !slots && text.trim()) {

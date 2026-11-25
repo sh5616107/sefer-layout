@@ -161,6 +161,7 @@ pub fn run() {
             cmds::set_chapter_end_ornament,
             cmds::set_chapter_ornament,
             cmds::set_note_sep_ornament,
+            cmds::set_header_leader_ornament,
             cmds::delete_empty_paragraphs,
             cmds::pages_content,
             cmds::delete_paragraphs,

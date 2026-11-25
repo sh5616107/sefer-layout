@@ -119,6 +119,8 @@ pub struct Design {
     /// A thin line on the running head's baseline, filling the space between
     /// its parts: the head and the folio, or the places of a template.
     pub header_leader: bool,
+    /// Height in points of the ornaments at the leader's ends (0: 10).
+    pub header_leader_orn_size: f32,
     /// Running head templates for "custom" (right-hand page, left-hand page):
     /// free text with {ספר} {מחבר} {חלק} {פרק} {סעיף}; *words* are set
     /// larger and bold.
@@ -348,6 +350,7 @@ impl Design {
             header_verso: "book".into(),
             header_rule: true,
             header_leader: false,
+            header_leader_orn_size: 0.0,
             header_right_tpl: String::new(),
             header_left_tpl: String::new(),
             header_size: 0.0,

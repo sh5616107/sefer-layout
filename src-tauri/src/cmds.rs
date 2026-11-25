@@ -540,6 +540,7 @@ pub struct Structure {
     chapter_end_size: f32,
     note_sep_orn: Option<crate::library::LibImg>,
     note_sep_side_orn: Option<crate::library::LibImg>,
+    header_leader_orn: Option<crate::library::LibImg>,
     toc_orn: Option<crate::library::LibImg>,
     toc_orn_size: f32,
     /// How every heading style shows in the table of contents, as set or
@@ -634,6 +635,7 @@ fn structure_of(b: &Book) -> Structure {
         chapter_end_size: b.meta.chapter_end_size,
         note_sep_orn: b.meta.note_sep_orn.clone(),
         note_sep_side_orn: b.meta.note_sep_side_orn.clone(),
+        header_leader_orn: b.meta.header_leader_orn.clone(),
         toc_orn: b.meta.toc_orn.clone(),
         toc_orn_size: b.meta.toc_orn_size,
         toc_styles: b.meta.design.head_style_ids().iter().map(|id| b.meta.design.toc_style(id)).collect(),
@@ -1571,6 +1573,19 @@ pub fn set_chapter_end_ornament(
             if let Some(s) = size {
                 meta.chapter_end_size = s.clamp(0.0, 100.0);
             }
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+/// The ornament at the ends of the running head's leader line (None takes it away).
+#[tauri::command]
+pub fn set_header_leader_ornament(img: Option<crate::library::LibImg>, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        b.edit("עיטור בקו הכותרת העליונה", |_, meta| {
+            meta.header_leader_orn = img;
         });
         Ok(())
     })?;
@@ -3568,9 +3583,9 @@ mod toc_style_tests {
         d.header_on = true;
         d.header_recto = "chapter".into();
         d.header_verso = "chapter".into();
-        d.header_align = "outer".into();
+        d.header_align = "inner".into();
         d.header_rule = false;
-        d.folio = "inner".into();
+        d.folio = "outer".into();
         d.folio_bottom = false;
         d.header_leader = true;
         b.sync_meta();
@@ -3611,14 +3626,27 @@ mod toc_style_tests {
     #[ignore]
     fn header_leader_preview() {
         let mut b = header_leader_book();
-        b.meta.design.body_font = "David Libre".into();
+        b.meta.design.body_font = "Frank Ruhl Libre".into();
+        b.meta.design.header_bold = true;
+        if let Ok(f) = std::env::var("HEADER_ORN") {
+            b.pkg.add_ornament_asset("ornaments/d.svg", std::fs::read(f).unwrap());
+            b.meta.header_leader_orn = Some(LibImg { asset: "ornaments/d.svg".into(), w_px: 161, h_px: 52, opening: None, name: "d".into(), inset: None, inset_tb: None });
+        }
         b.sync_meta();
         let lay = b.relayout_now();
         let mut cache = crate::svg::GlyphCache::default();
         let out = std::env::var("HEADER_SVG").unwrap_or_else(|_| "/tmp/header".into());
+        let mut assets: HashMap<String, Vec<u8>> = b.pkg.assets.clone();
+        for o in lay.pages.iter().flat_map(|p| p.ornaments.iter()) {
+            if let Some(a) = &o.asset_path {
+                if let Some(s) = crate::pagetpl::svg_for_book(a, &b.pkg.assets) {
+                    assets.insert(a.clone(), s.into_bytes());
+                }
+            }
+        }
         let with_head: Vec<_> = lay.pages.iter().filter(|p| p.frames.iter().filter(|f| f.flow_id == "header").count() >= 2).take(2).collect();
         for (k, p) in with_head.iter().enumerate() {
-            std::fs::write(format!("{out}-{k}.svg"), crate::svg::page_svg(p, &b.engine.font_manager, &mut cache, &HashMap::new())).unwrap();
+            std::fs::write(format!("{out}-{k}.svg"), crate::svg::page_svg(p, &b.engine.font_manager, &mut cache, &assets)).unwrap();
         }
     }
 
@@ -3640,5 +3668,40 @@ mod toc_style_tests {
         b.sync_meta();
         let bold = face(&mut b);
         assert_ne!(plain, bold, "the bold face: {plain} / {bold}");
+    }
+
+    #[test]
+    fn running_head_leader_never_centered_and_with_ornaments() {
+        let mut b = header_leader_book();
+        // A centered head and a template in places: with the leader, one
+        // piece by the binding all the same.
+        b.meta.design.header_align = "center".into();
+        b.meta.design.header_recto = "custom".into();
+        b.meta.design.header_right_tpl = " | {פרק} | ".into();
+        let svg = std::fs::read("../ornaments/svg/divider/calli-div-03.svg").unwrap();
+        b.pkg.add_ornament_asset("ornaments/d.svg", svg);
+        b.meta.header_leader_orn = Some(LibImg { asset: "ornaments/d.svg".into(), w_px: 600, h_px: 80, opening: None, name: "d".into(), inset: None, inset_tb: None });
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let mut seen = 0;
+        for p in &lay.pages {
+            let heads: Vec<_> = p.frames.iter().filter(|f| f.flow_id == "header").collect();
+            if heads.len() < 2 {
+                continue;
+            }
+            let top = heads.iter().map(|f| f.rect.y + f.rect.height).fold(f32::MIN, f32::max);
+            let rules: Vec<_> = p.column_rules.iter().filter(|r| r.1 <= top).collect();
+            assert_eq!(rules.len(), 1, "one line, not one on each side: {rules:?}");
+            let orns: Vec<_> = p.ornaments.iter().filter(|o| o.ornament_id == "header-leader-orn").collect();
+            assert_eq!(orns.len(), 2, "an ornament at each end");
+            assert!(orns.iter().any(|o| o.asset_path.as_deref() == Some("libflip/ornaments/d.svg")));
+            let r = rules[0];
+            for o in &orns {
+                let (a, z) = (o.rect.x, o.rect.x + o.rect.width);
+                assert!((a - r.2).abs() < 1.0 || (z - r.0).abs() < 1.0, "the line meets the ornaments: {r:?} {a}..{z}");
+            }
+            seen += 1;
+        }
+        assert!(seen >= 2);
     }
 }

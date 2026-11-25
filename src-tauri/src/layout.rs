@@ -1792,6 +1792,13 @@ fn add_headers(
         // *words* in a template: larger and bold.
         let head_big = d.header_big.clamp(1.0, 3.0);
         // A template in places: "right | middle | left" (or "right | left").
+        // With a leader line the head is one piece by the binding: the places
+        // of a template are set together.
+        let text = if d.header_leader && text.contains('|') {
+            text.split('|').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+        } else {
+            text
+        };
         let slots: Option<Vec<String>> = text.contains('|').then(|| text.split('|').map(|s| s.trim().to_string()).collect());
         let has_head = match &slots {
             Some(v) => v.iter().any(|s| !s.replace('*', "").trim().is_empty()),
@@ -1945,12 +1952,15 @@ fn add_headers(
             // Centered, or against the inner or outer edge, leaving room for
             // a folio on that side.
             let folio_room = if d.folio != "none" && !folio_label.is_empty() && folio_top { 60.0 } else { 0.0 };
-            let (rect, al) = match d.header_align.as_str() {
+            // A leader line runs from the head to the folio: the head is never
+            // in the middle, but by the binding.
+            let head_align = if d.header_leader && d.header_align != "outer" { "inner" } else { d.header_align.as_str() };
+            let (rect, al) = match head_align {
                 "inner" | "outer" => {
                     let w = content.width - folio_room - 4.0;
-                    let toward_right = (d.header_align == "outer") == outer_right;
+                    let toward_right = (head_align == "outer") == outer_right;
                     // The folio on the same edge: the head stands just inside it.
-                    let folio_same_side = d.folio == d.header_align;
+                    let folio_same_side = d.folio == head_align;
                     let shift = if folio_same_side { folio_room + 4.0 } else { 0.0 };
                     if toward_right {
                         (PhysicalRect::new(content.x + content.width - w - shift, band_top, w, h), TextAlignment::Right)
@@ -1974,7 +1984,35 @@ fn add_headers(
             }
         }
         if show_header && has_head && d.header_leader {
-            pages[i].column_rules.extend(leader_rules(&frames, content.x, content.x + content.width));
+            let orn = meta.header_leader_orn.as_ref();
+            let orn_h = if d.header_leader_orn_size > 0.0 { d.header_leader_orn_size.clamp(3.0, 40.0) } else { 10.0 };
+            let orn_w = |o: &crate::library::LibImg| if o.w_px > 0 && o.h_px > 0 { orn_h * o.w_px as f32 / o.h_px as f32 } else { orn_h };
+            for (x1, y, x2, _) in leader_rules(&frames, content.x, content.x + content.width) {
+                let Some(o) = orn else {
+                    pages[i].column_rules.push((x1, y, x2, y));
+                    continue;
+                };
+                // An ornament at each end of the line, the left one mirrored;
+                // the line between them.
+                let ow = orn_w(o);
+                if x2 - x1 < 2.0 * ow + 8.0 {
+                    pages[i].column_rules.push((x1, y, x2, y));
+                    continue;
+                }
+                let ink = tok_core::styles::Color::Rgb { r: 0.0, g: 0.0, b: 0.0 };
+                let mut put = |x: f32, flip: bool| {
+                    let r = PhysicalRect::new(x, y - orn_h / 2.0, ow, orn_h);
+                    if crate::libpack::is_vector(&o.asset) {
+                        let pre = if flip { crate::pagetpl::LIBFLIP } else { crate::pagetpl::LIB_PREFIX };
+                        pages[i].ornaments.push(PlacedOrnamentBox { ornament_id: "header-leader-orn".into(), asset_path: Some(format!("{pre}{}", o.asset)), rect: r, color: ink.clone() });
+                    } else {
+                        pages[i].images.push(crate::pagetpl::picture(o.asset.clone(), r, (o.w_px, o.h_px)));
+                    }
+                };
+                put(x2 - ow, false);
+                put(x1, true);
+                pages[i].column_rules.push((x1 + ow - 0.3, y, x2 - ow + 0.3, y));
+            }
         }
         pages[i].frames.extend(frames);
         if show_header && d.header_rule && has_head {
