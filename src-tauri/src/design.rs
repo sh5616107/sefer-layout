@@ -59,6 +59,16 @@ pub struct Design {
     pub last_line_center: bool,
     pub dropcap_lines: u8,
     pub dropcap_words: u8,
+    /// Numbers at the start of the paragraphs of the running text:
+    /// "off" | "hebrew" (א, ב... יא) | "digits" (1, 2, 3).
+    pub par_numbers: String,
+    /// How the number is written: "dot" (א.) | "paren" ((א)) | "plain" (א).
+    pub par_number_form: String,
+    /// Where the count starts again from one: "chapter" (every chapter
+    /// heading) | "heading" (every heading of any level) | "book" (never).
+    /// Every part of the book starts again too, unless "book".
+    pub par_number_restart: String,
+    pub par_number_bold: bool,
     // Footnotes
     pub note_size: f32,
     pub note_leading: f32,
@@ -304,6 +314,10 @@ impl Design {
             last_line_center: false,
             dropcap_lines: 2,
             dropcap_words: 1,
+            par_numbers: "off".into(),
+            par_number_form: "dot".into(),
+            par_number_restart: "chapter".into(),
+            par_number_bold: true,
             note_size: 9.0,
             note_leading: 11.5,
             note_marker: "digits".into(),

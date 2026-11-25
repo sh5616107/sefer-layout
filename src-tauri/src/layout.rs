@@ -408,6 +408,9 @@ fn apply_openings(doc: &mut DocumentRoot, meta: &UiMeta) {
     if d.opening == "off" {
         return;
     }
+    // A numbered paragraph starts with its number, so its first word cannot
+    // stand large in a window: it opens bold instead.
+    let window = d.opening == "window" && !numbers_paragraphs(d);
     for sec in doc.sections.iter_mut() {
         let kind = meta.parts.get(&sec.id.to_string()).map(|p| p.kind.clone()).unwrap_or_default();
         if matches!(kind.as_str(), "cover" | "toc" | "blank" | "copyright") {
@@ -419,9 +422,9 @@ fn apply_openings(doc: &mut DocumentRoot, meta: &UiMeta) {
             let is_heading = heading_depth(&p.style_id).is_some();
             let eligible = d.opening_scope == "all" || prev_heading;
             // A window needs a paragraph long enough to fill the lines beside it.
-            let long_enough = d.opening != "window" || p.text.chars().count() >= 24 * usize::from(d.dropcap_lines.clamp(2, 5));
+            let long_enough = !window || p.text.chars().count() >= 24 * usize::from(d.dropcap_lines.clamp(2, 5));
             if eligible && long_enough && p.style_id == "body" && !p.text.trim().is_empty() {
-                if d.opening == "window" {
+                if window {
                     p.style_id = "opening".into();
                 }
                 {
@@ -434,7 +437,7 @@ fn apply_openings(doc: &mut DocumentRoot, meta: &UiMeta) {
                             if in_word {
                                 words += 1;
                                 in_word = false;
-                                if words >= if d.opening == "window" { 1 } else { usize::from(d.dropcap_words.clamp(1, 3)) } {
+                                if words >= if window { 1 } else { usize::from(d.dropcap_words.clamp(1, 3)) } {
                                     break;
                                 }
                             }
@@ -459,6 +462,84 @@ fn apply_openings(doc: &mut DocumentRoot, meta: &UiMeta) {
                 }
             }
             prev_heading = is_heading;
+        }
+    }
+}
+
+/// The character style of the number set at the start of a numbered
+/// paragraph (see `number_paragraphs`).
+pub const PAR_NUM_STYLE: &str = "par-num";
+
+fn numbers_paragraphs(d: &Design) -> bool {
+    matches!(d.par_numbers.as_str(), "hebrew" | "digits")
+}
+
+/// A paragraph's number as it is printed: "א." "(א)" "א", or in digits.
+pub fn par_number_text(d: &Design, n: usize) -> String {
+    let num = if d.par_numbers == "digits" {
+        n.to_string()
+    } else {
+        tok_core::numbering::NumberingFormatter::format(
+            &tok_core::numbering::NumberingScheme::HebrewGematria(tok_core::numbering::GematriaPunctuation::PlainLetters),
+            n,
+        )
+    };
+    match d.par_number_form.as_str() {
+        "paren" => format!("({num})"),
+        "plain" => num,
+        _ => format!("{num}."),
+    }
+}
+
+/// Numbers the paragraphs of the running text (the body and appendix
+/// parts), counting again from one at every chapter, every heading or never,
+/// as the design says, and at every part unless the count runs through the
+/// book. A paragraph of plain text gets its number, and a space, before its
+/// first word; headings, quotes, pictures and empty paragraphs are skipped.
+fn number_paragraphs(doc: &mut DocumentRoot, meta: &UiMeta) {
+    let d = &meta.design;
+    if !numbers_paragraphs(d) {
+        return;
+    }
+    let mut n = 0usize;
+    for sec in doc.sections.iter_mut() {
+        let kind = meta.parts.get(&sec.id.to_string()).map(|p| p.kind.clone()).unwrap_or_else(|| "body".into());
+        if !matches!(kind.as_str(), "body" | "appendix") {
+            continue;
+        }
+        if d.par_number_restart != "book" {
+            n = 0;
+        }
+        let Some(flow) = sec.main_flow_mut() else { continue };
+        for p in flow.paragraphs.iter_mut() {
+            if heading_depth(&p.style_id).is_some() {
+                if d.par_number_restart == "heading" || (d.par_number_restart == "chapter" && d.opens_chapter(&p.style_id)) {
+                    n = 0;
+                }
+                continue;
+            }
+            if !matches!(p.style_id.as_str(), "body" | "opening") || p.image.is_some() || p.ornament.is_some() || p.text.trim().is_empty() {
+                continue;
+            }
+            n += 1;
+            let label = par_number_text(d, n);
+            let k = label.chars().count();
+            let len = k + 1 + p.text.chars().count();
+            let mut spans: Vec<tok_core::spans::TextSpan> = std::mem::take(&mut p.spans)
+                .into_iter()
+                .map(|s| tok_core::spans::TextSpan::new(s.start + k + 1, s.end + k + 1, s.format))
+                .collect();
+            spans.push(tok_core::spans::TextSpan::new(
+                0,
+                k,
+                tok_core::styles::CharacterFormat {
+                    character_style_id: Some(PAR_NUM_STYLE.into()),
+                    font_weight: d.par_number_bold.then_some(700),
+                    ..Default::default()
+                },
+            ));
+            p.text = format!("{label} {}", p.text);
+            p.spans = tok_core::spans::normalize_spans(spans, len);
         }
     }
 }
@@ -612,6 +693,7 @@ fn prepare(doc: &mut DocumentRoot, meta: &UiMeta) {
             }
         }
     }
+    number_paragraphs(doc, meta);
     lead_chapters(doc, d);
     for (i, sec) in doc.sections.iter_mut().enumerate() {
         let pm: PartMeta = meta.parts.get(&sec.id.to_string()).cloned().unwrap_or_default();
@@ -2276,7 +2358,7 @@ pub const SPACE_MAX: i8 = 3;
 pub const TIGHT_MAX: i8 = 5;
 
 /// The document as the engine sees it, to measure single paragraphs.
-fn prepared(root: &DocumentRoot, meta: &UiMeta) -> DocumentRoot {
+pub(crate) fn prepared(root: &DocumentRoot, meta: &UiMeta) -> DocumentRoot {
     let mut doc = root.clone();
     prepare(&mut doc, meta);
     let _ = prepare_footnotes(&mut doc, meta, None);
@@ -2807,7 +2889,12 @@ fn typeset_offsets(own: &str, set: &ParagraphNode, is_note: bool) -> Vec<usize> 
     marks.sort();
     let mut marks = marks.into_iter().peekable();
     let mut map = Vec::new();
-    let mut j = 0usize;
+    // A numbered paragraph starts with its number and a space.
+    let mut j = set
+        .spans
+        .iter()
+        .find(|s| s.start == 0 && s.format.character_style_id.as_deref() == Some(PAR_NUM_STYLE))
+        .map_or(0, |s| s.end + 1);
     for c in own.chars() {
         map.push(j);
         if c == FN_MARK {
