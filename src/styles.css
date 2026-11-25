@@ -632,3 +632,16 @@ body[data-mode="writing"] .w-center { background: var(--canvas); padding: 32px 1
 .head-item.dragging, .w-head.dragging { opacity: .4; }
 .head-item.drop-before, .w-head.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
 .head-item.drop-after, .w-head.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+/* Help that takes no room: a small (?) beside a setting, its bubble, and the guided tour. */
+.tip-q { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; padding: 0; margin-inline-start: 5px; vertical-align: 1px; border: 1px solid var(--line-strong); border-radius: 50%; background: transparent; color: var(--muted); font-size: 10px; font-weight: 600; line-height: 1; letter-spacing: 0; cursor: help; flex-shrink: 0; }
+.tip-q:hover, .tip-q[aria-expanded="true"] { border-color: var(--accent); color: var(--accent-deep); background: var(--accent-soft); }
+.chk > .tip-q { order: 1; margin-inline-start: -6px; margin-inline-end: auto; }
+.tip-pop { position: fixed; z-index: 90; max-width: 270px; padding: 8px 11px; background: var(--ink); color: #fff8ee; border-radius: var(--radius); font-size: 12.5px; font-weight: 400; line-height: 1.55; letter-spacing: 0; box-shadow: var(--shadow-md); animation: fade var(--fast) var(--ease); white-space: normal; }
+.tour-shade { position: fixed; inset: 0; z-index: 95; }
+.tour-shade.dim { background: rgba(58, 46, 34, .35); }
+.tour-ring { position: fixed; z-index: 96; pointer-events: none; border: 2px solid var(--accent); border-radius: var(--radius); box-shadow: 0 0 0 9999px rgba(58, 46, 34, .35); transition: left var(--slow) var(--ease), top var(--slow) var(--ease), width var(--slow) var(--ease), height var(--slow) var(--ease); }
+.tour-card { position: fixed; z-index: 97; width: 300px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 12px 14px 10px; box-shadow: var(--shadow-lg); transition: left var(--slow) var(--ease), top var(--slow) var(--ease); }
+.tour-card .para { margin: 8px 0 10px; font-size: 13px; }
+.tour-btn { border: 0; background: none; padding: 0; color: var(--muted); font-size: 12px; display: inline-flex; align-items: center; gap: 5px; }
+.tour-btn:hover { color: var(--accent-deep); }
+.tour-btn .tip-q { margin: 0; cursor: pointer; }
