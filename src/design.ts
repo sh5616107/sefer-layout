@@ -2,7 +2,7 @@ import { call, Design, FontInfo, HeadStyle, TocStyle } from "./api";
 import { coverForm } from "./editor";
 import { LibImg, libSlot, openLibrary } from "./library";
 import { hidePreview, showPreview } from "./pages";
-import { mutate, on, S } from "./state";
+import { emit, mutate, on, S } from "./state";
 import { icon } from "./icons";
 import { $, confirmBox, debounce, h, kindNames, MM_PER, unitLabel } from "./ui";
 
@@ -33,6 +33,7 @@ export function mountDesign() {
   // Scrolling the panel stops a pending preview and hides one that is showing.
   const onScroll = () => {
     lastScroll = performance.now();
+    placeMoved();
     clearTimeout(hoverTimer);
     previewSeq++;
     hidePreview();
@@ -50,6 +51,30 @@ export function mountDesign() {
   });
   draw();
 }
+
+/** Where the user stands in the panel, kept per book so a reopened book opens there. */
+export interface DesignPlace { view: "steps" | "settings"; step: string; open: string[]; scroll: number }
+
+export function designPlace(): DesignPlace {
+  return { view, step, open: [...open], scroll: panel?.scrollTop ?? 0 };
+}
+
+/** Puts the panel back where it was; with nothing saved, at the start. */
+export function restoreDesignPlace(p: Partial<DesignPlace> | null | undefined) {
+  view = p?.view === "settings" ? "settings" : "steps";
+  step = typeof p?.step === "string" && (p.step === "" || STEPS.some(([id]) => id === p.step)) ? p.step : "template";
+  open.clear();
+  for (const g of Array.isArray(p?.open) ? p!.open : ["page"]) open.add(g);
+  shownStep = step;
+  if (!panel) return;
+  draw();
+  const y = Number(p?.scroll) || 0;
+  panel.scrollTop = y;
+  // The panel may still be growing (thumbnails), so try once more after it settles.
+  requestAnimationFrame(() => (panel.scrollTop = y));
+}
+
+const placeMoved = () => emit("design-place");
 
 const D = (): Design => S.st!.design;
 
@@ -84,6 +109,7 @@ function draw() {
     view === "steps" ? stepsView() : settingsView(),
   );
   panel.scrollTop = keepScroll;
+  placeMoved();
 }
 
 // ------------------------------------------------------------- step by step
@@ -1274,7 +1300,11 @@ function settingsView(): HTMLElement {
     const shown = fields.filter((f) => !search || f.label.includes(search) || gname.includes(search));
     if (!shown.length) continue;
     const det = h("details", { class: "group", open: open.has(gid) || !!search }, h("summary", { text: gname }));
-    det.addEventListener("toggle", () => (det.open ? open.add(gid) : open.delete(gid)));
+    det.addEventListener("toggle", () => {
+      if (det.open) open.add(gid);
+      else open.delete(gid);
+      placeMoved();
+    });
     for (const f of shown) det.append(fieldRow(f, d, unit));
     root.append(det);
   }

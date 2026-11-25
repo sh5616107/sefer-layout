@@ -18,6 +18,7 @@ import { setIcon } from "./icons";
 import { mountSplitters } from "./resize";
 import { checkOnStartup } from "./update";
 import { browseLibrary } from "./library";
+import { rememberPlace, restoreCaret, restorePlace, wirePlace } from "./resume";
 
 let mounted = false;
 
@@ -65,16 +66,16 @@ async function enter() {
     mountSplitters();
     wireTopbar();
   }
-  S.current = 0;
-  S.fit = true;
+  wirePlace();
+  // Back to where the user stood in this book last time: page, part, design panel.
+  restorePlace();
   setMode(S.mode);
   drawChrome();
   drawNotices();
   emit("layout");
   emit("structure");
-  S.part = S.st!.parts.find((p) => p.kind === "body")?.id ?? S.st!.parts[0].id;
   emit("part");
-  void reloadEditor();
+  void reloadEditor().finally(restoreCaret);
 }
 
 function setMode(m: Mode) {
@@ -238,7 +239,7 @@ function bookInfo() {
 function fileMenu(anchor: HTMLElement) {
   menu(anchor, [
     { label: "ספר חדש…", onClick: () => newBookWizard() },
-    { label: "פתח ספר…", onClick: async () => { await saveNow(); await openBook(undefined); } },
+    { label: "פתח ספר…", onClick: async () => { rememberPlace(); await saveNow(); await openBook(undefined); } },
     { label: "שמור עותק בשם…", onClick: async () => { const p = await call<string | null>("save_copy"); if (p) toast("העותק נשמר"); } },
     { label: "", sep: true, onClick: () => {} },
     { label: "חיפוש והחלפה", hint: "Ctrl+H", onClick: () => findDialog() },
@@ -253,6 +254,7 @@ function fileMenu(anchor: HTMLElement) {
 }
 
 async function closeBook() {
+  rememberPlace();
   await saveNow();
   await call("close_book");
   S.st = null;
