@@ -513,6 +513,7 @@ body:not([data-mode="writing"]) .stage .page:not(.blank) { cursor: text; }
 .hp-page { position: relative; background: #fff; border: 1px solid var(--line-strong); aspect-ratio: 0.7; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; font-size: 9px; color: #222; }
 .hp-head { display: flex; align-items: baseline; padding: 0 22px 3px; min-height: 16px; white-space: nowrap; overflow: hidden; }
 .hp-head.rule { border-bottom: 1px solid #333; }
+.hp-lead { flex: 1; min-width: 12px; border-bottom: 1px solid #333; margin: 0 4px; align-self: center; }
 .hp-big { font-weight: 700; margin: 0 2px; }
 .hp-folio { position: absolute; top: 10px; font-size: 9px; }
 .hp-folio.right { right: 10px; } .hp-folio.left { left: 10px; } .hp-folio.center { left: 0; right: 0; text-align: center; top: auto; bottom: 8px; }
