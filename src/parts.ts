@@ -381,7 +381,8 @@ function partSettings(p: Part) {
     const c = h("input", { type: "checkbox", checked: v }) as HTMLInputElement;
     return { c, row: h("label", { class: "chk" }, c, label) };
   };
-  const odd = chk("מתחיל תמיד בעמוד ימני", p.start_odd);
+  // An odd page is a left-hand page in a book bound on the right.
+  const odd = chk((S.st?.design.binding_right ?? true) ? "מתחיל תמיד בעמוד שמאלי" : "מתחיל תמיד בעמוד ימני", p.start_odd);
   const toc = chk("נכלל בתוכן העניינים", p.in_toc);
   const hid = chk("הסתר זמנית (לא מעומד ולא מיוצא)", p.hidden);
   m.body.append(
