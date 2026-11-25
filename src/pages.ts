@@ -741,6 +741,7 @@ function textItems(spot: Spot, x: number, y: number, ro: boolean): Item[] {
   }
   out.push(
     { label: "תמונה אחרי הפסקה…", disabled: ro, onClick: at(() => editor.insertImage()) },
+    { label: "תוכן מקובץ Word אחרי הפסקה…", disabled: ro, onClick: at(() => editor.insertWord(undefined, id)) },
     SEP,
     info.pageBreak
       ? { label: "בטל את העמוד החדש לפני הפסקה", disabled: ro, onClick: async () => { await mutate(call("set_page_break", { partId: spot.part_id, parId: id, on: false })); await reloadSoon(); undoToast("הפסקה כבר לא מתחילה עמוד חדש"); } }

@@ -6,6 +6,7 @@ import { pageSvg } from "./pages";
 import { emit, goTo, labelRange, mutate, on, pageOf, S } from "./state";
 import { $, confirmBox, h, kindNames, menu, modal, toast, uniqueSvg } from "./ui";
 import { icon } from "./icons";
+import { headMenu, startHeadDrag } from "./headdrag";
 
 let list: HTMLElement;
 /** Parts whose whole list of headings is open. */
@@ -90,7 +91,7 @@ export function mountParts() {
             onClick: () => void addPart(k),
           })),
           { label: "", sep: true, onClick: () => {} },
-          { label: "חלק מקובץ Word…", hint: "בקרוב", disabled: true, onClick: () => {} },
+          { label: "חלק מקובץ Word…", disabled: !!S.st?.readonly, onClick: () => void addWordPart() },
         ]),
     }),
   );
@@ -104,6 +105,7 @@ export function mountParts() {
     h("button", { class: "tool", title: "הוספת הערת שוליים (Ctrl+Alt+F)", text: "הערה", onmousedown: keep, onclick: () => void insertFootnote() }),
     h("button", { class: "tool", title: "בחירת תו, ניקוד וטעמים", text: "תו", onmousedown: keep, onclick: () => openCharPicker() }),
     h("button", { class: "tool", title: "הוספת תמונה (PNG או JPEG) אחרי הפסקה שבה הסמן", text: "תמונה", onmousedown: keep, onclick: () => void editor.insertImage() }),
+    h("button", { class: "tool", title: "הוספת תוכן מקובץ Word (אחד או כמה) אחרי הפסקה שבה הסמן, עם הכותרות והערות השוליים", text: "Word", onmousedown: keep, onclick: () => void editor.insertWord() }),
     h("button", { class: "tool", title: "חיפוש והחלפה (Ctrl+H)", "aria-label": "חיפוש והחלפה", onclick: () => emit("find") }, icon("search", 16)),
     h("span", { class: "sep" }),
     h("button", { class: "tool", title: "הורד שורה מהפסקה: צמצום קל של הריווח בפסקה הזאת בלבד", text: "−שורה", onmousedown: keep, onclick: () => void fitPar(-1) }),
@@ -195,6 +197,15 @@ function hasPage(id: string): boolean {
   return !!S.lay?.pages.some((p) => p.part_id === id && !p.blank);
 }
 
+/** A new part after the selected one, filled from Word files. */
+async function addWordPart() {
+  const paths = await call<string[] | null>("pick_files", { title: "חלק חדש מקובץ Word (אפשר כמה קבצים יחד)", exts: ["docx", "txt"] });
+  if (!paths?.length) return;
+  const id = await mutate(call<string>("add_part_docx", { after: S.part, paths }));
+  selectPart(id);
+  toast("נוסף חלק חדש מהקובץ. אפשר לשנות את סוג החלק ואת שמו בהגדרות החלק.", { action: "בטל", onAction: () => emit("undo-request") });
+}
+
 async function addPart(kind: string) {
   const id = await mutate(call<string>("add_part", { kind, after: S.part }));
   selectPart(id);
@@ -262,10 +273,18 @@ function partItem(p: Part): HTMLElement {
     const shown = all ? p.headings : p.headings.slice(0, 8);
     for (const x of shown) {
       const pg = S.lay?.headings.find((y) => y.id === x.id)?.page;
+      const i = p.headings.indexOf(x);
       hs.append(
         h(
           "li",
-          { style: { paddingInlineStart: `${(x.depth - 1) * 12}px` } },
+          {
+            class: "head-item",
+            dataset: { head: x.id },
+            title: "גרור כדי להזיז את הכותרת עם כל התוכן שלה",
+            style: { paddingInlineStart: `${(x.depth - 1) * 12}px` },
+            onpointerdown: (e: PointerEvent) => startHeadDrag(e, e.currentTarget as HTMLElement, () => [...hs.querySelectorAll<HTMLElement>(".head-item")], p, x.id),
+            oncontextmenu: (e: MouseEvent) => headMenu(e, p, i),
+          },
           h(
             "button",
             {

@@ -156,7 +156,7 @@ const SIZES: [string, string][] = [
   ["custom", "מותאם"],
 ];
 
-export function newBookWizard(wordFirst = false, droppedPath?: string) {
+export function newBookWizard(wordFirst = false, dropped: string[] = []) {
   const m = modal("ספר חדש", { width: 920 });
   const st = {
     title: "",
@@ -165,9 +165,10 @@ export function newBookWizard(wordFirst = false, droppedPath?: string) {
     size: "17x24",
     w: 170,
     h: 240,
-    source: (wordFirst || droppedPath ? "word" : "paste") as "word" | "paste",
+    source: (wordFirst || dropped.length ? "word" : "paste") as "word" | "paste",
     text: "",
-    docx: droppedPath ?? "",
+    /** The Word files, in the order they go into the book. */
+    files: [] as string[],
     map: [] as string[],
     preview: null as DocxPreview | null,
     heads: [] as ImpHead[],
@@ -236,10 +237,11 @@ export function newBookWizard(wordFirst = false, droppedPath?: string) {
       h(
         "div",
         { class: "row" },
-        h("button", { class: "pill", text: st.docx ? "בחר קובץ אחר…" : "בחר קובץ Word…", onclick: pickWord }),
-        h("span", { class: "muted ellipsis", text: st.docx ? st.docx.split("\\").pop() : "אפשר גם לגרור קובץ לחלון" }),
+        h("button", { class: "pill", text: st.files.length ? "הוסף עוד קבצים…" : "בחר קבצי Word…", onclick: pickWord }),
+        h("span", { class: "muted ellipsis", text: st.files.length ? (st.files.length > 1 ? `${st.files.length} קבצים, לפי הסדר הזה` : "אפשר להוסיף עוד קבצים, והם ייכנסו לפי הסדר") : "אפשר לבחור כמה קבצים יחד, או לגרור אותם לחלון" }),
       ),
     );
+    if (st.files.length) srcBody.append(filesList());
     if (st.preview) {
       const p = st.preview;
       const tbl = h("div", { class: "map" });
@@ -291,10 +293,17 @@ export function newBookWizard(wordFirst = false, droppedPath?: string) {
   };
   // A choice above can change how the file splits into parts: read it again.
   const reloadPreview = async () => {
-    if (!st.docx) return;
+    if (!st.files.length) {
+      st.preview = null;
+      st.heads = [];
+      st.map = [];
+      drawSource();
+      refreshPreview();
+      return;
+    }
     try {
       const prevKinds = new Map(st.preview?.chapters.map((c, i) => [c.title, st.map[i]]) ?? []);
-      st.preview = await call<DocxPreview>("docx_preview", { path: st.docx, heads: st.heads });
+      st.preview = await call<DocxPreview>("docx_preview", { paths: st.files, heads: st.heads });
       st.heads = st.preview.heads;
       st.map = st.preview.chapters.map((c) => prevKinds.get(c.title) ?? c.kind);
     } catch (e) {
@@ -304,22 +313,45 @@ export function newBookWizard(wordFirst = false, droppedPath?: string) {
     refreshPreview();
   };
 
-  const pickWord = async () => {
-    const p = await call<string | null>("pick_file", { title: "בחר קובץ Word", exts: ["docx", "txt"] });
-    if (p) await setDocx(p);
+  // The chosen files, in order: each can move up or down or come out.
+  const fileName = (p: string) => p.split(/[\\/]/).pop()!;
+  const filesList = () => {
+    const box = h("ol", { class: "map files-list" });
+    st.files.forEach((f, i) => {
+      const move = (d: number) => {
+        const j = i + d;
+        [st.files[i], st.files[j]] = [st.files[j], st.files[i]];
+        void reloadPreview();
+      };
+      box.append(
+        h("li", { class: "map-row" },
+          h("span", { class: "muted small", text: `${i + 1}.` }),
+          h("span", { class: "ellipsis", text: fileName(f), title: f }),
+          h("button", { class: "icon", title: "הקדם", "aria-label": `הקדם את ${fileName(f)}`, text: "↑", disabled: i === 0, onclick: () => move(-1) }),
+          h("button", { class: "icon", title: "אחר", "aria-label": `אחר את ${fileName(f)}`, text: "↓", disabled: i === st.files.length - 1, onclick: () => move(1) }),
+          h("button", { class: "icon", title: "הסר מהרשימה", "aria-label": `הסר את ${fileName(f)}`, text: "×", onclick: () => { st.files.splice(i, 1); void reloadPreview(); } }),
+        ),
+      );
+    });
+    return box;
   };
-  const setDocx = async (p: string) => {
-    st.docx = p;
+
+  const pickWord = async () => {
+    const ps = await call<string[] | null>("pick_files", { title: "בחר קבצי Word (אפשר כמה יחד)", exts: ["docx", "txt"] });
+    if (ps?.length) await addFiles(ps);
+  };
+  const addFiles = async (ps: string[]) => {
+    const before = st.files.slice();
+    for (const p of ps) if (!st.files.includes(p)) st.files.push(p);
     try {
-      st.preview = await call<DocxPreview>("docx_preview", { path: p, heads: null });
-      st.map = st.preview.chapters.map((c) => c.kind);
+      const prevKinds = new Map(st.preview?.chapters.map((c, i) => [c.title, st.map[i]]) ?? []);
+      st.preview = await call<DocxPreview>("docx_preview", { paths: st.files, heads: st.heads.length ? st.heads : null });
+      st.map = st.preview.chapters.map((c) => prevKinds.get(c.title) ?? c.kind);
       st.heads = st.preview.heads;
-      if (!title.value) title.value = p.split("\\").pop()!.replace(/\.[^.]+$/, "");
+      if (!title.value) title.value = fileName(st.files[0]).replace(/\.[^.]+$/, "");
       st.title = title.value;
     } catch (e) {
-      st.preview = null;
-      st.heads = [];
-      st.docx = "";
+      st.files = before;
       toast((e as Error).message, { error: true });
     }
     drawSource();
@@ -334,9 +366,10 @@ export function newBookWizard(wordFirst = false, droppedPath?: string) {
     custom_w: Number(wIn.value) || 170,
     custom_h: Number(hIn.value) || 240,
     text: st.source === "paste" && real ? st.text : st.source === "paste" ? st.text || SAMPLE : null,
-    docx: st.source === "word" && st.docx ? st.docx : null,
-    docx_map: st.source === "word" && st.docx ? st.map : null,
-    docx_heads: st.source === "word" && st.docx ? st.heads : null,
+    docx: null as string | null,
+    docx_files: st.source === "word" && st.files.length ? st.files : null,
+    docx_map: st.source === "word" && st.files.length ? st.map : null,
+    docx_heads: st.source === "word" && st.files.length ? st.heads : null,
     empty: false,
   });
 
@@ -350,6 +383,7 @@ export function newBookWizard(wordFirst = false, droppedPath?: string) {
     if (emptyBook) {
       p.text = null;
       p.docx = null;
+      p.docx_files = null;
       p.docx_map = null;
       p.docx_heads = null;
     }
@@ -393,7 +427,7 @@ export function newBookWizard(wordFirst = false, droppedPath?: string) {
       prev,
     ),
   );
-  if (droppedPath) void setDocx(droppedPath);
+  if (dropped.length) void addFiles(dropped);
   refreshPreview();
   title.focus();
 }
