@@ -19,6 +19,7 @@ import { mountSplitters } from "./resize";
 import { checkOnStartup } from "./update";
 import { browseLibrary } from "./library";
 import { headMenu, startHeadDrag } from "./headdrag";
+import { startTour, tourOnFirstRun } from "./help";
 import { rememberPlace, restoreCaret, restorePlace, wirePlace } from "./resume";
 
 let mounted = false;
@@ -77,6 +78,7 @@ async function enter() {
   emit("structure");
   emit("part");
   void reloadEditor().finally(restoreCaret);
+  tourOnFirstRun();
 }
 
 function setMode(m: Mode) {
@@ -204,6 +206,7 @@ function wireTopbar() {
   $("palette-btn").addEventListener("click", () => runCommandPalette());
   $("book-title").addEventListener("click", () => bookInfo());
   $("file-menu").addEventListener("click", (e) => fileMenu(e.currentTarget as HTMLElement));
+  $("tour-btn").addEventListener("click", () => startTour());
 }
 
 export function toggleLeft(p: "design" | "errors" | "proof") {
@@ -261,6 +264,7 @@ function fileMenu(anchor: HTMLElement) {
     { label: "ספריית עיטורים ומסגרות…", onClick: () => browseLibrary() },
     { label: "", sep: true, onClick: () => {} },
     { label: "הגדרות", onClick: () => openSettings() },
+    { label: "סיור מודרך", hint: "F1", onClick: () => startTour() },
     { label: "אודות", onClick: () => openAbout() },
     { label: "", sep: true, onClick: () => {} },
     { label: "סגור ספר", onClick: closeBook },
@@ -305,6 +309,7 @@ function wireGlobal() {
     const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement;
     if (e.code === "F6") { e.preventDefault(); cycleMode(); return; }
     if (e.code === "F7") { e.preventDefault(); openProof(); return; }
+    if (e.code === "F1") { e.preventDefault(); startTour(); return; }
     if (e.code === "F8") { e.preventDefault(); nextError(e.shiftKey ? -1 : 1); return; }
     if (!mod) return;
     if (e.altKey && e.code === "KeyF") {

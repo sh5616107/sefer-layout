@@ -9,6 +9,7 @@ import { selectPart, setTab } from "./parts";
 import { setView } from "./pages";
 import { emit, goTo, mutate, S } from "./state";
 import { debounce, h, toast } from "./ui";
+import { startTour } from "./help";
 
 /** The command palette (spec 1.1): plain Hebrew phrases are matched to
  * actions and to settings. No cloud, no language model. */
@@ -28,6 +29,7 @@ function commands(): Cmd[] {
     else toast("אין חלק כזה בספר");
   };
   const list: Cmd[] = [
+    { label: "סיור מודרך", words: "סיור הדרכה עזרה מדריך הסבר איך", hint: "F1", run: () => startTour() },
     { label: "שני טורים", words: "טורים עמודות שניים 2", run: () => setDesign({ columns: 2 }, "שני טורים") },
     { label: "טור אחד", words: "טורים עמודה אחת 1", run: () => setDesign({ columns: 1 }, "טור אחד") },
     { label: "שלושה טורים", words: "טורים 3", run: () => setDesign({ columns: 3 }, "שלושה טורים") },

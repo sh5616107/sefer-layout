@@ -4,6 +4,7 @@ import { LibImg, libSlot, openLibrary } from "./library";
 import { hidePreview, showPreview } from "./pages";
 import { emit, mutate, on, S } from "./state";
 import { icon } from "./icons";
+import { closeTips, tip } from "./help";
 import { $, confirmBox, debounce, h, kindNames, MM_PER, unitLabel } from "./ui";
 
 /** The design panel (spec 5.0): step by step with visual cards, or exact settings. */
@@ -96,6 +97,43 @@ function markDone(id: string) {
   }
 }
 
+/** The words of a (?) bubble beside a setting that needs explaining, shared
+ *  by the step-by-step view and the exact settings. */
+const TIP = {
+  margins: "הרווח הלבן סביב הטקסט. הפנימי הוא הצד הצמוד לכריכה, והחיצוני בצד הפתוח של הספר. הבחירות המוכנות מותאמות לגודל העמוד.",
+  columns: "כמה טורים בעמוד של גוף הספר. הקדמה, הסכמות והקדשה נשארות בטור אחד, ולכל חלק אפשר לבחור אחרת בהגדרות החלק (גלגל השיניים ליד שמו).",
+  headLooks: "לחיצה אחת קובעת מה יופיע בכותרת העליונה בעמוד הימני ובעמוד השמאלי. אחר כך אפשר לשנות כל צד בנפרד.",
+  headBig: "בתבנית הכותרת, מילים שמוקפות בכוכביות (*כך*) מודפסות גדולות יותר, פי המספר שנבחר כאן.",
+  leading: "המרחק בין שורה לשורה, בנקודות. כשמשנים את גודל האותיות הוא משתנה איתו באותו יחס.",
+  brackets: "טקסט שבתוך סוגריים יכול להיות קטן מהטקסט הרגיל. לחיצה על סוג הסוגריים מפעילה את זה, ובשדה שלידו מקלידים את הגודל בנקודות.",
+  profile: "כמה העימוד מקפיד על כללי השורות. קפדני: לא מתיר שורה בודדת בראש או בסוף עמוד. גמיש: מתיר, כדי לשמור על עמודים מלאים. מאוזן: באמצע.",
+  opening: "המילה שפותחת פסקה מודגשת, ואפשר גם להגדיל אותה ולהשאיר מתחתיה חלון ריק: השורות שמתחתיה מוזחות כדי לפנות לה מקום.",
+  parNumbers: "מספר לפני כל פסקה בגוף הספר (א. ב. ג. או 1. 2. 3.). אפשר למספר את כל הפסקאות, או רק פסקאות שמסמנים בעורך.",
+  parRestart: "מתי מספור הפסקאות חוזר להתחלה: בכל פרק, אחרי כל כותרת, או ברצף לאורך הספר. בתחילת כל חלק הוא מתחיל מחדש בכל מקרה.",
+  headLevels: "כותרת 1 היא בדרך כלל שם הפרק, ו־2 עד 4 כותרות משנה. בוחרים רמה ומעצבים אותה. סגנון מוכן שלמעלה קובע את כל הרמות יחד.",
+  headSpan: "בספר עם כמה טורים: הכותרת נפרשת מעל כל הטורים, והטקסט שאחריה ממשיך בטורים מתחתיה.",
+  chapterSide: "בספרים רבים פרק חדש נפתח תמיד באותו צד של הפריסה. כשהפרק הקודם נגמר באותו צד, נוסף לפניו עמוד ריק.",
+  noteRestart: "מתי מספור הערות השוליים חוזר להתחלה: בכל עמוד, בכל פרק, או ברצף לאורך הספר.",
+  noteInline: "בתחתית העמוד, לפני ההערה: מספר בגודל הטקסט, מודגש ועם נקודה (א.), במקום מספר קטן ומורם.",
+  noteSep: "הקו שמפריד בין הטקסט להערות בתחתית העמוד. בוחרים צורה מוכנה, וב״התאמה אישית״ קובעים כל פרט: סוג הקו, מיקום, אורך, ומה באמצע ובקצוות.",
+  noteSplit: "הערה ארוכה שלא נכנסת כולה בעמוד יכולה להמשיך בתחתית העמוד הבא.",
+  tocDepth: "אילו רמות כותרות נכנסות לתוכן העניינים: רק פרקים, גם סעיפים, או עד רמה 3 או 4.",
+  tocLeader: "מה ממלא את הרווח בין שם הכותרת למספר העמוד בתוכן העניינים: שורת נקודות, קו, או כלום.",
+  tocStyles: "כל סגנון כותרת בספר, גם סגנונות שהגיעו מוורד, יכול להופיע בתוכן העניינים: עם מספר עמוד, או כשורה לבד בלי מספר (שם הכותב, שם המדור).",
+  headerTpl: "מה כתוב בכותרת. אפשר לשלב {ספר}, {מחבר}, {חלק}, {פרק} ו־{סעיף}. הסימן | מחלק בין ימין, אמצע ושמאל, ומילים בין כוכביות (*כך*) גדולות יותר.",
+};
+
+/** A section title in the design panel, with a (?) when it needs a word. */
+function lbl(text: string, help?: string) {
+  return h("div", { class: "lbl" }, text, help ? tip(help) : null);
+}
+/** Adds a (?) to a switch or slider row. */
+function withTip<T extends HTMLElement>(el: T, help: string): T {
+  const spot = el.classList.contains("chk") ? el : el.querySelector(".row.between > span:first-child") ?? el;
+  spot.append(tip(help));
+  return el;
+}
+
 function draw() {
   if (!S.st) return;
   const keepScroll = panel.scrollTop;
@@ -108,6 +146,7 @@ function draw() {
     ),
     view === "steps" ? stepsView() : settingsView(),
   );
+  closeTips();
   panel.scrollTop = keepScroll;
   placeMoved();
 }
@@ -379,20 +418,18 @@ function stepPage(b: HTMLElement) {
     fields.append(h("label", { class: "mg-field" }, h("span", { class: "small", text: label }), h("span", { class: "row" }, inp, h("span", { class: "muted small", text: "מ״מ" }))));
   }
   mg.append(card("מותאם אישית", "", !preset, () => (fields.querySelector("input") as HTMLInputElement | null)?.focus(), marginVis(d.margin_top / d.page_h * 4, d.margin_inner / d.page_w * 4, d.margin_outer / d.page_w * 4, d.margin_bottom / d.page_h * 4)));
-  b.append(h("div", { class: "lbl", text: "שוליים" }), mg, fields);
+  b.append(lbl("שוליים", TIP.margins), mg, fields);
   b.append(
-    h("div", { class: "lbl", text: "כריכה" }),
+    lbl("כריכה", d.binding_right ? "העמודים הזוגיים מימין והאי־זוגיים משמאל. השוליים הפנימיים בצד הכריכה." : "העמודים האי־זוגיים מימין, כמו בספר לועזי."),
     segmented(
       [["right", "מימין (ספר עברי)"], ["left", "משמאל"]],
       d.binding_right ? "right" : "left",
       (v) => setD({ binding_right: v === "right" }, "צד הכריכה", true),
     ),
-    h("div", { class: "muted small", text: d.binding_right ? "העמודים הזוגיים מימין והאי־זוגיים משמאל. השוליים הפנימיים בצד הכריכה." : "העמודים האי־זוגיים מימין, כמו בספר לועזי." }),
   );
   const cols = h("div", { class: "cards three" });
   for (const n of [1, 2, 3]) cols.append(card(n === 1 ? "טור אחד" : n === 2 ? "שני טורים" : "שלושה טורים", "", d.columns === n, () => setD({ columns: n }, "מספר טורים", true), colsVis(n)));
-  b.append(h("div", { class: "lbl", text: "טורים בגוף הספר" }), cols);
-  if (d.columns > 1) b.append(h("div", { class: "muted small", text: "הקדמה, הסכמות והקדשה נשארות בטור אחד. לכל חלק אפשר לבחור אחרת בהגדרות החלק (גלגל השיניים ליד שמו)." }));
+  b.append(lbl("טורים בגוף הספר", TIP.columns), cols);
   if (d.columns > 1) {
     b.append(
       slider("מרווח בין הטורים", 2, 15, 0.5, d.gutter_mm, (v) => `${v} מ״מ`, (v) => setD({ gutter_mm: v }, "מרווח בין טורים"), "מ״מ"),
@@ -423,7 +460,7 @@ function stepRunning(b: HTMLElement) {
       const sel = Object.entries(patch).every(([k, v]) => (d as unknown as Record<string, unknown>)[k] === v);
       grid.append(card(n, sub, sel, () => setD(patch, "סגנון כותרת עליונה", true)));
     }
-    b.append(h("div", { class: "lbl", text: "סידור מוכן" }), grid);
+    b.append(lbl("סידור מוכן", TIP.headLooks), grid);
     if (d.header_leader) b.append(leaderOrnament());
     b.append(
       headSide("בעמוד ימני", "header_recto", "header_right_tpl"),
@@ -432,7 +469,7 @@ function stepRunning(b: HTMLElement) {
       fontSelect("גופן", d.header_font || d.body_font, (v) => setD({ header_font: v === d.body_font ? "" : v }, "גופן כותרת עליונה", true)),
       slider("גודל", 6, 18, 0.5, d.header_size > 0 ? d.header_size : Math.max(7, d.body_size - 1.5), (v) => `${v} נק׳`, (v) => setD({ header_size: v }, "גודל כותרת עליונה"), "נק׳"),
       toggle("מודגשת", d.header_bold, (v) => setD({ header_bold: v }, "כותרת עליונה", true)),
-      slider("גודל המילים שבין כוכביות", 1, 2.5, 0.1, d.header_big || 1.6, (v) => `פי ${v}`, (v) => setD({ header_big: v }, "כותרת עליונה")),
+      withTip(slider("גודל המילים שבין כוכביות", 1, 2.5, 0.1, d.header_big || 1.6, (v) => `פי ${v}`, (v) => setD({ header_big: v }, "כותרת עליונה")), TIP.headBig),
       h("div", { class: "lbl", text: "יישור" }),
       segmented([["center", "במרכז"], ["inner", "לצד הכריכה"], ["outer", "לצד החיצוני"]], d.header_align || "center", (v) => setD({ header_align: v }, "יישור כותרת עליונה", true)),
       toggle("כותרת גם בעמוד שפותח פרק", d.header_on_openers, (v) => setD({ header_on_openers: v }, "כותרת עליונה", true)),
@@ -634,7 +671,7 @@ function bracketButtons() {
       num, h("span", { class: "muted small", text: "נק׳" }),
     ));
   }
-  return h("div", {}, h("div", { class: "lbl", text: "גודל הטקסט בסוגריים" }), rows);
+  return h("div", {}, lbl("גודל הטקסט בסוגריים", TIP.brackets), rows);
 }
 function stepFonts(b: HTMLElement) {
   const d = D();
@@ -642,15 +679,14 @@ function stepFonts(b: HTMLElement) {
     fontSelect("גופן הטקסט", d.body_font, (v) => setD({ body_font: v }, "גופן", true)),
     fontSelect("גופן הכותרות", d.head_font, (v) => setD({ head_font: v }, "גופן", true)),
     slider("גודל אותיות", 8, 16, 0.5, d.body_size, (v) => `${v} נק׳`, (v) => setD({ body_size: v, leading: round1(v * (d.leading / d.body_size)) }, "גודל אותיות"), "נק׳"),
-    slider("גובה שורה (מרווח בין שורות)", 8, 30, 0.5, d.leading, (v) => `${v} נק׳`, (v) => setD({ leading: v }, "מרווח שורות"), "נק׳"),
+    withTip(slider("גובה שורה (מרווח בין שורות)", 8, 30, 0.5, d.leading, (v) => `${v} נק׳`, (v) => setD({ leading: v }, "מרווח שורות"), "נק׳"), TIP.leading),
     slider("מרווח בין פסקאות", 0, 14, 0.5, d.para_space, (v) => `${v} נק׳`, (v) => setD({ para_space: v }, "מרווח פסקאות"), "נק׳"),
     slider("הזחת שורה ראשונה", 0, 30, 1, d.indent, (v) => `${v} נק׳`, (v) => setD({ indent: v }, "הזחה"), "נק׳"),
     h("div", { class: "lbl", text: "יישור" }),
     segmented([["justify", "מיושר"], ["right", "לימין"]], d.align, (v) => setD({ align: v }, "יישור", true)),
     bracketButtons(),
-    h("div", { class: "lbl", text: "פרופיל עימוד" }),
+    lbl("פרופיל עימוד", TIP.profile),
     segmented([["strict", "קפדני"], ["balanced", "מאוזן"], ["loose", "גמיש"]], d.profile, (v) => setD({ profile: v }, "פרופיל עימוד", true)),
-    h("p", { class: "muted small", text: "קפדני: לא מתיר שורה בודדת בראש או בסוף עמוד. גמיש: מתיר, כדי לשמור על עמודים מלאים." }),
   );
   openingControls(b);
   parNumberControls(b);
@@ -664,7 +700,7 @@ function openingControls(b: HTMLElement) {
   const on = d.opening !== "off";
   const window = d.opening === "window";
   b.append(
-    h("div", { class: "lbl", text: "מילה ראשונה בפסקה" }),
+    lbl("מילה ראשונה בפסקה", TIP.opening),
     segmented([["off", "רגילה"], ["on", "מודגשת"]], on ? "on" : "off", (v) => setD({ opening: v === "off" ? "off" : window ? "window" : "bold" }, "מילה ראשונה", true)),
   );
   if (!on) {
@@ -691,7 +727,7 @@ function openingControls(b: HTMLElement) {
 function parNumberControls(b: HTMLElement) {
   const d = D();
   b.append(
-    h("div", { class: "lbl", text: "מספור פסקאות" }),
+    lbl("מספור פסקאות", TIP.parNumbers),
     segmented([["off", "בלי"], ["hebrew", "אותיות"], ["digits", "ספרות"]], d.par_numbers || "off", (v) => setD({ par_numbers: v }, "מספור פסקאות", true)),
   );
   if (d.par_numbers !== "hebrew" && d.par_numbers !== "digits") return;
@@ -706,10 +742,10 @@ function parNumberControls(b: HTMLElement) {
   b.append(
     h("div", { class: "lbl", text: "צורת המספר" }),
     segmented([["dot", `${one}.`], ["paren", `(${one})`], ["plain", one]], d.par_number_form, (v) => setD({ par_number_form: v }, "מספור פסקאות", true)),
-    h("div", { class: "lbl", text: "המספור מתחיל מחדש" }),
+    lbl("המספור מתחיל מחדש", TIP.parRestart),
     segmented([["chapter", "בכל פרק"], ["heading", "אחרי כל כותרת"], ["book", "בלי, רציף"]], d.par_number_restart, (v) => setD({ par_number_restart: v }, "מספור פסקאות", true)),
     toggle("מספר מודגש", d.par_number_bold, (v) => setD({ par_number_bold: v }, "מספור פסקאות", true)),
-    h("p", { class: "muted small", text: "ממוספרות פסקאות הטקסט בגוף הספר ובנספחים, בלי כותרות, ציטוטים ותמונות. המספור מתחיל מחדש גם בכל חלק." }),
+    h("p", { class: "muted small", text: "ממוספרות פסקאות הטקסט בגוף הספר ובנספחים, בלי כותרות, ציטוטים ותמונות." }),
   );
   if (d.opening === "window") b.append(h("p", { class: "muted small", text: "פסקה ממוספרת לא נפתחת בחלון: המילה הראשונה שלה מודגשת בלבד." }));
 }
@@ -753,7 +789,7 @@ function stepHeads(b: HTMLElement) {
   if (!extra) headExtra = "";
   b.append(
     grid,
-    h("div", { class: "lbl", text: "עיצוב לכל רמת כותרת" }),
+    lbl("עיצוב לכל רמת כותרת", TIP.headLevels),
     headPicker(names, extra ? "" : String(i)),
   );
   if (extra) {
@@ -769,7 +805,7 @@ function stepHeads(b: HTMLElement) {
       toggle("מודגשת", at(d.head_bold, true), (v) => setAt("head_bold", true, v, "הדגשת כותרת")),
       slider("רווח מעל", 0, 80, 1, d.head_space_before[i], (v) => `${v} נק׳`, (v) => setNum("head_space_before", v, "רווח כותרת"), "נק׳"),
       slider("רווח מתחת", 0, 40, 0.5, d.head_space_after[i], (v) => `${v} נק׳`, (v) => setNum("head_space_after", v, "רווח כותרת"), "נק׳"),
-      toggle("לרוחב כל הטורים (טור אחד מעל הטקסט)", at(d.head_span, i === 0), (v) => setAt("head_span", false, v, "כותרת לרוחב העמוד")),
+      withTip(toggle("לרוחב כל הטורים (טור אחד מעל הטקסט)", at(d.head_span, i === 0), (v) => setAt("head_span", false, v, "כותרת לרוחב העמוד")), TIP.headSpan),
       i === 0 ? toggle("כל פרק מתחיל בעמוד חדש", d.chapter_new_page, (v) => setD({ chapter_new_page: v }, "פרק בעמוד חדש", true)) : null,
       ...(i === 0 && d.chapter_new_page ? chapterSide(d.chapter_side ?? "") : []),
       i === 0 ? chapterOrnament() : null,
@@ -781,10 +817,9 @@ function stepHeads(b: HTMLElement) {
 /** On which side of the spread a chapter opens. */
 function chapterSide(side: string): HTMLElement[] {
   const out: HTMLElement[] = [
-    h("div", { class: "lbl", text: "הפרק נפתח" }),
+    lbl("הפרק נפתח", TIP.chapterSide),
     segmented([["", "בכל עמוד"], ["left", "תמיד בצד שמאל"], ["right", "תמיד בצד ימין"]], side, (v) => setD({ chapter_side: v }, "צד פתיחת הפרק", true)),
   ];
-  if (side) out.push(h("div", { class: "muted small", text: "כשהפרק הקודם נגמר באותו צד, נוסף לפניו עמוד ריק." }));
   return out;
 }
 
@@ -931,10 +966,10 @@ function stepNotes(b: HTMLElement) {
   for (const [v, n, ex] of [["digits", "ספרות", "1 2 3"], ["hebrew", "אותיות", "א ב ג"]] as const) mk.append(card(n, ex, d.note_marker === v, () => setD({ note_marker: v }, "סימון הערות", true)));
   b.append(
     h("div", { class: "lbl", text: "סימון ההערות" }), mk,
-    h("div", { class: "lbl", text: "המספור מתחיל מחדש" }),
+    lbl("המספור מתחיל מחדש", TIP.noteRestart),
     segmented([["page", "בכל עמוד"], ["chapter", "בכל פרק"], ["book", "בלי, רציף"]], d.note_restart, (v) => setD({ note_restart: v }, "מספור הערות", true)),
     slider("גודל אותיות בהערות", 7, 12, 0.5, d.note_size, (v) => `${v} נק׳`, (v) => setD({ note_size: v, note_leading: round1(v * 1.28) }, "גודל הערות"), "נק׳"),
-    toggle("מספר ההערה בגודל מלא, מודגש ועם נקודה (א.)", d.note_marker_inline, (v) => setD({ note_marker_inline: v }, "סימון הערות", true)),
+    withTip(toggle("מספר ההערה בגודל מלא, מודגש ועם נקודה (א.)", d.note_marker_inline, (v) => setD({ note_marker_inline: v }, "סימון הערות", true)), TIP.noteInline),
     slider("רווח בין הטקסט לקו ההפרדה", 0, 30, 0.5, d.note_gap, (v) => `${v} נק׳`, (v) => setD({ note_gap: v }, "רווח מעל הערות"), "נק׳"),
     noteSeparator(),
   );
@@ -1061,7 +1096,7 @@ function noteSeparator(): HTMLElement {
   return h(
     "div",
     { class: "sep-box" },
-    h("div", { class: "lbl", text: "קו ההפרדה מעל ההערות" }),
+    lbl("קו ההפרדה מעל ההערות", TIP.noteSep),
     kinds,
     h("details", { class: "sep-more", open: sepOpen, ontoggle: (e: Event) => { sepOpen = (e.target as HTMLDetailsElement).open; } },
       h("summary", { text: "התאמה אישית" }),
@@ -1111,9 +1146,9 @@ function stepToc(b: HTMLElement) {
       if (tocPart) await mutate(call("update_part", { id: tocPart.id, patch: { hidden: !v } }));
       else if (v) await mutate(call("add_part", { kind: "toc", after: S.st!.parts[1]?.id ?? null }));
     }),
-    h("div", { class: "lbl", text: "עומק" }),
+    lbl("עומק", TIP.tocDepth),
     segmented([["1", "פרקים"], ["2", "+ סעיפים"], ["3", "3"], ["4", "4"]], String(d.toc_depth), (v) => setD({ toc_depth: Number(v) }, "עומק תוכן", true)),
-    h("div", { class: "lbl", text: "מחבר בין כותרת למספר" }),
+    lbl("מחבר בין כותרת למספר", TIP.tocLeader),
     segmented([["dots", "נקודות"], ["line", "קו"], ["none", "בלי"]], d.toc_leader, (v) => setD({ toc_leader: v }, "מחבר בתוכן", true)),
     tocTitle(),
     tocStyles(),
@@ -1194,8 +1229,7 @@ function tocStyles(): HTMLElement {
   return h(
     "div",
     { class: "lib-slots" },
-    h("div", { class: "lbl", text: "מה מופיע בתוכן ואיך" }),
-    h("p", { class: "muted small", text: "כל סגנון כותרת בספר, גם סגנונות שהגיעו מוורד, יכול להופיע בתוכן העניינים: עם מספר עמוד, או כשורה לבד בלי מספר (שם הכותב, שם המדור)." }),
+    lbl("מה מופיע בתוכן ואיך", TIP.tocStyles),
     ...st.toc_styles.map(row),
   );
 }
@@ -1286,6 +1320,14 @@ function parseLen(text: string, unit: string): number | null {
   return v * (MM_PER[key] ?? 1);
 }
 
+/** The same explanations beside the matching exact settings. */
+const FIELD_TIPS: Record<string, string> = {
+  margin_inner: TIP.margins, columns: TIP.columns, leading: TIP.leading, profile: TIP.profile,
+  chapter_side: TIP.chapterSide, opening: TIP.opening, par_numbers: TIP.parNumbers, par_number_restart: TIP.parRestart,
+  note_marker_inline: TIP.noteInline, note_restart: TIP.noteRestart, note_sep_line: TIP.noteSep, note_allow_split: TIP.noteSplit,
+  header_right_tpl: TIP.headerTpl, header_left_tpl: TIP.headerTpl, toc_depth: TIP.tocDepth, toc_leader: TIP.tocLeader,
+};
+
 function settingsView(): HTMLElement {
   const d = D();
   const unit = S.init?.settings.unit ?? "mm";
@@ -1370,7 +1412,8 @@ function fieldRow(f: Field, d: Design, unit: string): HTMLElement {
     });
     input = f.t === "pt" ? h("span", { class: "row" }, i, h("span", { class: "muted small", text: "נק׳" })) : i;
   }
-  return h("label", { class: "frow" }, h("span", { text: f.label }), input);
+  const help = FIELD_TIPS[f.k as string];
+  return h("label", { class: "frow" }, h("span", {}, f.label, help ? tip(help) : null), input);
 }
 
 export { kindNames };
