@@ -662,7 +662,7 @@ fn gapped(id: &str, mut r: PhysicalRect) -> PhysicalRect {
 /// Pixel size of a library picture the book uses, wherever it is used.
 fn lib_px(meta: &UiMeta, asset: &str) -> (u32, u32) {
     let tpl = meta.parts.values().filter_map(|m| m.page.as_ref()).flat_map(|t| [t.frame_img.as_ref(), t.orn_img.as_ref()]);
-    tpl.chain([meta.cover.frame.as_ref(), meta.cover.ornament.as_ref(), meta.chapter_orn.as_ref(), meta.chapter_end_orn.as_ref(), meta.note_sep_orn.as_ref(), meta.note_sep_side_orn.as_ref()])
+    tpl.chain([meta.cover.frame.as_ref(), meta.cover.ornament.as_ref(), meta.chapter_orn.as_ref(), meta.chapter_end_orn.as_ref(), meta.note_sep_orn.as_ref(), meta.note_sep_side_orn.as_ref(), meta.header_leader_orn.as_ref()])
         .flatten()
         .find(|i| i.asset == asset)
         .map_or((0, 0), |i| (i.w_px, i.h_px))

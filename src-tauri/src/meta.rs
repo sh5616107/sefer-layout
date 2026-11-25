@@ -194,6 +194,10 @@ pub struct UiMeta {
     pub note_sep_orn: Option<crate::library::LibImg>,
     #[serde(default)]
     pub note_sep_side_orn: Option<crate::library::LibImg>,
+    /// An ornament from the library at each end of the running head's
+    /// leader line (`Design::header_leader`), the left one mirrored.
+    #[serde(default)]
+    pub header_leader_orn: Option<crate::library::LibImg>,
     /// An ornament under the title of the table of contents, from the
     /// library, and its width in percent of the column (0: by its shape).
     #[serde(default)]
@@ -233,6 +237,7 @@ impl Default for UiMeta {
             chapter_end_size: 0.0,
             note_sep_orn: None,
             note_sep_side_orn: None,
+            header_leader_orn: None,
             toc_orn: None,
             toc_orn_size: 0.0,
         }
