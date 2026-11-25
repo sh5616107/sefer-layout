@@ -1509,7 +1509,7 @@ pub fn apply_template(id: String, app: AppHandle, st: State<'_, AppState>) -> Re
                 .map(|e| {
                     let key = e.id.split_once('-').map_or("", |x| x.1).to_string();
                     let fresh = meta.design.new_extra_head(&e.name, e.level(), &key);
-                    crate::design::HeadStyle { chapter: e.chapter, in_toc: e.in_toc, ..fresh }
+                    crate::design::HeadStyle { chapter: e.chapter, in_toc: e.in_toc, leader: e.leader, ..fresh }
                 })
                 .collect();
             meta.template = id.clone();
@@ -3548,5 +3548,80 @@ mod toc_style_tests {
         std::fs::write(&out, crate::svg::page_svg(&lay.pages[i], &b.engine.font_manager, &mut cache, &assets)).unwrap();
         // And what the design panel is given, to look at it in a browser.
         let _ = std::fs::write(format!("{out}.json"), serde_json::to_string(&structure_of(&b)).unwrap());
+    }
+
+    /// A book whose second-level headings are set with a leader: the title
+    /// right, its last word (here the siman) left, a line between.
+    fn leader_book() -> Book {
+        let inp: NewBookIn = serde_json::from_value(serde_json::json!({
+            "title": "שם הספר", "author": "המחבר", "kind": "iyun", "size": "17x24",
+            "custom_w": null, "custom_h": null,
+            "text": "הלכות ברכות\nהברכה על מאכלים שנשתנו קלט\nטקסט של הסימן\nברכת הריח | סימן קמ\nטקסט",
+            "docx": null, "docx_map": null
+        }))
+        .unwrap();
+        let mut b = build_new_book(&inp, tok_typeset::font::FontManager::default(), None);
+        b.meta.design.head_leaders = vec![String::new(), "line".into()];
+        b.meta.design.head_aligns = vec![String::new(), "center".into()];
+        let flow = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 5)).expect("text");
+        for (i, p) in flow.paragraphs.iter_mut().enumerate() {
+            p.style_id = match i {
+                0 => "h1".into(),
+                1 | 3 => "h2".into(),
+                _ => "body".into(),
+            };
+        }
+        b.sync_meta();
+        b
+    }
+
+    #[test]
+    fn heading_with_leader_spans_the_column() {
+        let mut b = leader_book();
+        let lay = b.relayout_now();
+        let mut found = 0;
+        for p in &lay.pages {
+            for f in &p.frames {
+                for l in &f.lines {
+                    let text: String = {
+                        let mut gs: Vec<_> = l.glyphs.iter().collect();
+                        gs.sort_by(|a, b| b.x.total_cmp(&a.x));
+                        gs.iter().filter_map(|g| g.character).collect()
+                    };
+                    // The heading itself, not its line in the table of contents.
+                    if (!text.contains("מאכלים") && !text.contains("הריח")) || text.contains("..") {
+                        continue;
+                    }
+                    found += 1;
+                    assert!(!text.contains('|'), "the bar is not printed: {text}");
+                    let ink: Vec<_> = l.glyphs.iter().filter(|g| !g.character.is_some_and(char::is_whitespace)).collect();
+                    let left = ink.iter().map(|g| g.x).fold(f32::MAX, f32::min);
+                    let right = ink.iter().map(|g| g.x + g.width).fold(f32::MIN, f32::max);
+                    assert!(left.abs() < 0.5, "label flush left: {left}");
+                    assert!((right - f.rect.width).abs() < 0.5, "title flush right: {right} of {}", f.rect.width);
+                    let y = f.rect.y + l.baseline_y;
+                    let rule = p.column_rules.iter().find(|r| (r.1 - y).abs() < 0.01 && (r.3 - y).abs() < 0.01);
+                    let rule = rule.unwrap_or_else(|| panic!("a line between: {text}"));
+                    assert!(rule.2 - rule.0 > f.rect.width * 0.3, "{rule:?}");
+                }
+            }
+        }
+        assert_eq!(found, 2);
+        // The table of contents lists the words without the bar.
+        assert!(lay.headings.iter().any(|h| h.text == "ברכת הריח סימן קמ"), "{:?}", lay.headings.iter().map(|h| &h.text).collect::<Vec<_>>());
+    }
+
+    /// LEADER_SVG=/path/out.svg cargo test leader_preview -- --ignored
+    #[test]
+    #[ignore]
+    fn leader_preview() {
+        let mut b = leader_book();
+        b.meta.design.body_font = "David Libre".into();
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let i = lay.pages.iter().position(|p| p.column_rules.len() >= 2).unwrap();
+        let mut cache = crate::svg::GlyphCache::default();
+        let out = std::env::var("LEADER_SVG").unwrap_or_else(|_| "/tmp/leader.svg".into());
+        std::fs::write(&out, crate::svg::page_svg(&lay.pages[i], &b.engine.font_manager, &mut cache, &HashMap::new())).unwrap();
     }
 }

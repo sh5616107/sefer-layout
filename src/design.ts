@@ -685,8 +685,8 @@ function stepHeads(b: HTMLElement) {
   const names = ["כותרת 1 (פרק)", "כותרת 2", "כותרת 3", "כותרת 4"];
   // The value of a per-level list, falling back to the book-wide one.
   const at = <T>(list: T[], fallback: T) => (i < list.length && list[i] !== "" && list[i] !== undefined ? list[i] : fallback);
-  const setAt = <K extends "head_aligns" | "head_fonts" | "head_bold" | "head_span">(key: K, fallback: Design[K][number], v: Design[K][number], label: string, redraw = true) => {
-    const list = D()[key] as unknown[];
+  const setAt = <K extends "head_aligns" | "head_fonts" | "head_bold" | "head_span" | "head_leaders">(key: K, fallback: Design[K][number], v: Design[K][number], label: string, redraw = true) => {
+    const list = (D()[key] ?? []) as unknown[];
     const cur = [0, 1, 2, 3].map((k) => (k < list.length && list[k] !== "" ? list[k] : fallback));
     cur[i] = v;
     setD({ [key]: cur } as Partial<Design>, label, redraw);
@@ -719,6 +719,8 @@ function stepHeads(b: HTMLElement) {
       slider("רווח מעל", 0, 80, 1, d.head_space_before[i], (v) => `${v} נק׳`, (v) => setNum("head_space_before", v, "רווח כותרת"), "נק׳"),
       slider("רווח מתחת", 0, 40, 0.5, d.head_space_after[i], (v) => `${v} נק׳`, (v) => setNum("head_space_after", v, "רווח כותרת"), "נק׳"),
       toggle("לרוחב כל הטורים (טור אחד מעל הטקסט)", at(d.head_span, i === 0), (v) => setAt("head_span", false, v, "כותרת לרוחב העמוד")),
+      toggle("קו מילוי עד מילה בצד שמאל", at(d.head_leaders ?? [], "") === "line", (v) => setAt("head_leaders", "", v ? "line" : "", "קו מילוי בכותרת")),
+      at(d.head_leaders ?? [], "") === "line" ? h("div", { class: "muted small", text: "הכותרת מימין, המילה האחרונה שלה (או מה שאחרי |, למשל ״סימן קלט״) בקצה השמאלי, וקו ביניהן." }) : null,
       i === 0 ? toggle("כל פרק מתחיל בעמוד חדש", d.chapter_new_page, (v) => setD({ chapter_new_page: v }, "פרק בעמוד חדש", true)) : null,
       ...(i === 0 && d.chapter_new_page ? chapterSide(d.chapter_side ?? "") : []),
       i === 0 ? chapterOrnament() : null,
@@ -817,6 +819,8 @@ function extraHeadControls(e: HeadStyle): HTMLElement {
     slider("רווח מעל", 0, 80, 1, e.space_before, (v) => `${v} נק׳`, (v) => set({ space_before: v }, "רווח כותרת"), "נק׳"),
     slider("רווח מתחת", 0, 40, 0.5, e.space_after, (v) => `${v} נק׳`, (v) => set({ space_after: v }, "רווח כותרת"), "נק׳"),
     toggle("לרוחב כל הטורים (טור אחד מעל הטקסט)", e.span, (v) => set({ span: v }, "כותרת לרוחב העמוד", true)),
+    toggle("קו מילוי עד מילה בצד שמאל", e.leader === "line", (v) => set({ leader: v ? "line" : "" }, "קו מילוי בכותרת", true)),
+    e.leader === "line" ? h("div", { class: "muted small", text: "הכותרת מימין, המילה האחרונה שלה (או מה שאחרי |, למשל ״סימן קלט״) בקצה השמאלי, וקו ביניהן." }) : null,
     h("button", { class: "link small danger", text: "מחק את הסגנון", onclick: () => void remove() }),
   );
 }
