@@ -524,6 +524,9 @@ fn number_paragraphs(doc: &mut DocumentRoot, meta: &UiMeta) {
                 continue;
             }
             if marked.as_ref().is_some_and(|m| !m.contains(p.id.to_string().as_str())) {
+                // A paragraph left unmarked ends a run: the next marked one
+                // starts a new count.
+                n = 0;
                 continue;
             }
             n += 1;
