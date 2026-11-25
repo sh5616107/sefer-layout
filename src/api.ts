@@ -28,7 +28,7 @@ export interface StyleInfo { id: string; name: string; base: boolean; size: numb
 /** A heading style of the user's own (from Word, or added in the headings step). Its id starts with its level: "h1-…". */
 export interface HeadStyle {
   id: string; name: string; chapter: boolean; in_toc: boolean;
-  font: string; size: number; align: string; bold: boolean; space_before: number; space_after: number; span: boolean; leader?: string;
+  font: string; size: number; align: string; bold: boolean; space_before: number; space_after: number; span: boolean;
 }
 /** How the headings of one style show in the table of contents: listed, with
  * leader and page number, size (0: the body's), bold, set above the heading
@@ -40,7 +40,7 @@ export interface Design {
   page_w: number; page_h: number; margin_top: number; margin_bottom: number; margin_inner: number; margin_outer: number;
   body_font: string; body_size: number; leading: number; indent: number; para_space: number; align: string;
   head_font: string; head_sizes: number[]; head_space_before: number[]; head_space_after: number[]; head_align: string;
-  head_fonts: string[]; head_aligns: string[]; head_bold: boolean[]; head_span: boolean[]; head_leaders: string[];
+  head_fonts: string[]; head_aligns: string[]; head_bold: boolean[]; head_span: boolean[];
   chapter_new_page: boolean; chapter_side?: string; columns: number; gutter_mm: number; column_rule: boolean;
   opening: string; opening_scope: string; opening_size: number; last_line_center: boolean; dropcap_lines: number; dropcap_words: number;
   /** Numbers before the paragraphs of the running text: "off" | "hebrew" | "digits"; written "dot" | "paren" | "plain"; counted again at every "chapter" | "heading" | never ("book"). */
@@ -51,7 +51,7 @@ export interface Design {
   /** The separator above the notes: its line, place, thickness, middle (and words), ends and ornament height. */
   note_sep_line: string; note_sep_pos: string; note_sep_weight: number; note_sep_mid: string; note_sep_text: string; note_sep_ends: string; note_sep_orn_size: number; note_marker_inline: boolean;
   paren_size: number; bracket_size: number; brace_size: number; folio_marks: boolean; note_gap: number; binding_right: boolean;
-  header_on: boolean; header_recto: string; header_verso: string; header_rule: boolean; header_right_tpl: string; header_left_tpl: string; header_size: number; header_font: string; header_bold: boolean; header_big: number; header_align: string; header_on_openers: boolean; folio: string; folio_bottom: boolean;
+  header_on: boolean; header_recto: string; header_verso: string; header_rule: boolean; header_leader: boolean; header_right_tpl: string; header_left_tpl: string; header_size: number; header_font: string; header_bold: boolean; header_big: number; header_align: string; header_on_openers: boolean; folio: string; folio_bottom: boolean;
   toc_depth: number; toc_leader: string; toc_columns: number; profile: string;
   /** The words at the head of the table of contents ("": "תוכן העניינים") and their size (0: 20pt). */
   toc_title: string; toc_title_size: number;

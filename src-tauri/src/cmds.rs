@@ -1509,7 +1509,7 @@ pub fn apply_template(id: String, app: AppHandle, st: State<'_, AppState>) -> Re
                 .map(|e| {
                     let key = e.id.split_once('-').map_or("", |x| x.1).to_string();
                     let fresh = meta.design.new_extra_head(&e.name, e.level(), &key);
-                    crate::design::HeadStyle { chapter: e.chapter, in_toc: e.in_toc, leader: e.leader, ..fresh }
+                    crate::design::HeadStyle { chapter: e.chapter, in_toc: e.in_toc, ..fresh }
                 })
                 .collect();
             meta.template = id.clone();
@@ -3550,78 +3550,75 @@ mod toc_style_tests {
         let _ = std::fs::write(format!("{out}.json"), serde_json::to_string(&structure_of(&b)).unwrap());
     }
 
-    /// A book whose second-level headings are set with a leader: the title
-    /// right, its last word (here the siman) left, a line between.
-    fn leader_book() -> Book {
+    /// A running head with a leader: the chapter by the outer edge, the
+    /// folio by the binding, a line between them.
+    fn header_leader_book() -> Book {
+        let body = "טקסט ארוך של הסימן שממלא את העמוד. ".repeat(400);
         let inp: NewBookIn = serde_json::from_value(serde_json::json!({
             "title": "שם הספר", "author": "המחבר", "kind": "iyun", "size": "17x24",
             "custom_w": null, "custom_h": null,
-            "text": "הלכות ברכות\nהברכה על מאכלים שנשתנו קלט\nטקסט של הסימן\nברכת הריח | סימן קמ\nטקסט",
+            "text": format!("הברכה על מאכלים שנשתנו\n{body}"),
             "docx": null, "docx_map": null
         }))
         .unwrap();
         let mut b = build_new_book(&inp, tok_typeset::font::FontManager::default(), None);
-        b.meta.design.head_leaders = vec![String::new(), "line".into()];
-        b.meta.design.head_aligns = vec![String::new(), "center".into()];
-        let flow = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 5)).expect("text");
-        for (i, p) in flow.paragraphs.iter_mut().enumerate() {
-            p.style_id = match i {
-                0 => "h1".into(),
-                1 | 3 => "h2".into(),
-                _ => "body".into(),
-            };
-        }
+        let flow = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 2 && f.paragraphs[0].text.contains("מאכלים"))).expect("text");
+        flow.paragraphs[0].style_id = "h1".into();
+        let d = &mut b.meta.design;
+        d.header_on = true;
+        d.header_recto = "chapter".into();
+        d.header_verso = "chapter".into();
+        d.header_align = "outer".into();
+        d.header_rule = false;
+        d.folio = "inner".into();
+        d.folio_bottom = false;
+        d.header_leader = true;
         b.sync_meta();
         b
     }
 
     #[test]
-    fn heading_with_leader_spans_the_column() {
-        let mut b = leader_book();
+    fn running_head_leader_fills_to_the_folio() {
+        let mut b = header_leader_book();
         let lay = b.relayout_now();
-        let mut found = 0;
+        let mut seen = 0;
         for p in &lay.pages {
-            for f in &p.frames {
-                for l in &f.lines {
-                    let text: String = {
-                        let mut gs: Vec<_> = l.glyphs.iter().collect();
-                        gs.sort_by(|a, b| b.x.total_cmp(&a.x));
-                        gs.iter().filter_map(|g| g.character).collect()
-                    };
-                    // The heading itself, not its line in the table of contents.
-                    if (!text.contains("מאכלים") && !text.contains("הריח")) || text.contains("..") {
-                        continue;
-                    }
-                    found += 1;
-                    assert!(!text.contains('|'), "the bar is not printed: {text}");
-                    let ink: Vec<_> = l.glyphs.iter().filter(|g| !g.character.is_some_and(char::is_whitespace)).collect();
-                    let left = ink.iter().map(|g| g.x).fold(f32::MAX, f32::min);
-                    let right = ink.iter().map(|g| g.x + g.width).fold(f32::MIN, f32::max);
-                    assert!(left.abs() < 0.5, "label flush left: {left}");
-                    assert!((right - f.rect.width).abs() < 0.5, "title flush right: {right} of {}", f.rect.width);
-                    let y = f.rect.y + l.baseline_y;
-                    let rule = p.column_rules.iter().find(|r| (r.1 - y).abs() < 0.01 && (r.3 - y).abs() < 0.01);
-                    let rule = rule.unwrap_or_else(|| panic!("a line between: {text}"));
-                    assert!(rule.2 - rule.0 > f.rect.width * 0.3, "{rule:?}");
-                }
+            let heads: Vec<_> = p.frames.iter().filter(|f| f.flow_id == "header").collect();
+            if heads.len() < 2 {
+                continue;
             }
+            let top = heads.iter().map(|f| f.rect.y + f.rect.height).fold(f32::MIN, f32::max);
+            let rules: Vec<_> = p.column_rules.iter().filter(|r| r.1 <= top && (r.1 - r.3).abs() < 0.01).collect();
+            assert_eq!(rules.len(), 1, "one line between head and folio: {rules:?}");
+            let r = rules[0];
+            // The line reaches from one text to the other.
+            let ink = |f: &tok_typeset::geometry::TextFrameBox| f.lines[0].horizontal_extent();
+            let mut ends: Vec<(f32, f32)> = heads.iter().map(|f| { let (a, z) = ink(f); (f.rect.x + a, f.rect.x + z) }).collect();
+            ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert!((r.0 - (ends[0].1 + 4.0)).abs() < 1.0 && (r.2 - (ends[1].0 - 4.0)).abs() < 1.0, "{r:?} {ends:?}");
+            seen += 1;
         }
-        assert_eq!(found, 2);
-        // The table of contents lists the words without the bar.
-        assert!(lay.headings.iter().any(|h| h.text == "ברכת הריח סימן קמ"), "{:?}", lay.headings.iter().map(|h| &h.text).collect::<Vec<_>>());
+        assert!(seen >= 2, "pages with a running head: {seen}");
+        // Off: no line.
+        b.meta.design.header_leader = false;
+        b.sync_meta();
+        let lay = b.relayout_now();
+        assert!(lay.pages.iter().all(|p| p.column_rules.iter().all(|r| r.1 > 60.0)));
     }
 
-    /// LEADER_SVG=/path/out.svg cargo test leader_preview -- --ignored
+    /// HEADER_SVG=/path/out.svg cargo test header_leader_preview -- --ignored
     #[test]
     #[ignore]
-    fn leader_preview() {
-        let mut b = leader_book();
+    fn header_leader_preview() {
+        let mut b = header_leader_book();
         b.meta.design.body_font = "David Libre".into();
         b.sync_meta();
         let lay = b.relayout_now();
-        let i = lay.pages.iter().position(|p| p.column_rules.len() >= 2).unwrap();
         let mut cache = crate::svg::GlyphCache::default();
-        let out = std::env::var("LEADER_SVG").unwrap_or_else(|_| "/tmp/leader.svg".into());
-        std::fs::write(&out, crate::svg::page_svg(&lay.pages[i], &b.engine.font_manager, &mut cache, &HashMap::new())).unwrap();
+        let out = std::env::var("HEADER_SVG").unwrap_or_else(|_| "/tmp/header".into());
+        let with_head: Vec<_> = lay.pages.iter().filter(|p| p.frames.iter().filter(|f| f.flow_id == "header").count() >= 2).take(2).collect();
+        for (k, p) in with_head.iter().enumerate() {
+            std::fs::write(format!("{out}-{k}.svg"), crate::svg::page_svg(p, &b.engine.font_manager, &mut cache, &HashMap::new())).unwrap();
+        }
     }
 }
