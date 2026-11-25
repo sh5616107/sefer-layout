@@ -379,6 +379,7 @@ export class Editor {
     const joinable = this.mergeRuns().length > 0;
     selectionBar("editor", extra ? `${what} (${extra})` : what, [
       ...(joinable ? [{ label: "אחד לפסקה אחת", title: "מחבר את הפסקאות הרצופות שנבחרו לפסקה אחת, עם רווח ביניהן (Ctrl+J). לשורות שהגיעו שבורות מהמקור.", onClick: () => void this.mergePicked() }] : []),
+      { label: "מספר", title: "רק הפסקאות שסומנו כך ימוספרו (א. ב. ג.), והמספור מתחיל מחדש בכל פרק.", onClick: () => void this.numberPicked(true) },
       { label: "מחק", danger: true, title: "מחיקת הפסקאות שנבחרו (Delete). אפשר לבטל עם Ctrl+Z.", onClick: () => void this.deletePicked() },
       ...(all ? [] : [{ label: "בחר את כל החלק", title: "Ctrl+A", onClick: () => this.pickAll() }]),
       { label: "בטל בחירה", title: "Esc", onClick: () => this.leavePicks() },
@@ -461,6 +462,8 @@ export class Editor {
       const runs = this.mergeRuns();
       return menuAt(e.clientX, e.clientY, [
         { label: "אחד לפסקה אחת", hint: "Ctrl+J", disabled: ro || !runs.length, onClick: () => void this.mergePicked() },
+        { label: "מספר את הפסקאות שנבחרו", disabled: ro, onClick: () => void this.numberPicked(true) },
+        { label: "הסר מספור מהפסקאות שנבחרו", disabled: ro || ![...this.picked].some((x) => this.isNumbered(x)), onClick: () => void this.numberPicked(false) },
         { label: n === 1 ? "מחק את הפסקה" : `מחק ${n.toLocaleString("he-IL")} פסקאות`, hint: "Delete", disabled: ro, onClick: () => void this.deletePicked() },
         { label: "", sep: true, onClick: () => {} },
         { label: "בחר את כל החלק", hint: "Ctrl+A", onClick: () => this.pickAll() },
@@ -476,6 +479,11 @@ export class Editor {
       { label: "הדבק", hint: "Ctrl+V", disabled: ro || !text, onClick: () => void this.pasteFromClipboard(text!) },
       { label: "", sep: true, onClick: () => {} },
       ...(text ? [{ label: "סגנון הפסקה…", onClick: () => this.styleMenuAt(id, e.clientX, e.clientY) }] : []),
+      ...(text && !blk.dataset.image
+        ? [this.isNumbered(id)
+            ? { label: "הסר מספור מהפסקה", disabled: ro, onClick: () => void this.numberPicked(false, [id]) }
+            : { label: "מספר את הפסקה", disabled: ro, onClick: () => void this.numberPicked(true, [id]) }]
+        : []),
       { label: "בחר פסקאות מכאן", hint: "Shift+לחיצה", onClick: () => this.pickRange(id, id) },
       { label: "בחר מכאן עד סוף החלק", onClick: () => this.pickAll(id) },
       { label: "", sep: true, onClick: () => {} },
@@ -553,6 +561,23 @@ export class Editor {
   }
 
   /** Deletes the picked paragraphs, as one step to undo. */
+  /** Marks the picked paragraphs (or one paragraph) to be numbered, or
+   * takes the mark off. */
+  async numberPicked(on: boolean, ids?: string[]) {
+    if (S.st?.readonly) return void toast("הספר פתוח לקריאה בלבד", { error: true });
+    const list = ids ?? this.blocks().filter((b) => this.picked.has(b.dataset.id!) && !b.dataset.image).map((b) => b.dataset.id!);
+    if (!list.length) return void toast("סמן קודם פסקאות (Shift ולחיצה), ואז בחר למספר אותן");
+    await this.flushAll();
+    await mutate(call("set_paragraphs_numbered", { ids: list, on }));
+    const n = list.length;
+    toast(on ? (n === 1 ? "הפסקה תמוספר" : `${n.toLocaleString("he-IL")} פסקאות ימוספרו`) : n === 1 ? "המספור הוסר מהפסקה" : `המספור הוסר מ-${n.toLocaleString("he-IL")} פסקאות`);
+  }
+
+  /** Whether a paragraph is marked to be numbered. */
+  private isNumbered(id: string) {
+    return (S.st?.par_numbered ?? []).includes(id);
+  }
+
   async deletePicked() {
     if (S.st?.readonly) return void toast("הספר פתוח לקריאה בלבד", { error: true });
     const blocks = this.blocks().filter((b) => this.picked.has(b.dataset.id!));

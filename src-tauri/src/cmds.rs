@@ -529,6 +529,8 @@ pub struct Structure {
     templates: Vec<(String, String, String)>,
     toc_overrides: std::collections::HashMap<String, String>,
     toc_hidden: Vec<String>,
+    /// Paragraphs marked to be numbered (see `Design::par_number_scope`).
+    par_numbered: Vec<String>,
     chapter_orn: Option<crate::library::LibImg>,
     chapter_orn_pos: String,
     chapter_orn_size: f32,
@@ -622,6 +624,7 @@ fn structure_of(b: &Book) -> Structure {
         templates: TEMPLATES.iter().map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())).collect(),
         toc_overrides: b.meta.toc_overrides.clone(),
         toc_hidden: b.meta.toc_hidden.clone(),
+        par_numbered: b.meta.par_numbered.clone(),
         chapter_orn: b.meta.chapter_orn.clone(),
         chapter_orn_pos: b.meta.chapter_orn_pos.clone(),
         chapter_orn_size: b.meta.chapter_orn_size,
@@ -2276,6 +2279,28 @@ pub fn set_toc_entry(par_id: String, text: Option<String>, hidden: bool, app: Ap
     Ok(())
 }
 
+/// Marks paragraphs to be numbered, or takes the mark off. Marking turns
+/// paragraph numbering on, in letters when it was off, for the marked
+/// paragraphs only.
+#[tauri::command]
+pub fn set_paragraphs_numbered(ids: Vec<String>, on: bool, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        b.edit(if on { "מספור פסקאות" } else { "הסרת מספור פסקאות" }, |_, meta| {
+            meta.par_numbered.retain(|x| !ids.contains(x));
+            if on {
+                meta.par_numbered.extend(ids.iter().cloned());
+                if meta.design.par_numbers == "off" || meta.design.par_numbers.is_empty() {
+                    meta.design.par_numbers = "hebrew".into();
+                }
+                meta.design.par_number_scope = "marked".into();
+            }
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
 // ----------------------------------------------------------------- footnotes
 
 /// Ids of the footnotes the section's text refers to.
@@ -2901,6 +2926,14 @@ mod library_page_tests {
         b.meta.design.par_number_form = "plain".into();
         b.meta.design.par_numbers = "hebrew".into();
         assert_eq!(texts(&b)[6], "ד טקסט רביעי");
+        // Only the paragraphs marked in the editor, still counted per chapter.
+        let ids: Vec<String> = b.root.sections.iter().find_map(|s| s.main_flow().filter(|f| f.paragraphs.len() >= 7)).unwrap().paragraphs.iter().map(|p| p.id.to_string()).collect();
+        b.meta.design.par_number_restart = "chapter".into();
+        b.meta.design.par_number_form = "dot".into();
+        b.meta.design.par_number_scope = "marked".into();
+        b.meta.par_numbered = vec![ids[2].clone(), ids[4].clone(), ids[6].clone()];
+        assert_eq!(texts(&b), ["פרק א", "טקסט ראשון", "א. טקסט שני", "סעיף", "ב. טקסט שלישי", "פרק ב", "א. טקסט רביעי"]);
+        b.meta.design.par_number_scope = "all".into();
         // The cursor at the start of a numbered paragraph stands after its number.
         b.meta.design.par_numbers = "hebrew".into();
         b.meta.design.par_number_form = "dot".into();

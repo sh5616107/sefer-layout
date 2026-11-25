@@ -645,6 +645,13 @@ function parNumberControls(b: HTMLElement) {
   );
   if (d.par_numbers !== "hebrew" && d.par_numbers !== "digits") return;
   const one = d.par_numbers === "digits" ? "1" : "א";
+  const marked = (S.st?.par_numbered ?? []).length;
+  b.append(
+    h("div", { class: "lbl", text: "אילו פסקאות" }),
+    segmented([["all", "כל הפסקאות"], ["marked", "רק פסקאות שסימנתי"]], d.par_number_scope || "all", (v) => setD({ par_number_scope: v }, "מספור פסקאות", true)),
+  );
+  if (d.par_number_scope === "marked")
+    b.append(h("p", { class: "muted small", text: marked ? `סומנו ${marked.toLocaleString("he-IL")} פסקאות. כדי לסמן עוד: בוחרים פסקאות בעורך (Shift ולחיצה) ולוחצים ״מספר״, או לחיצה ימנית על פסקה.` : "עדיין לא סומנו פסקאות. בוחרים פסקאות בעורך (Shift ולחיצה) ולוחצים ״מספר״, או לחיצה ימנית על פסקה ← ״מספר את הפסקה״." }));
   b.append(
     h("div", { class: "lbl", text: "צורת המספר" }),
     segmented([["dot", `${one}.`], ["paren", `(${one})`], ["plain", one]], d.par_number_form, (v) => setD({ par_number_form: v }, "מספור פסקאות", true)),
@@ -1179,6 +1186,7 @@ const GROUPS: [string, string, Field[]][] = [
     { k: "par_number_form", label: "צורת מספר הפסקה", t: "select", opts: [["dot", "א."], ["paren", "(א)"], ["plain", "א"]] },
     { k: "par_number_restart", label: "מספור הפסקאות מתחיל מחדש", t: "select", opts: [["chapter", "בכל פרק"], ["heading", "אחרי כל כותרת"], ["book", "בלי, רציף"]] },
     { k: "par_number_bold", label: "מספר הפסקה מודגש", t: "bool" },
+    { k: "par_number_scope", label: "אילו פסקאות ממוספרות", t: "select", opts: [["all", "כל הפסקאות"], ["marked", "רק פסקאות שסימנתי"]] },
   ]],
   ["notes", "הערות שוליים", [
     { k: "note_size", label: "גודל אותיות", t: "pt", min: 6, max: 14, step: 0.5 }, { k: "note_leading", label: "גובה שורה", t: "pt", min: 6, max: 20, step: 0.5 },

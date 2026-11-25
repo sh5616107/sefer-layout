@@ -45,6 +45,8 @@ export interface Design {
   opening: string; opening_scope: string; opening_size: number; last_line_center: boolean; dropcap_lines: number; dropcap_words: number;
   /** Numbers before the paragraphs of the running text: "off" | "hebrew" | "digits"; written "dot" | "paren" | "plain"; counted again at every "chapter" | "heading" | never ("book"). */
   par_numbers: string; par_number_form: string; par_number_restart: string; par_number_bold: boolean;
+  /** "all" paragraphs of text, or only those "marked" in the editor (Structure.par_numbered). */
+  par_number_scope: string;
   note_size: number; note_leading: number; note_marker: string; note_restart: string; note_rule_ratio: number; note_allow_split: boolean;
   /** The separator above the notes: its line, place, thickness, middle (and words), ends and ornament height. */
   note_sep_line: string; note_sep_pos: string; note_sep_weight: number; note_sep_mid: string; note_sep_text: string; note_sep_ends: string; note_sep_orn_size: number; note_marker_inline: boolean;
@@ -65,6 +67,8 @@ export interface Structure {
   styles: StyleInfo[]; design: Design; waivers: Waiver[]; templates: [string, string, string][];
   /** Table of contents lines typed by hand, and the ones left out, by heading id. */
   toc_overrides: Record<string, string>; toc_hidden: string[];
+  /** Paragraphs marked in the editor to be numbered. */
+  par_numbered?: string[];
   /** The ornament at every chapter opening, and "before" or "after" the heading. */
   chapter_orn: import("./library").LibImg | null; chapter_orn_pos: string;
   /** Its width in percent of the heading's (0: by its shape), and the space to the heading in points. */
