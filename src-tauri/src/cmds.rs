@@ -2933,6 +2933,13 @@ mod library_page_tests {
         b.meta.design.par_number_scope = "marked".into();
         b.meta.par_numbered = vec![ids[2].clone(), ids[4].clone(), ids[6].clone()];
         assert_eq!(texts(&b), ["פרק א", "טקסט ראשון", "א. טקסט שני", "סעיף", "ב. טקסט שלישי", "פרק ב", "א. טקסט רביעי"]);
+        // A paragraph left unmarked between two marked ranges starts a new count.
+        b.meta.par_numbered = vec![ids[1].clone(), ids[4].clone()];
+        b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 7)).unwrap().paragraphs[3].style_id = "body".into();
+        assert_eq!(texts(&b)[1..5], ["א. טקסט ראשון", "טקסט שני", "סעיף", "א. טקסט שלישי"]);
+        b.meta.par_numbered = vec![ids[1].clone(), ids[2].clone()];
+        assert_eq!(texts(&b)[1..3], ["א. טקסט ראשון", "ב. טקסט שני"]);
+        b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 7)).unwrap().paragraphs[3].style_id = "h2".into();
         b.meta.design.par_number_scope = "all".into();
         // The cursor at the start of a numbered paragraph stands after its number.
         b.meta.design.par_numbers = "hebrew".into();
