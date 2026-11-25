@@ -484,6 +484,8 @@ export class Editor {
             ? { label: "הסר מספור מהפסקה", disabled: ro, onClick: () => void this.numberPicked(false, [id]) }
             : { label: "מספר את הפסקה", disabled: ro, onClick: () => void this.numberPicked(true, [id]) }]
         : []),
+      { label: "הוסף כאן מקובץ Word…", disabled: ro, onClick: () => void this.insertWord(undefined, id) },
+      { label: "", sep: true, onClick: () => {} },
       { label: "בחר פסקאות מכאן", hint: "Shift+לחיצה", onClick: () => this.pickRange(id, id) },
       { label: "בחר מכאן עד סוף החלק", onClick: () => this.pickAll(id) },
       { label: "", sep: true, onClick: () => {} },
@@ -635,12 +637,13 @@ export class Editor {
           "div",
           { class: "empty-state" },
           h("p", { class: "strong", text: "החלק הזה ריק" }),
-          h("p", { class: "muted", text: "התחל להקליד, הדבק טקסט, או הוסף תמונה (למשל סריקה של מכתב הסכמה)." }),
+          h("p", { class: "muted", text: "התחל להקליד, הדבק טקסט, הוסף טקסט מקובץ Word, או הוסף תמונה (למשל סריקה של מכתב הסכמה)." }),
           h(
             "div",
             { class: "row center" },
             h("button", { class: "pill primary", text: "התחל לכתוב", onclick: () => void this.insertFirst() }),
             S.st?.readonly ? null : h("button", { class: "pill", text: "הוסף תמונה", onclick: () => void this.insertImage() }),
+            S.st?.readonly ? null : h("button", { class: "pill", text: "הוסף מקובץ Word", onclick: () => void this.insertWord() }),
           ),
         ),
       );
@@ -742,6 +745,38 @@ export class Editor {
       setCaret(t, "start");
     }
     toast("התמונה נוספה. אפשר לשנות את הגודל והמיקום שלה מתחת לתמונה.", { action: "בטל", onAction: () => emit("undo-request") });
+  }
+
+  /** Adds the text of Word files (asked for when not given) after the
+   * paragraph at the caret, or at the end of the part: a study someone
+   * brought after the book was laid out. Headings, styles and footnotes come
+   * with it, as in the import of a new book. */
+  async insertWord(files?: string[], at?: string) {
+    if (S.st?.readonly) return void toast("הספר פתוח לקריאה בלבד", { error: true });
+    const partId = this.partId || S.part;
+    const part = S.st?.parts.find((p) => p.id === partId);
+    if (!part || ["cover", "toc", "copyright", "blank"].includes(part.kind) || part.page)
+      return void toast("בחר חלק עם טקסט (למשל גוף הספר) כדי להוסיף אליו תוכן מקובץ Word");
+    await this.flushAll();
+    const paths = files ?? (await call<string[] | null>("pick_files", { title: "הוספה מקובץ Word (אפשר כמה קבצים יחד)", exts: ["docx", "txt"] }));
+    if (!paths?.length) return;
+    const cur = this.currentBlock();
+    const after = at ?? (cur && this.el.contains(cur) && this.partId === partId ? cur.dataset.id ?? null : null);
+    const where = after ? "אחרי הפסקה שבה הסמן" : `בסוף ״${part.name}״`;
+    if (files && !(await confirmBox(`להוסיף ${files.length === 1 ? "את הקובץ" : `${files.length} קבצים`} ל״${part.name}״, ${where}?`, "הוסף", "ביטול"))) return;
+    let r: { first: string | null; paragraphs: number; words: number; footnotes: number; report: { kind: string; text: string }[] };
+    try {
+      r = await mutate(call("insert_docx", { partId, after, paths }));
+    } catch {
+      return;
+    }
+    if (this.partId === partId) await this.load(partId);
+    const b = r.first ? this.el.querySelector<HTMLElement>(`.blk[data-id="${r.first}"]`) : null;
+    b?.scrollIntoView({ block: "start" });
+    const lost = r.report.filter((x) => x.kind === "dropped").map((x) => x.text);
+    const bits = [`נוספו ${r.paragraphs.toLocaleString("he-IL")} פסקאות (${r.words.toLocaleString("he-IL")} מילים)`];
+    if (r.footnotes) bits.push(`${r.footnotes.toLocaleString("he-IL")} הערות שוליים`);
+    toast(bits.join(" ועוד ") + (lost.length ? `. ${lost.join(". ")}` : ""), { action: "בטל", onAction: () => emit("undo-request"), ms: 8000 });
   }
 
   private makeImageBlock(p: Para, img: ParaImage): HTMLElement {

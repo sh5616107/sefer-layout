@@ -200,6 +200,9 @@ pub struct NewBookIn {
     text: Option<String>,
     docx: Option<String>,
     docx_map: Option<Vec<String>>,
+    /// Several Word files, in order, imported as one (in place of `docx`).
+    #[serde(default)]
+    docx_files: Option<Vec<String>>,
     /// The preview's choices for the Word file's own heading styles.
     #[serde(default)]
     docx_heads: Option<Vec<crate::docx::ImpHead>>,
@@ -292,10 +295,12 @@ pub async fn new_book(inp: NewBookIn, app: AppHandle, st: State<'_, AppState>) -
     else {
         return Ok(None);
     };
-    let imported = match &inp.docx {
-        Some(p) => Some(crate::docx::import(std::path::Path::new(p), inp.docx_heads.as_deref())?),
-        None => None,
+    let files: Vec<PathBuf> = match (&inp.docx_files, &inp.docx) {
+        (Some(v), _) if !v.is_empty() => v.iter().map(PathBuf::from).collect(),
+        (_, Some(p)) => vec![PathBuf::from(p)],
+        _ => Vec::new(),
     };
+    let imported = if files.is_empty() { None } else { Some(crate::docx::import_many(&files, inp.docx_heads.as_deref())?) };
     let mut fonts = FontManager::default();
     let catalog = st.0.catalog.lock().unwrap().clone();
     let mut book = build_new_book(&inp, fonts.clone(), imported);
@@ -454,8 +459,9 @@ pub fn forget_recent(path: String, st: State<'_, AppState>) {
 }
 
 #[tauri::command]
-pub async fn docx_preview(path: String, heads: Option<Vec<crate::docx::ImpHead>>) -> Res<crate::docx::DocxPreview> {
-    crate::docx::preview(std::path::Path::new(&path), heads.as_deref())
+pub async fn docx_preview(paths: Vec<String>, heads: Option<Vec<crate::docx::ImpHead>>) -> Res<crate::docx::DocxPreview> {
+    let files: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    crate::docx::preview(&files, heads.as_deref())
 }
 
 #[tauri::command]
@@ -466,6 +472,108 @@ pub async fn pick_file(title: String, exts: Vec<String>) -> Option<String> {
         .add_filter("קובץ", &e)
         .pick_file()
         .map(|p| p.to_string_lossy().to_string())
+}
+
+/// Several files at once. None when the user cancelled the dialog.
+#[tauri::command]
+pub async fn pick_files(title: String, exts: Vec<String>) -> Option<Vec<String>> {
+    let e: Vec<&str> = exts.iter().map(String::as_str).collect();
+    rfd::FileDialog::new()
+        .set_title(title)
+        .add_filter("קובץ", &e)
+        .pick_files()
+        .map(|v| v.into_iter().map(|p| p.to_string_lossy().to_string()).collect())
+}
+
+/// Adds the text of Word files (in order) into a part, after the paragraph
+/// `after` (at the end when None): a study someone brought after the book
+/// was already laid out.
+#[tauri::command]
+pub async fn insert_docx(
+    part_id: String,
+    after: Option<String>,
+    paths: Vec<String>,
+    app: AppHandle,
+    st: State<'_, AppState>,
+) -> Res<crate::docx::Inserted> {
+    let files: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    let imp = crate::docx::import_many(&files, None)?;
+    if imp.chapters.iter().all(|c| c.paras.is_empty()) {
+        return Err("לא נמצא טקסט בקובץ.".into());
+    }
+    let label = if files.len() == 1 { "הוספה מקובץ Word" } else { "הוספה מקבצי Word" };
+    let out = with_book(&st, |b| {
+        if b.readonly {
+            return Err("הספר פתוח לקריאה בלבד.".into());
+        }
+        b.edit(label, |root, meta| crate::docx::insert_into(root, meta, &part_id, after.as_deref(), imp))
+    })?;
+    schedule(&app, &st.0);
+    Ok(out)
+}
+
+/// A new part after `after`, filled with the text of Word files and named
+/// after the first of them. Returns the part's id.
+#[tauri::command]
+pub async fn add_part_docx(after: Option<String>, paths: Vec<String>, app: AppHandle, st: State<'_, AppState>) -> Res<String> {
+    let files: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    let imp = crate::docx::import_many(&files, None)?;
+    if imp.chapters.iter().all(|c| c.paras.is_empty()) {
+        return Err("לא נמצא טקסט בקובץ.".into());
+    }
+    let name = files
+        .first()
+        .and_then(|p| p.file_stem())
+        .map(|s| s.to_string_lossy().trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "חלק חדש".into());
+    let id = with_book(&st, |b| {
+        if b.readonly {
+            return Err("הספר פתוח לקריאה בלבד.".into());
+        }
+        b.edit("חלק מקובץ Word", |root, meta| {
+            let mut sec = SectionNode::new(&name, "page");
+            meta.parts.insert(sec.id.to_string(), PartMeta::for_kind("other"));
+            if let Some(flow) = sec.main_flow_mut() {
+                flow.paragraphs.clear();
+            }
+            let id = sec.id.to_string();
+            let pos = after
+                .as_ref()
+                .and_then(|a| root.sections.iter().position(|s| s.id.to_string() == *a))
+                .map_or(root.sections.len(), |i| i + 1);
+            root.sections.insert(pos, sec);
+            crate::docx::insert_into(root, meta, &id, None, imp).map(|_| id)
+        })
+    })?;
+    schedule(&app, &st.0);
+    Ok(id)
+}
+
+/// Moves a heading with all its content to before the paragraph `before`
+/// (the end of the part when None), as dragging a heading in Word's
+/// navigation pane does.
+#[tauri::command]
+pub fn move_heading(part_id: String, id: String, before: Option<String>, app: AppHandle, st: State<'_, AppState>) -> Res<bool> {
+    let moved = with_book(&st, |b| {
+        if b.readonly {
+            return Err("הספר פתוח לקריאה בלבד.".into());
+        }
+        // Try on a copy first: a drop that changes nothing makes no undo step.
+        let mut probe = b.main_paragraphs(&part_id).into_iter().cloned().collect::<Vec<_>>();
+        if !crate::docx::move_heading(&mut probe, &id, before.as_deref())? {
+            return Ok(false);
+        }
+        b.edit("הזזת כותרת", |root, _| {
+            let sec = root.sections.iter_mut().find(|s| s.id.to_string() == part_id).ok_or("אין חלק כזה")?;
+            let flow = sec.main_flow_mut().ok_or("אין טקסט בחלק")?;
+            crate::docx::move_heading(&mut flow.paragraphs, &id, before.as_deref())
+        })
+    })?;
+    if moved {
+        schedule(&app, &st.0);
+    }
+    Ok(moved)
 }
 
 #[tauri::command]
@@ -2193,6 +2301,7 @@ pub async fn wizard_preview(inp: NewBookIn, st: State<'_, AppState>) -> Res<Vec<
     let mut inp = inp;
     inp.docx = None;
     inp.docx_map = None;
+    inp.docx_files = None;
     if inp.text.as_deref().unwrap_or("").trim().is_empty() {
         inp.text = Some(SAMPLE_TEXT.to_string());
     }
@@ -2317,6 +2426,11 @@ pub fn set_paragraphs_numbered(ids: Vec<String>, on: bool, app: AppHandle, st: S
 }
 
 // ----------------------------------------------------------------- footnotes
+
+#[cfg(test)]
+pub fn footnote_refs_of(sec: &SectionNode) -> std::collections::HashSet<String> {
+    footnote_refs(sec)
+}
 
 /// Ids of the footnotes the section's text refers to.
 fn footnote_refs(sec: &SectionNode) -> std::collections::HashSet<String> {

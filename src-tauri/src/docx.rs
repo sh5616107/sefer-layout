@@ -595,8 +595,8 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
     out
 }
 
-pub fn preview(path: &Path, choices: Option<&[ImpHead]>) -> Result<DocxPreview, String> {
-    let imp = import(path, choices)?;
+pub fn preview(paths: &[std::path::PathBuf], choices: Option<&[ImpHead]>) -> Result<DocxPreview, String> {
+    let imp = import_many(paths, choices)?;
     Ok(DocxPreview {
         chapters: imp
             .chapters
@@ -623,6 +623,123 @@ fn slug(name: &str) -> String {
     format!("imp-{h:x}")
 }
 
+/// The heading styles and free styles of an import, in the book. Returns the
+/// style id for each of the file's own heading styles, by name. `reuse`
+/// (content added to a book that already has its design): a heading style
+/// the book already has by that name is used as it is, so its look stays.
+fn add_styles(root: &mut DocumentRoot, meta: &mut UiMeta, imp: &Imported, reuse: bool) -> HashMap<String, String> {
+    let mut head_ids: HashMap<String, String> = HashMap::new();
+    for h in &imp.heads {
+        if reuse {
+            if let Some(e) = meta.design.extra_heads.iter().find(|e| e.name == h.name) {
+                head_ids.insert(h.name.clone(), e.id.clone());
+                continue;
+            }
+        }
+        // Each a heading style of its own, at its level, looking at first
+        // like that level.
+        let key = slug(&h.name);
+        let mut e = meta.design.new_extra_head(&h.name, h.level, &key);
+        e.chapter = h.chapter;
+        e.in_toc = h.in_toc;
+        head_ids.insert(h.name.clone(), e.id.clone());
+        meta.design.extra_heads.retain(|x| x.id != e.id);
+        meta.design.extra_heads.push(e);
+    }
+    meta.design.apply(root);
+
+    // Free styles for custom Word styles.
+    for name in &imp.custom_styles {
+        if root.paragraph_styles.iter().any(|s| s.id == slug(name)) {
+            continue;
+        }
+        let base = root.paragraph_styles.iter().find(|s| s.id == "body").cloned().unwrap_or_default();
+        root.paragraph_styles.push(ParagraphStyle { id: slug(name), name: name.clone(), ..base });
+    }
+    head_ids
+}
+
+/// The style id an imported paragraph gets.
+fn style_of(p: &ImpPara, head_ids: &HashMap<String, String>) -> String {
+    match (&p.head, &p.style_name, p.role.as_str()) {
+        (Some(h), _, r) => head_ids.get(h).cloned().unwrap_or_else(|| r.to_string()),
+        (None, Some(n), _) => slug(n),
+        (None, None, r) => r.to_string(),
+    }
+}
+
+/// One imported paragraph as a paragraph of the book, at `idx`. Its Word
+/// footnotes become real footnotes: their paragraphs go to `notes_acc`
+/// (indexed after `notes_prev`), their references into the text.
+fn make_para(
+    p: &ImpPara,
+    style: &str,
+    idx: FractionalIndex,
+    notes_prev: &mut Option<FractionalIndex>,
+    notes_acc: &mut Vec<ParagraphNode>,
+) -> ParagraphNode {
+    let mut node = ParagraphNode::new(idx, style, &p.text);
+    node.heading_level = heading_level_of_style(style);
+    let n = node.text.chars().count();
+    let spans: Vec<TextSpan> = p
+        .spans
+        .iter()
+        .map(|&(s, e, b, i, u)| {
+            TextSpan::new(
+                s.min(n),
+                e.min(n),
+                CharacterFormat {
+                    font_weight: if b { Some(700) } else { None },
+                    italic: if i { Some(true) } else { None },
+                    underline: if u { Some(true) } else { None },
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    node.spans = normalize_spans(spans, n);
+    if !p.notes.is_empty() {
+        // Each Word footnote becomes a real footnote: its paragraph goes to
+        // the part's notes, and its reference into the text.
+        let mut notes = p.notes.clone();
+        notes.sort_by_key(|(pos, _)| *pos);
+        let chars: Vec<char> = node.text.chars().collect();
+        let mut new_text = String::new();
+        let mut map: Vec<usize> = Vec::with_capacity(chars.len() + 1);
+        let mut marks: Vec<(usize, String)> = Vec::new();
+        let mut next_note = 0usize;
+        let mut new_len = 0usize;
+        for i in 0..=chars.len() {
+            while next_note < notes.len() && notes[next_note].0.min(chars.len()) == i {
+                let nidx = next_index(notes_prev.as_ref(), None);
+                *notes_prev = Some(nidx.clone());
+                let np = ParagraphNode::new(nidx, "note", &notes[next_note].1);
+                marks.push((new_len, np.id.to_string()));
+                notes_acc.push(np);
+                new_text.push(crate::layout::FN_MARK);
+                new_len += 1;
+                next_note += 1;
+            }
+            map.push(new_len);
+            if i < chars.len() {
+                new_text.push(chars[i]);
+                new_len += 1;
+            }
+        }
+        let mut sp: Vec<TextSpan> = node
+            .spans
+            .iter()
+            .map(|t| TextSpan::new(map[t.start.min(chars.len())], map[t.end.min(chars.len())], t.format.clone()))
+            .collect();
+        for (at, id) in marks {
+            sp.push(TextSpan::new(at, at + 1, CharacterFormat { character_style_id: Some(format!("fn:{id}")), ..Default::default() }));
+        }
+        node.text = new_text;
+        node.spans = normalize_spans(sp, new_len);
+    }
+    node
+}
+
 /// Builds the sections from the imported chapters. `kinds` overrides the
 /// suggested part for each chapter (the preview step, spec 8.2).
 pub fn apply_import(
@@ -638,25 +755,7 @@ pub fn apply_import(
     let body_flow_idx = &mut None::<FractionalIndex>;
     body.main_flow_mut().unwrap().paragraphs.clear();
 
-    // The user's heading styles: each a heading style of its own, at its
-    // level, looking at first like that level.
-    let mut head_ids: HashMap<String, String> = HashMap::new();
-    for h in &imp.heads {
-        let key = slug(&h.name);
-        let mut e = meta.design.new_extra_head(&h.name, h.level, &key);
-        e.chapter = h.chapter;
-        e.in_toc = h.in_toc;
-        head_ids.insert(h.name.clone(), e.id.clone());
-        meta.design.extra_heads.retain(|x| x.id != e.id);
-        meta.design.extra_heads.push(e);
-    }
-    meta.design.apply(root);
-
-    // Free styles for custom Word styles.
-    for name in &imp.custom_styles {
-        let base = root.paragraph_styles.iter().find(|s| s.id == "body").cloned().unwrap_or_default();
-        root.paragraph_styles.push(ParagraphStyle { id: slug(name), name: name.clone(), ..base });
-    }
+    let head_ids = add_styles(root, meta, &imp, false);
 
     for (i, ch) in imp.chapters.iter().enumerate() {
         let kind = kinds.and_then(|k| k.get(i)).cloned().unwrap_or_else(|| ch.kind.clone());
@@ -675,11 +774,7 @@ pub fn apply_import(
         let mut notes_prev: Option<FractionalIndex> = None;
         let mut notes_acc: Vec<ParagraphNode> = Vec::new();
         for p in &ch.paras {
-            let style = match (&p.head, &p.style_name, p.role.as_str()) {
-                (Some(h), _, r) => head_ids.get(h).cloned().unwrap_or_else(|| r.to_string()),
-                (None, Some(n), _) => slug(n),
-                (None, None, r) => r.to_string(),
-            };
+            let style = style_of(p, &head_ids);
             let flow = if target_body { body.main_flow_mut().unwrap() } else { sec.as_mut().unwrap().main_flow_mut().unwrap() };
             let idx = if target_body {
                 let n = next_index(body_flow_idx.as_ref(), None);
@@ -690,65 +785,7 @@ pub fn apply_import(
                 prev = Some(n.clone());
                 n
             };
-            let mut node = ParagraphNode::new(idx, &style, &p.text);
-            node.heading_level = heading_level_of_style(&style);
-            let n = node.text.chars().count();
-            let spans: Vec<TextSpan> = p
-                .spans
-                .iter()
-                .map(|&(s, e, b, i, u)| {
-                    TextSpan::new(
-                        s.min(n),
-                        e.min(n),
-                        CharacterFormat {
-                            font_weight: if b { Some(700) } else { None },
-                            italic: if i { Some(true) } else { None },
-                            underline: if u { Some(true) } else { None },
-                            ..Default::default()
-                        },
-                    )
-                })
-                .collect();
-            node.spans = normalize_spans(spans, n);
-            if !p.notes.is_empty() {
-                // Each Word footnote becomes a real footnote: its paragraph goes to
-                // the part's notes, and its reference into the text.
-                let mut notes = p.notes.clone();
-                notes.sort_by_key(|(pos, _)| *pos);
-                let chars: Vec<char> = node.text.chars().collect();
-                let mut new_text = String::new();
-                let mut map: Vec<usize> = Vec::with_capacity(chars.len() + 1);
-                let mut marks: Vec<(usize, String)> = Vec::new();
-                let mut next_note = 0usize;
-                let mut new_len = 0usize;
-                for i in 0..=chars.len() {
-                    while next_note < notes.len() && notes[next_note].0.min(chars.len()) == i {
-                        let nidx = next_index(notes_prev.as_ref(), None);
-                        notes_prev = Some(nidx.clone());
-                        let np = ParagraphNode::new(nidx, "note", &notes[next_note].1);
-                        marks.push((new_len, np.id.to_string()));
-                        notes_acc.push(np);
-                        new_text.push(crate::layout::FN_MARK);
-                        new_len += 1;
-                        next_note += 1;
-                    }
-                    map.push(new_len);
-                    if i < chars.len() {
-                        new_text.push(chars[i]);
-                        new_len += 1;
-                    }
-                }
-                let mut sp: Vec<TextSpan> = node
-                    .spans
-                    .iter()
-                    .map(|t| TextSpan::new(map[t.start.min(chars.len())], map[t.end.min(chars.len())], t.format.clone()))
-                    .collect();
-                for (at, id) in marks {
-                    sp.push(TextSpan::new(at, at + 1, CharacterFormat { character_style_id: Some(format!("fn:{id}")), ..Default::default() }));
-                }
-                node.text = new_text;
-                node.spans = normalize_spans(sp, new_len);
-            }
+            let node = make_para(p, &style, idx, &mut notes_prev, &mut notes_acc);
             flow.paragraphs.push(node);
         }
         if !notes_acc.is_empty() {
@@ -773,6 +810,196 @@ pub fn apply_import(
     root.sections.extend(pre);
     root.sections.push(body.clone());
     root.sections.extend(post);
+}
+
+fn file_stem(path: &Path) -> String {
+    path.file_stem().map(|s| s.to_string_lossy().trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "קובץ".into())
+}
+
+/// Reads several Word or text files, in the given order, as one import: the
+/// chapters of each file follow those of the one before. A file's first
+/// stretch of text with no heading to name it is named after the file.
+pub fn import_many(paths: &[std::path::PathBuf], choices: Option<&[ImpHead]>) -> Result<Imported, String> {
+    if paths.len() == 1 {
+        return import(&paths[0], choices);
+    }
+    if paths.is_empty() {
+        return Err("לא נבחר קובץ.".into());
+    }
+    let mut all = Imported { chapters: Vec::new(), report: Vec::new(), footnotes: 0, words: 0, custom_styles: Vec::new(), heads: Vec::new() };
+    let mut notes: Vec<ReportLine> = Vec::new();
+    for path in paths {
+        let stem = file_stem(path);
+        let imp = import(path, choices).map_err(|e| format!("{stem}: {e}"))?;
+        let mut untitled = 0usize;
+        for mut c in imp.chapters {
+            if c.title.starts_with("קטע ") {
+                untitled += 1;
+                c.title = if untitled == 1 { stem.clone() } else { format!("{stem} ({untitled})") };
+                c.kind = suggest_kind(&c.title);
+            }
+            all.chapters.push(c);
+        }
+        all.footnotes += imp.footnotes;
+        all.words += imp.words;
+        for n in imp.custom_styles {
+            if !all.custom_styles.contains(&n) {
+                all.custom_styles.push(n);
+            }
+        }
+        for h in imp.heads {
+            match all.heads.iter_mut().find(|x| x.name == h.name) {
+                Some(x) => x.count += h.count,
+                None => all.heads.push(h),
+            }
+        }
+        // What one file lost or changed, by file; what was kept is summed below.
+        for r in imp.report.into_iter().filter(|r| r.kind != "kept") {
+            notes.push(ReportLine { kind: r.kind, text: format!("{stem}: {}", r.text) });
+        }
+    }
+    let n_heads = all.chapters.iter().flat_map(|c| c.paras.iter()).filter(|p| p.role.starts_with('h')).count();
+    all.report.push(ReportLine { kind: "kept".into(), text: format!("{} קבצים יובאו, לפי הסדר שבחרת", paths.len()) });
+    all.report.push(ReportLine { kind: "kept".into(), text: format!("{n_heads} כותרות נשמרו ככותרות") });
+    if all.footnotes > 0 {
+        all.report.push(ReportLine { kind: "kept".into(), text: format!("{} הערות שוליים נקראו מהקבצים", all.footnotes) });
+    }
+    if !all.heads.is_empty() {
+        all.report.push(ReportLine {
+            kind: "kept".into(),
+            text: format!(
+                "{} סגנונות כותרת נשמרו בשמם: {}",
+                all.heads.len(),
+                all.heads.iter().map(|h| format!("{} (רמה {})", h.name, h.level)).collect::<Vec<_>>().join(", ")
+            ),
+        });
+    }
+    if !all.custom_styles.is_empty() {
+        all.report.push(ReportLine {
+            kind: "kept".into(),
+            text: format!("{} סגנונות נשמרו כסגנונות חופשיים: {}", all.custom_styles.len(), all.custom_styles.join(", ")),
+        });
+    }
+    all.report.extend(notes);
+    Ok(all)
+}
+
+/// What adding a Word file into a part did.
+#[derive(Serialize)]
+pub struct Inserted {
+    /// The first paragraph added, to show it.
+    pub first: Option<String>,
+    pub paragraphs: usize,
+    pub words: usize,
+    pub footnotes: usize,
+    pub report: Vec<ReportLine>,
+}
+
+/// Gives the paragraphs of a flow fresh positions in their order.
+pub fn reindex(paras: &mut [ParagraphNode]) {
+    let mut prev: Option<FractionalIndex> = None;
+    for p in paras.iter_mut() {
+        let n = next_index(prev.as_ref(), None);
+        prev = Some(n.clone());
+        p.index = n;
+    }
+}
+
+/// Puts the text of an import into a part of a book that already exists,
+/// after the paragraph `after` (at the end of the part when None). An empty
+/// paragraph there takes the text in its place. Heading styles the book
+/// already has by name are used as they are; new ones are added. The
+/// footnotes go to the part's notes.
+pub fn insert_into(
+    root: &mut DocumentRoot,
+    meta: &mut UiMeta,
+    part_id: &str,
+    after: Option<&str>,
+    imp: Imported,
+) -> Result<Inserted, String> {
+    use tok_core::model::{Flow, FlowId, FlowType};
+    if !root.sections.iter().any(|s| s.id.to_string() == part_id) {
+        return Err("אין חלק כזה".into());
+    }
+    let paras: Vec<&ImpPara> = imp.chapters.iter().flat_map(|c| c.paras.iter()).collect();
+    if paras.is_empty() {
+        return Err("לא נמצא טקסט בקובץ.".into());
+    }
+    let head_ids = add_styles(root, meta, &imp, true);
+    let mut notes_prev: Option<FractionalIndex> = root
+        .sections
+        .iter()
+        .find(|s| s.id.to_string() == part_id)
+        .and_then(|s| s.flows.iter().find(|f| f.flow_type == FlowType::Footnote))
+        .and_then(|f| f.paragraphs.last().map(|p| p.index.clone()));
+    let mut notes_acc: Vec<ParagraphNode> = Vec::new();
+    let nodes: Vec<ParagraphNode> = paras
+        .iter()
+        .map(|p| make_para(p, &style_of(p, &head_ids), FractionalIndex::initial(), &mut notes_prev, &mut notes_acc))
+        .collect();
+    let first = nodes.first().map(|n| n.id.to_string());
+    let words = nodes.iter().map(|n| n.text.split_whitespace().count()).sum();
+    let count = nodes.len();
+    let sec = root.sections.iter_mut().find(|s| s.id.to_string() == part_id).unwrap();
+    let flow = sec.main_flow_mut().ok_or("אין טקסט בחלק")?;
+    let mut at = after
+        .and_then(|a| flow.paragraphs.iter().position(|p| p.id.to_string() == a))
+        .map_or(flow.paragraphs.len(), |i| i + 1);
+    // The caret in an empty paragraph: the text goes in its place.
+    if at > 0 {
+        let p = &flow.paragraphs[at - 1];
+        if p.text.trim().is_empty() && p.image.is_none() && p.ornament.is_none() {
+            flow.paragraphs.remove(at - 1);
+            at -= 1;
+        }
+    }
+    flow.paragraphs.splice(at..at, nodes);
+    reindex(&mut flow.paragraphs);
+    if !notes_acc.is_empty() {
+        if !sec.flows.iter().any(|f| f.flow_type == FlowType::Footnote) {
+            sec.flows.push(Flow::new(FlowId::new("notes"), FlowType::Footnote));
+        }
+        if let Some(f) = sec.flows.iter_mut().find(|f| f.flow_type == FlowType::Footnote) {
+            f.paragraphs.extend(notes_acc);
+        }
+    }
+    Ok(Inserted { first, paragraphs: count, words, footnotes: imp.footnotes, report: imp.report })
+}
+
+/// The paragraphs a heading carries with it: the heading and everything after
+/// it up to the next heading of its level or higher. Returns the range in
+/// `paras`.
+pub fn heading_block(paras: &[ParagraphNode], head: usize) -> std::ops::Range<usize> {
+    let depth = crate::book::heading_depth(&paras[head].style_id).unwrap_or(1);
+    let end = paras[head + 1..]
+        .iter()
+        .position(|p| crate::book::heading_depth(&p.style_id).is_some_and(|d| d <= depth))
+        .map_or(paras.len(), |i| head + 1 + i);
+    head..end
+}
+
+/// Moves a heading with all its content (its block, as in Word's navigation
+/// pane) to before the paragraph `before`, or to the end of the part when
+/// None. Returns false when there is nothing to move (the place is inside the
+/// block itself, or where it already is).
+pub fn move_heading(paras: &mut Vec<ParagraphNode>, head: &str, before: Option<&str>) -> Result<bool, String> {
+    let h = paras.iter().position(|p| p.id.to_string() == head).ok_or("הכותרת לא נמצאה")?;
+    if crate::book::heading_depth(&paras[h].style_id).is_none() {
+        return Err("הפסקה הזו אינה כותרת".into());
+    }
+    let block = heading_block(paras, h);
+    let to = match before {
+        Some(b) => paras.iter().position(|p| p.id.to_string() == b).ok_or("המקום לא נמצא")?,
+        None => paras.len(),
+    };
+    if to >= block.start && to <= block.end {
+        return Ok(false);
+    }
+    let moved: Vec<ParagraphNode> = paras.drain(block.clone()).collect();
+    let at = if to > block.end { to - moved.len() } else { to };
+    paras.splice(at..at, moved);
+    reindex(paras);
+    Ok(true)
 }
 
 fn default_name(kind: &str) -> &'static str {
@@ -909,6 +1136,167 @@ mod tests {
         // ...or a chapter of its own.
         let mine = [ImpHead { name: "שם הכותב".into(), level: 1, chapter: true, in_toc: true, count: 0 }];
         assert_eq!(import(&path, Some(&mine)).unwrap().chapters.len(), 4);
+    }
+
+    /// A plain Word file: paragraphs of (Word style id, text), the styles of
+    /// `sample_docx`, and a footnote on every paragraph whose text ends in "*".
+    fn plain_docx(name: &str, paras: &[(&str, &str)]) -> std::path::PathBuf {
+        let styles = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:style w:type="paragraph" w:default="1" w:styleId="a"><w:name w:val="Normal"/></w:style>
+<w:style w:type="paragraph" w:styleId="1"><w:name w:val="heading 1"/><w:basedOn w:val="a"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
+<w:style w:type="paragraph" w:styleId="2"><w:name w:val="heading 2"/><w:basedOn w:val="a"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr></w:style>
+<w:style w:type="paragraph" w:customStyle="1" w:styleId="hav"><w:name w:val="כותרת חבורה"/><w:basedOn w:val="1"/></w:style>
+</w:styles>"#;
+        let mut body = String::new();
+        let mut notes = String::new();
+        let mut n = 1;
+        for (style, text) in paras {
+            let st = if style.is_empty() { String::new() } else { format!(r#"<w:pPr><w:pStyle w:val="{style}"/></w:pPr>"#) };
+            let (t, note) = match text.strip_suffix('*') {
+                Some(t) => (t, true),
+                None => (*text, false),
+            };
+            let r = if note {
+                n += 1;
+                notes += &format!(r#"<w:footnote w:id="{n}"><w:p><w:r><w:t>הערה על {t}</w:t></w:r></w:p></w:footnote>"#);
+                format!(r#"<w:r><w:t>{t}</w:t></w:r><w:r><w:footnoteReference w:id="{n}"/></w:r>"#)
+            } else {
+                format!("<w:r><w:t>{t}</w:t></w:r>")
+            };
+            body += &format!("<w:p>{st}{r}</w:p>");
+        }
+        let doc = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+        );
+        let fns = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:type="separator" w:id="0"/>{notes}</w:footnotes>"#
+        );
+        let dir = std::env::temp_dir().join(format!("keter-docx-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{name}.docx"));
+        let f = std::fs::File::create(&path).unwrap();
+        let mut z = zip::ZipWriter::new(f);
+        let o = zip::write::SimpleFileOptions::default();
+        z.start_file("word/styles.xml", o).unwrap();
+        z.write_all(styles.as_bytes()).unwrap();
+        z.start_file("word/document.xml", o).unwrap();
+        z.write_all(doc.as_bytes()).unwrap();
+        z.start_file("word/footnotes.xml", o).unwrap();
+        z.write_all(fns.as_bytes()).unwrap();
+        z.finish().unwrap();
+        path
+    }
+
+    fn new_book_from(imp: Option<Imported>) -> crate::book::Book {
+        let inp: crate::cmds::NewBookIn = serde_json::from_value(serde_json::json!({
+            "title": "בדיקה", "author": "", "kind": "iyun", "size": "17x24",
+            "custom_w": null, "custom_h": null, "text": null, "docx": null, "docx_map": null
+        }))
+        .unwrap();
+        crate::cmds::build_new_book(&inp, tok_typeset::font::FontManager::default(), imp)
+    }
+
+    fn body_texts(b: &crate::book::Book) -> Vec<String> {
+        let sec = b.root.sections.iter().find(|s| b.part_meta(s).kind == "body").unwrap();
+        sec.main_flow().unwrap().paragraphs.iter().map(|p| p.text.replace(crate::layout::FN_MARK, "")).collect()
+    }
+
+    #[test]
+    fn several_files_import_as_one_in_order() {
+        let a = plain_docx("הקדמה", &[("", "דברי הקדמה*")]);
+        let b = plain_docx("חבורה א", &[("hav", "חבורה ראשונה"), ("", "טקסט א*")]);
+        let c = plain_docx("חבורה ב", &[("hav", "חבורה שנייה"), ("", "טקסט ב"), ("hav", "חבורה שלישית"), ("", "טקסט ג*")]);
+        let imp = import_many(&[a, b, c], None).unwrap();
+        let titles: Vec<&str> = imp.chapters.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["הקדמה", "חבורה ראשונה", "חבורה שנייה", "חבורה שלישית"], "a file's untitled start is named after the file");
+        assert_eq!(imp.chapters[0].kind, "preface", "the file's name suggests the part");
+        assert_eq!(imp.footnotes, 3);
+        assert_eq!(imp.heads.len(), 1);
+        assert_eq!(imp.heads[0].count, 3, "a heading style used in several files is one style");
+        let p = preview(&[plain_docx("x", &[("", "א")]), plain_docx("y", &[("", "ב")])], None).unwrap();
+        assert_eq!(p.chapters.len(), 2);
+
+        let kinds: Vec<String> = vec!["preface".into(), "body".into(), "body".into(), "body".into()];
+        let inp: crate::cmds::NewBookIn = serde_json::from_value(serde_json::json!({
+            "title": "בדיקה", "author": "", "kind": "iyun", "size": "17x24",
+            "custom_w": null, "custom_h": null, "text": null, "docx": null, "docx_map": kinds
+        }))
+        .unwrap();
+        let bk = crate::cmds::build_new_book(&inp, tok_typeset::font::FontManager::default(), Some(imp));
+        assert!(bk.root.sections.iter().any(|s| s.name == "הקדמה" && bk.part_meta(s).kind == "preface"));
+        assert_eq!(body_texts(&bk), ["חבורה ראשונה", "טקסט א", "חבורה שנייה", "טקסט ב", "חבורה שלישית", "טקסט ג"]);
+    }
+
+    #[test]
+    fn a_word_file_goes_in_after_a_paragraph() {
+        let first = plain_docx("ספר", &[("hav", "חבורה ראשונה"), ("", "טקסט א*"), ("hav", "חבורה שלישית"), ("", "טקסט ג")]);
+        let mut bk = new_book_from(Some(import(&first, None).unwrap()));
+        let hav = bk.meta.design.extra_heads.iter().find(|e| e.name == "כותרת חבורה").unwrap().id.clone();
+        let body_id = bk.root.sections.iter().find(|s| bk.part_meta(s).kind == "body").unwrap().id.to_string();
+        let after = bk.main_paragraphs(&body_id)[1].id.to_string();
+
+        let late = plain_docx("מאוחרת", &[("hav", "חבורה שנייה"), ("", "טקסט ב*"), ("2", "סעיף")]);
+        let imp = import(&late, None).unwrap();
+        let r = bk.edit("הוספה", |root, meta| insert_into(root, meta, &body_id, Some(&after), imp)).unwrap();
+        assert_eq!(r.paragraphs, 3);
+        assert_eq!(r.footnotes, 1);
+        assert_eq!(body_texts(&bk), ["חבורה ראשונה", "טקסט א", "חבורה שנייה", "טקסט ב", "סעיף", "חבורה שלישית", "טקסט ג"]);
+        let paras = bk.main_paragraphs(&body_id);
+        assert_eq!(paras[2].style_id, hav, "the book's own heading style of that name is used");
+        assert_eq!(paras[4].style_id, "h2");
+        assert!(paras.windows(2).all(|w| w[0].index < w[1].index), "positions follow the order");
+        assert_eq!(bk.meta.design.extra_heads.iter().filter(|e| e.name == "כותרת חבורה").count(), 1);
+        let sec = bk.root.sections.iter().find(|s| s.id.to_string() == body_id).unwrap();
+        let notes = sec.flows.iter().find(|f| f.flow_type == tok_core::model::FlowType::Footnote).unwrap();
+        assert_eq!(notes.paragraphs.len(), 2);
+        let refs = crate::cmds::footnote_refs_of(sec);
+        assert!(notes.paragraphs.iter().all(|n| refs.contains(&n.id.to_string())), "every note has its reference");
+        bk.relayout_now();
+
+        // An empty paragraph at the caret takes the text in its place.
+        let empty_after = {
+            let flow = bk.root.sections.iter_mut().find(|s| s.id.to_string() == body_id).unwrap().main_flow_mut().unwrap();
+            let p = ParagraphNode::new(next_index(flow.paragraphs.last().map(|p| &p.index), None), "body", "");
+            let id = p.id.to_string();
+            flow.paragraphs.push(p);
+            id
+        };
+        let imp = import(&plain_docx("סוף", &[("", "שורה אחרונה")]), None).unwrap();
+        bk.edit("הוספה", |root, meta| insert_into(root, meta, &body_id, Some(&empty_after), imp)).unwrap();
+        assert_eq!(body_texts(&bk).last().unwrap(), "שורה אחרונה");
+        assert!(!bk.main_paragraphs(&body_id).iter().any(|p| p.id.to_string() == empty_after));
+    }
+
+    #[test]
+    fn a_heading_moves_with_its_content() {
+        let f = plain_docx(
+            "סדר",
+            &[("", "פתיחה"), ("1", "א"), ("", "טקסט א"), ("2", "א1"), ("", "טקסט א1"), ("1", "ב"), ("", "טקסט ב"), ("1", "ג"), ("", "טקסט ג")],
+        );
+        let bk = new_book_from(Some(import(&f, None).unwrap()));
+        let mut paras: Vec<ParagraphNode> = bk.root.sections.iter().filter_map(|s| s.main_flow()).flat_map(|f| f.paragraphs.clone()).collect();
+        let id = |paras: &[ParagraphNode], t: &str| paras.iter().find(|p| p.text == t).unwrap().id.to_string();
+        let texts = |paras: &[ParagraphNode]| paras.iter().map(|p| p.text.clone()).collect::<Vec<_>>();
+        // "ג" before "א": its text goes with it.
+        let (g, a) = (id(&paras, "ג"), id(&paras, "א"));
+        assert!(move_heading(&mut paras, &g, Some(&a)).unwrap());
+        assert_eq!(texts(&paras), ["פתיחה", "ג", "טקסט ג", "א", "טקסט א", "א1", "טקסט א1", "ב", "טקסט ב"]);
+        // "א" to the end: its sub-heading goes with it.
+        assert!(move_heading(&mut paras, &a, None).unwrap());
+        assert_eq!(texts(&paras), ["פתיחה", "ג", "טקסט ג", "ב", "טקסט ב", "א", "טקסט א", "א1", "טקסט א1"]);
+        assert!(paras.windows(2).all(|w| w[0].index < w[1].index));
+        // Into itself, or where it already is: nothing to do.
+        let a1 = id(&paras, "א1");
+        assert!(!move_heading(&mut paras, &a, Some(&a1)).unwrap());
+        let b = id(&paras, "ב");
+        assert!(!move_heading(&mut paras, &b, Some(&a)).unwrap());
+        // A sub-heading moves alone.
+        let tg = id(&paras, "טקסט ג");
+        assert!(move_heading(&mut paras, &a1, Some(&tg)).unwrap());
+        assert_eq!(texts(&paras), ["פתיחה", "ג", "א1", "טקסט א1", "טקסט ג", "ב", "טקסט ב", "א", "טקסט א"]);
+        let tb = id(&paras, "טקסט ב");
+        assert!(move_heading(&mut paras, &tb, None).is_err(), "only a heading moves");
     }
 
     #[test]

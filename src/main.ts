@@ -18,6 +18,7 @@ import { setIcon } from "./icons";
 import { mountSplitters } from "./resize";
 import { checkOnStartup } from "./update";
 import { browseLibrary } from "./library";
+import { headMenu, startHeadDrag } from "./headdrag";
 import { rememberPlace, restoreCaret, restorePlace, wirePlace } from "./resume";
 
 let mounted = false;
@@ -112,7 +113,20 @@ function drawWriting() {
       h("button", { class: "w-part" + (p.id === S.part ? " on" : ""), text: p.name, onclick: () => { S.part = p.id; void editor.load(p.id); drawWriting(); } }),
     );
     if (p.id === S.part) {
-      for (const x of p.headings) nav.append(h("button", { class: "w-head", style: { paddingInlineStart: `${x.depth * 12}px` }, text: x.text || "(בלי טקסט)", onclick: () => void editor.focusPar(x.id) }));
+      p.headings.forEach((x, i) =>
+        nav.append(
+          h("button", {
+            class: "w-head",
+            dataset: { head: x.id },
+            title: "גרור כדי להזיז את הכותרת עם כל התוכן שלה",
+            style: { paddingInlineStart: `${x.depth * 12}px` },
+            text: x.text || "(בלי טקסט)",
+            onclick: () => void editor.focusPar(x.id),
+            onpointerdown: (e: PointerEvent) => startHeadDrag(e, e.currentTarget as HTMLElement, () => [...nav.querySelectorAll<HTMLElement>(".w-head")], p, x.id),
+            oncontextmenu: (e: MouseEvent) => headMenu(e, p, i),
+          }),
+        ),
+      );
     }
   }
 }
@@ -327,9 +341,11 @@ function wireGlobal() {
   window.addEventListener("beforeunload", () => void saveNow());
   getCurrentWebview().onDragDropEvent((ev) => {
     if (ev.payload.type !== "drop") return;
-    const f = ev.payload.paths.find((p) => /\.(docx|txt)$/i.test(p));
-    if (f && $("app").hidden) newBookWizard(true, f);
-    else if (f) toast("כדי לייבא קובץ Word לספר חדש, חזור למסך הפתיחה (תפריט ← סגור ספר)");
+    const fs = ev.payload.paths.filter((p) => /\.(docx|txt)$/i.test(p));
+    if (!fs.length) return;
+    if ($("app").hidden) newBookWizard(true, fs);
+    // A book is open: the files go into it, after the paragraph at the caret.
+    else void editor.insertWord(fs);
   }).catch(() => undefined);
 }
 
