@@ -69,6 +69,9 @@ pub struct Design {
     /// Every part of the book starts again too, unless "book".
     pub par_number_restart: String,
     pub par_number_bold: bool,
+    /// Which paragraphs are numbered: "all" (every paragraph of text) or
+    /// "marked" (only those marked in the editor, `UiMeta::par_numbered`).
+    pub par_number_scope: String,
     // Footnotes
     pub note_size: f32,
     pub note_leading: f32,
@@ -318,6 +321,7 @@ impl Design {
             par_number_form: "dot".into(),
             par_number_restart: "chapter".into(),
             par_number_bold: true,
+            par_number_scope: "all".into(),
             note_size: 9.0,
             note_leading: 11.5,
             note_marker: "digits".into(),

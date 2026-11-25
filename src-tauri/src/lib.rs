@@ -149,6 +149,7 @@ pub fn run() {
             cmds::hit_text,
             cmds::set_page_break,
             cmds::set_toc_entry,
+            cmds::set_paragraphs_numbered,
             cmds::set_toc_ornament,
             cmds::set_toc_style,
             library::library_scan,

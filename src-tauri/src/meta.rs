@@ -162,6 +162,10 @@ pub struct UiMeta {
     /// paragraph id: each step takes `layout::SPACE_STEP` of its space away.
     #[serde(default)]
     pub par_space: HashMap<String, i8>,
+    /// Paragraphs marked in the editor to be numbered, when only marked
+    /// paragraphs are (`Design::par_number_scope` "marked").
+    #[serde(default)]
+    pub par_numbered: Vec<String>,
     /// Pages (by their first paragraph) whose short columns may take as much
     /// extra space between lines and paragraphs as needed to end evenly.
     pub page_fill: Vec<String>,
@@ -218,6 +222,7 @@ impl Default for UiMeta {
             toc_hidden: Vec::new(),
             par_tight: HashMap::new(),
             par_space: HashMap::new(),
+            par_numbered: Vec::new(),
             page_fill: Vec::new(),
             chapter_orn: None,
             chapter_orn_pos: "before".into(),

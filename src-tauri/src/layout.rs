@@ -501,6 +501,8 @@ fn number_paragraphs(doc: &mut DocumentRoot, meta: &UiMeta) {
     if !numbers_paragraphs(d) {
         return;
     }
+    // Only the paragraphs marked in the editor, when the design says so.
+    let marked: Option<HashSet<&str>> = (d.par_number_scope == "marked").then(|| meta.par_numbered.iter().map(String::as_str).collect());
     let mut n = 0usize;
     for sec in doc.sections.iter_mut() {
         let kind = meta.parts.get(&sec.id.to_string()).map(|p| p.kind.clone()).unwrap_or_else(|| "body".into());
@@ -519,6 +521,9 @@ fn number_paragraphs(doc: &mut DocumentRoot, meta: &UiMeta) {
                 continue;
             }
             if !matches!(p.style_id.as_str(), "body" | "opening") || p.image.is_some() || p.ornament.is_some() || p.text.trim().is_empty() {
+                continue;
+            }
+            if marked.as_ref().is_some_and(|m| !m.contains(p.id.to_string().as_str())) {
                 continue;
             }
             n += 1;
