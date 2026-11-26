@@ -323,6 +323,9 @@ fn install_book(app: &AppHandle, st: &State<'_, AppState>, mut book: Book, path:
     close_current(st);
     let lock = files::take_lock(&path);
     book.readonly = lock.is_none();
+    if !book.readonly {
+        files::clean_stale_temps(&path);
+    }
     book.path = Some(path.clone());
     if save_now && !book.readonly {
         files::save_to(&mut book, &path)?;
@@ -341,12 +344,8 @@ fn install_book(app: &AppHandle, st: &State<'_, AppState>, mut book: Book, path:
 }
 
 fn close_current(st: &State<'_, AppState>) {
-    let prev = st.0.book.lock().unwrap().take();
-    if let Some(b) = prev {
-        if let Some(p) = &b.path {
-            let _ = std::fs::remove_file(files::lock_path(p));
-        }
-    }
+    st.0.book.lock().unwrap().take();
+    // Closing the handle deletes the lock file (it is opened delete-on-close).
     *st.0.lock.lock().unwrap() = None;
 }
 
