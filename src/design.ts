@@ -1264,14 +1264,20 @@ function tocStyles(): HTMLElement {
         void set(t, { show: v });
       }),
       t.show
-        ? h("button", {
-            class: "link small",
-            text: open ? "סגור" : `${t.page ? "עם מספר עמוד" : "בלי מספר עמוד"} · ${t.size || d.body_size} נק׳${t.bold ? " · מודגש" : ""}`,
-            onclick: () => {
-              tocStyleOpen = open ? "" : t.style;
-              draw();
+        ? h(
+            "button",
+            {
+              class: `toc-style-drop${open ? " open" : ""}`,
+              "aria-expanded": String(open),
+              title: open ? "סגירת ההגדרות של הרמה" : "פתיחת ההגדרות של הרמה",
+              onclick: () => {
+                tocStyleOpen = open ? "" : t.style;
+                draw();
+              },
             },
-          })
+            h("span", { class: "toc-style-sum", text: `${t.page ? "עם מספר עמוד" : "בלי מספר עמוד"} · ${t.size || d.body_size} נק׳${t.bold ? " · מודגש" : ""}` }),
+            h("span", { class: "toc-style-chev" }, icon("next", 12)),
+          )
         : null,
     );
     if (!open) return h("div", { class: "toc-style" }, head);
