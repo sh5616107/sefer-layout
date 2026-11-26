@@ -415,14 +415,14 @@ fn build(t: &PageTpl, s: f32, side: f32, text_w: f32) -> Vec<ParagraphNode> {
 // --------------------------------------------------------------- geometry
 
 /// How far the frame reaches out from the text block into the margins.
-fn reach(meta: &UiMeta) -> f32 {
+pub(crate) fn reach(meta: &UiMeta) -> f32 {
     let d = &meta.design;
     let least = d.margin_top.min(d.margin_bottom).min(d.margin_inner).min(d.margin_outer);
     mm_to_pt((least - 7.0).clamp(0.0, 7.0))
 }
 
 /// Room the frame's drawing takes inside it: (side, top, bottom), in pt.
-fn padding(t: &PageTpl, w: f32, h: f32) -> (f32, f32, f32) {
+pub(crate) fn padding(t: &PageTpl, w: f32, h: f32) -> (f32, f32, f32) {
     match t.look.as_str() {
         "img" => match t.frame_img.as_ref().and_then(|i| i.inset.map(|k| (k * w.min(h), i.inset_tb))) {
             // A gate from the program's library: its head and foot are deeper.
@@ -593,7 +593,7 @@ pub fn add_frames(pages: &mut [PageLayoutBox], page_part: &[String], meta: &UiMe
 
 /// A library frame under everything on the page: a picture, or a frame from
 /// the program's library drawn for this size.
-fn place_frame(p: &mut PageLayoutBox, im: &LibImg, r: PhysicalRect) {
+pub(crate) fn place_frame(p: &mut PageLayoutBox, im: &LibImg, r: PhysicalRect) {
     if crate::libpack::is_vector(&im.asset) {
         p.ornaments.insert(
             0,
@@ -662,7 +662,7 @@ fn gapped(id: &str, mut r: PhysicalRect) -> PhysicalRect {
 /// Pixel size of a library picture the book uses, wherever it is used.
 fn lib_px(meta: &UiMeta, asset: &str) -> (u32, u32) {
     let tpl = meta.parts.values().filter_map(|m| m.page.as_ref()).flat_map(|t| [t.frame_img.as_ref(), t.orn_img.as_ref()]);
-    tpl.chain([meta.cover.frame.as_ref(), meta.cover.ornament.as_ref(), meta.chapter_orn.as_ref(), meta.chapter_end_orn.as_ref(), meta.note_sep_orn.as_ref(), meta.note_sep_side_orn.as_ref(), meta.header_leader_orn.as_ref()])
+    tpl.chain([meta.cover.frame.as_ref(), meta.cover.ornament.as_ref(), meta.chapter_orn.as_ref(), meta.chapter_end_orn.as_ref(), meta.note_sep_orn.as_ref(), meta.note_sep_side_orn.as_ref(), meta.header_leader_orn.as_ref(), meta.toc_orn.as_ref(), meta.divider_frame.as_ref(), meta.divider_sep_orn.as_ref()])
         .flatten()
         .find(|i| i.asset == asset)
         .map_or((0, 0), |i| (i.w_px, i.h_px))

@@ -650,6 +650,8 @@ pub struct Structure {
     header_leader_orn: Option<crate::library::LibImg>,
     toc_orn: Option<crate::library::LibImg>,
     toc_orn_size: f32,
+    divider_frame: Option<crate::library::LibImg>,
+    divider_sep_orn: Option<crate::library::LibImg>,
     /// How every heading style shows in the table of contents, as set or
     /// by default.
     toc_styles: Vec<crate::design::TocStyle>,
@@ -745,6 +747,8 @@ fn structure_of(b: &Book) -> Structure {
         header_leader_orn: b.meta.header_leader_orn.clone(),
         toc_orn: b.meta.toc_orn.clone(),
         toc_orn_size: b.meta.toc_orn_size,
+        divider_frame: b.meta.divider_frame.clone(),
+        divider_sep_orn: b.meta.divider_sep_orn.clone(),
         toc_styles: b.meta.design.head_style_ids().iter().map(|id| b.meta.design.toc_style(id)).collect(),
     }
 }
@@ -1769,6 +1773,28 @@ pub fn set_toc_ornament(img: Option<crate::library::LibImg>, size: Option<f32>, 
             meta.toc_orn = img;
             if let Some(s) = size {
                 meta.toc_orn_size = s.clamp(0.0, 100.0);
+            }
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+/// A picture from the library on the divider pages: "frame" (around the
+/// page) or "sep" (between the names). Choosing one sets the page to use
+/// it; taking it away goes back to no frame / a plain line.
+#[tauri::command]
+pub fn set_divider_image(which: String, img: Option<crate::library::LibImg>, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        b.edit("עיצוב החוצץ", |_, meta| {
+            let d = &mut meta.design;
+            if which == "frame" {
+                d.divider_look = if img.is_some() { "img".into() } else if d.divider_look == "img" { "none".into() } else { d.divider_look.clone() };
+                meta.divider_frame = img;
+            } else {
+                d.divider_sep = if img.is_some() { "orn".into() } else if d.divider_sep == "orn" { "line".into() } else { d.divider_sep.clone() };
+                meta.divider_sep_orn = img;
             }
         });
         Ok(())
@@ -3959,6 +3985,121 @@ mod toc_style_tests {
         let content = b.engine.content_rect_for_side(tok_typeset::multi_flow::SpreadSide::Recto);
         let y = page.frames.iter().filter(|f| f.flow_id != "header").flat_map(|f| f.lines.iter().filter(|l| l.paragraph_id == Some(div_id)).map(move |l| f.rect.y + l.baseline_y)).next().unwrap();
         assert!(y > content.y + content.height * 0.25 && y < content.y + content.height * 0.6, "divider at {y}");
+    }
+
+    /// A book with three sections (dividers), each in list mode: the page
+    /// of the second shows all three names, its own in full ink and the
+    /// others faded, the book's name over them, a separator between each
+    /// two, and a gate from the library that runs off the foot of the page.
+    fn divider_list_book(sep: &str) -> (Book, Vec<tok_core::id::NodeId>) {
+        let body = "טקסט ארוך של הסימן שממלא את העמוד ועוד מילים. ".repeat(6);
+        let names = ["טעם כעיקר", "נותן טעם לפגם", "חתיכה נעשית נבילה", "בשר בחלב", "נ״ט בר נ״ט", "ביטול יבש ביבש", "בהמה המקשה"];
+        let mut lines = Vec::new();
+        for n in names {
+            lines.push(n.to_string());
+            lines.push(body.clone());
+        }
+        let inp: NewBookIn = serde_json::from_value(serde_json::json!({
+            "title": "שירת הבאר", "author": "המחבר", "kind": "iyun", "size": "17x24",
+            "custom_w": null, "custom_h": null,
+            "text": lines.join("\n"), "docx": null, "docx_map": null
+        }))
+        .unwrap();
+        let mut b = build_new_book(&inp, tok_typeset::font::FontManager::default(), None);
+        let flow = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 14)).expect("text");
+        let mut ids = Vec::new();
+        for (i, p) in flow.paragraphs.iter_mut().enumerate() {
+            if i % 2 == 0 {
+                p.style_id = crate::layout::DIVIDER.into();
+                ids.push(p.id);
+            }
+        }
+        let d = &mut b.meta.design;
+        d.divider_mode = "list".into();
+        d.divider_title = true;
+        d.divider_frame_width = 75.0;
+        d.divider_bleed = true;
+        d.divider_sep = sep.into();
+        let svg = std::fs::read_to_string("../ornaments/svg/gate/gate-arch.svg").unwrap();
+        b.pkg.assets.insert("ornaments/g.svg".into(), svg.clone().into_bytes());
+        b.meta.divider_frame = Some(LibImg {
+            asset: "ornaments/g.svg".into(),
+            w_px: 700,
+            h_px: 1000,
+            opening: None,
+            name: "g".into(),
+            inset: Some(crate::libpack::frame_inner(&svg)),
+            inset_tb: crate::libpack::gate_insets(&svg),
+        });
+        b.meta.design.divider_look = "img".into();
+        b.sync_meta();
+        (b, ids)
+    }
+
+    #[test]
+    fn divider_lists_every_section() {
+        let (mut b, ids) = divider_list_book("line");
+        let lay = b.relayout_now();
+        let page_of = |id: tok_core::id::NodeId| lay.pages.iter().position(|p| p.frames.iter().any(|f| f.lines.iter().any(|l| l.paragraph_id == Some(id)))).unwrap();
+        let dp = page_of(ids[2]);
+        let page = &lay.pages[dp];
+        assert!(!page.frames.iter().any(|f| f.flow_id == "header"), "no running head on a divider page");
+        let lines: Vec<_> = page.frames.iter().flat_map(|f| f.lines.iter()).filter(|l| !l.text.trim().trim_matches('\u{200B}').is_empty()).collect();
+        let texts: Vec<String> = lines.iter().map(|l| l.text.clone()).collect();
+        assert!(texts.iter().any(|t| t.contains("שירת הבאר")), "the book's name on top: {texts:?}");
+        for n in ["טעם כעיקר", "חתיכה נעשית נבילה", "בהמה המקשה"] {
+            assert!(texts.iter().any(|t| t.contains(n)), "{n} in the list: {texts:?}");
+        }
+        let colour = |l: &tok_typeset::geometry::LineBox| l.visual_runs.first().map(|r| r.color.clone());
+        let own = lines.iter().find(|l| l.paragraph_id == Some(ids[2])).expect("its own name");
+        let other = lines.iter().find(|l| l.text.contains("בשר בחלב")).expect("another name");
+        assert_ne!(colour(own), colour(other), "the other names are faded");
+        let seps = page.ornaments.iter().filter(|o| o.ornament_id == "divider-sep").count();
+        assert_eq!(seps, 6, "a line between each two names");
+        let frame = page.ornaments.first().expect("the gate");
+        assert!(frame.asset_path.as_deref().is_some_and(|a| a.starts_with("libframe/")), "the gate first, under the text");
+        assert!(frame.rect.y + frame.rect.height > page.dimensions.height, "the gate runs off the foot of the page");
+        assert!(frame.rect.width < page.dimensions.width * 0.8, "narrower than the page");
+        // Every name inside the gate.
+        for l in &lines {
+            let f = page.frames.iter().find(|f| f.lines.iter().any(|x| std::ptr::eq(x, *l))).unwrap();
+            let y = f.rect.y + l.baseline_y;
+            assert!(y > frame.rect.y && y < page.dimensions.height, "line at {y}");
+        }
+        // Still only the divider's own paragraph from the book on its page.
+        let book_ids: std::collections::HashSet<_> = b.root.sections.iter().flat_map(|s| s.flows.iter()).flat_map(|f| f.paragraphs.iter()).map(|p| p.id).collect();
+        assert!(lines.iter().filter_map(|l| l.paragraph_id).filter(|id| book_ids.contains(id)).all(|id| id == ids[2]));
+        assert_eq!(dp % 2, 0, "on a left-hand page");
+    }
+
+    /// Writes the divider pages as PDF, to look at by eye:
+    /// DIVIDER_PDF=/path/out.pdf cargo test divider_preview -- --ignored
+    #[test]
+    #[ignore]
+    fn divider_preview() {
+        let (mut b, ids) = divider_list_book(&std::env::var("DIVIDER_SEP").unwrap_or_else(|_| "line".into()));
+        if let Ok(look) = std::env::var("DIVIDER_LOOK") {
+            b.meta.design.divider_look = look;
+            b.sync_meta();
+        }
+        let lay = b.relayout_now();
+        let pages: Vec<_> = ids
+            .iter()
+            .filter_map(|id| lay.pages.iter().find(|p| p.frames.iter().any(|f| f.lines.iter().any(|l| l.paragraph_id == Some(*id)))).cloned())
+            .take(3)
+            .collect();
+        let o = tok_pdf::PdfExportOptions {
+            draw_page_numbers: false,
+            ornament_assets: pages
+                .iter()
+                .flat_map(|p| p.ornaments.iter())
+                .filter_map(|o| o.asset_path.clone())
+                .filter_map(|a| crate::pagetpl::svg_for_book(&a, &b.pkg.assets).map(|s| (a, s)))
+                .collect(),
+            ..Default::default()
+        };
+        let bytes = tok_pdf::PdfPrePressEngine::export_pdf_with_fonts(&pages, &o, &b.engine.font_manager).unwrap();
+        std::fs::write(std::env::var("DIVIDER_PDF").unwrap(), bytes).unwrap();
     }
 
     /// Lines of the title page given a place: at the top, the middle and the

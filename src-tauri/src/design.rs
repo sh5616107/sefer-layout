@@ -161,6 +161,29 @@ pub struct Design {
     /// Heading styles of the user's own, beside the four levels: a Word
     /// style such as "כותרת חבורה" keeps its name and its look.
     pub extra_heads: Vec<HeadStyle>,
+    // Divider (חוצץ) pages
+    /// "name": the section's name alone; "list": the names of all the
+    /// book's sections, this one in full ink and the others faded.
+    pub divider_mode: String,
+    /// A title over the names (the book's name, or `divider_title_text`).
+    pub divider_title: bool,
+    pub divider_title_text: String,
+    /// The frame around it: "none", a drawn look ("soft", "classic",
+    /// "ornate", "gate", "rules") or "img" (`UiMeta::divider_frame`).
+    pub divider_look: String,
+    /// The frame's width, in percent of the text block and its margin.
+    pub divider_frame_width: f32,
+    /// The frame runs off the foot of the page, like a tab.
+    pub divider_bleed: bool,
+    /// Between the names: "none", "line", "flourish" or "orn"
+    /// (`UiMeta::divider_sep_orn`), and its width in percent of the names' width.
+    pub divider_sep: String,
+    pub divider_sep_size: f32,
+    /// How light the other sections' names are, in percent (0 black, 100 white).
+    pub divider_dim: f32,
+    /// Size of the names in the list, in points (0: by the divider's style,
+    /// made smaller if they do not fit).
+    pub divider_list_size: f32,
 }
 
 /// How the headings of one style show in the table of contents.
@@ -371,6 +394,16 @@ impl Design {
             toc_styles: Vec::new(),
             profile: "balanced".into(),
             extra_heads: Vec::new(),
+            divider_mode: "name".into(),
+            divider_title: false,
+            divider_title_text: String::new(),
+            divider_look: "none".into(),
+            divider_frame_width: 100.0,
+            divider_bleed: false,
+            divider_sep: "line".into(),
+            divider_sep_size: 55.0,
+            divider_dim: 78.0,
+            divider_list_size: 0.0,
         };
         match id {
             "shut" => {

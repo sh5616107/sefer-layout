@@ -62,6 +62,11 @@ export interface Design {
   /** How heading styles show in the table of contents, as the user set them. */
   toc_styles: TocStyle[];
   extra_heads: HeadStyle[];
+  /** The divider (חוצץ) page: the section's name alone ("name") or all the book's sections with this one in full ink ("list"),
+   * a title over them, a frame (drawn look or "img" from the library) of some width that may run off the foot of the page,
+   * what goes between the names and its width (%), how faded the other names are (%), and their size (0: auto). */
+  divider_mode: string; divider_title: boolean; divider_title_text: string; divider_look: string; divider_frame_width: number;
+  divider_bleed: boolean; divider_sep: string; divider_sep_size: number; divider_dim: number; divider_list_size: number;
 }
 
 export interface Structure {
@@ -83,6 +88,8 @@ export interface Structure {
   note_sep_orn: import("./library").LibImg | null; note_sep_side_orn: import("./library").LibImg | null; header_leader_orn: import("./library").LibImg | null;
   /** The ornament under the title of the table of contents, and its width in percent (0: by its shape). */
   toc_orn: import("./library").LibImg | null; toc_orn_size: number;
+  /** The divider page's frame and the ornament between the names on it, from the library. */
+  divider_frame: import("./library").LibImg | null; divider_sep_orn: import("./library").LibImg | null;
   /** How every heading style shows in the table of contents (as set, or by default). */
   toc_styles: TocStyle[];
 }

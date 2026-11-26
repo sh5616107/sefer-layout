@@ -244,6 +244,12 @@ pub struct UiMeta {
     pub toc_orn: Option<crate::library::LibImg>,
     #[serde(default)]
     pub toc_orn_size: f32,
+    /// The frame of a divider page and the ornament between the names on
+    /// it, from the library (see `Design::divider_look`, `divider_sep`).
+    #[serde(default)]
+    pub divider_frame: Option<crate::library::LibImg>,
+    #[serde(default)]
+    pub divider_sep_orn: Option<crate::library::LibImg>,
 }
 
 impl Default for UiMeta {
@@ -280,6 +286,8 @@ impl Default for UiMeta {
             header_leader_orn: None,
             toc_orn: None,
             toc_orn_size: 0.0,
+            divider_frame: None,
+            divider_sep_orn: None,
         }
     }
 }
