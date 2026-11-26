@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tok_core::id::FractionalIndex;
 use tok_core::model::{DocumentRoot, OrnamentPlacement, OrnamentRef, ParagraphNode};
 use tok_core::spans::TextSpan;
-use tok_core::styles::{CharacterFormat, StylePatch, TextAlignment};
+use tok_core::styles::{CharacterFormat, ColumnSpanMode, StylePatch, TextAlignment};
 use tok_typeset::engine::TypesettingEngine;
 use tok_typeset::geometry::{PageLayoutBox, PhysicalRect, PlacedImageBox, PlacedOrnamentBox};
 use tok_typeset::multi_flow::SpreadSide;
@@ -754,6 +754,8 @@ fn head_level(style: &str) -> Option<u8> {
 pub fn chapter_end_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f32) {
     let Some(img) = meta.chapter_end_orn.as_ref() else { return };
     let level = meta.chapter_end_level.clamp(1, 4);
+    let cols_of = |pm: Option<&crate::meta::PartMeta>| pm.cloned().unwrap_or_default().columns_in(meta.design.columns).max(1);
+    // Its size follows the width of a column of the book's running text.
     let cols = f32::from(meta.design.columns.max(1));
     let w = content_w / cols;
     let a = img_aspect(img);
@@ -801,10 +803,36 @@ pub fn chapter_end_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f
         if let (Some(k), true) = (last, seen_text) {
             ends.push(k);
         }
-        for k in ends {
-            if pars[k].ornament.is_none() {
-                pars[k].ornament = Some(orn.clone());
+        if cols_of(pm) <= 1 {
+            for k in ends {
+                if pars[k].ornament.is_none() {
+                    pars[k].ornament = Some(orn.clone());
+                }
             }
+            continue;
+        }
+        // In columns the ornament goes on a line of its own across all of
+        // them, centred like a heading that spans them, so the columns above
+        // it are evened out to the same height.
+        for k in ends.into_iter().rev() {
+            if pars[k].ornament.is_some() {
+                continue;
+            }
+            let index = FractionalIndex::between(Some(&pars[k].index), pars.get(k + 1).map(|p| &p.index)).unwrap_or_else(|_| pars[k].index.clone());
+            let mut p = ParagraphNode::new(index, pars[k].style_id.clone(), "");
+            p.style_patches.push(StylePatch {
+                column_span: Some(ColumnSpanMode::SpanAllColumns),
+                space_before_pt: Some(0.0),
+                space_after_pt: Some(0.0),
+                first_line_indent_pt: Some(0.0),
+                indent_start_pt: Some(0.0),
+                indent_end_pt: Some(0.0),
+                line_height_pt: Some(1.0),
+                font_size_pt: Some(1.0),
+                ..Default::default()
+            });
+            p.ornament = Some(orn.clone());
+            pars.insert(k + 1, p);
         }
     }
 }
@@ -815,7 +843,8 @@ pub fn chapter_end_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f
 /// between its top and bottom).
 pub fn frame_cover(doc: &mut DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine) {
     let c = &meta.cover;
-    if c.frame.is_none() && c.ornament.is_none() {
+    let placed = c.placed();
+    if c.frame.is_none() && c.ornament.is_none() && !placed {
         return;
     }
     let Some(i) = doc.sections.iter().position(|s| meta.parts.get(&s.id.to_string()).is_some_and(|m| m.kind == "cover")) else { return };
@@ -825,6 +854,22 @@ pub fn frame_cover(doc: &mut DocumentRoot, meta: &UiMeta, engine: &TypesettingEn
     if pars.is_empty() {
         return;
     }
+    // Where each line goes on the page, when some line was given a place.
+    let mut free = c.lines.iter().filter(|l| !l.text.trim().is_empty());
+    let mut places: Vec<&str> = pars
+        .iter()
+        .map(|p| match p.style_id.as_str() {
+            "cover-title" => c.place_of("title"),
+            "cover-sub" => c.place_of("subtitle"),
+            "cover-author" => c.place_of("author"),
+            "cover-place" => c.place_of("place"),
+            "cover-free" => match free.next().map(|l| l.pos.as_str()) {
+                Some(p @ ("top" | "middle" | "bottom")) => p,
+                _ => c.place_of("author"),
+            },
+            _ => "middle",
+        })
+        .collect();
     if let Some(o) = c.ornament.as_ref() {
         let a = img_aspect(o);
         let width = if a < 0.34 { content.width * 0.5 } else { (content.width * 0.3 / a.max(0.5)).min(content.width * 0.4) };
@@ -833,8 +878,21 @@ pub fn frame_cover(doc: &mut DocumentRoot, meta: &UiMeta, engine: &TypesettingEn
         p.style_patches.push(StylePatch { space_before_pt: Some(18.0), space_after_pt: Some(0.0), ..Default::default() });
         p.ornament = Some(lib_ornament(o, width, OrnamentPlacement::AfterParagraph));
         pars.insert(at, p);
+        places.insert(at, if at > 0 { places[at - 1] } else { "middle" });
     }
-    if let Some(f) = c.frame.as_ref() {
+    if placed {
+        let (start, avail, side) = match c.frame.as_ref() {
+            Some(f) => {
+                let e = reach(meta);
+                let frame = frame_rect(&content, e);
+                let tpl = PageTpl { look: "img".into(), frame_img: Some(f.clone()), ..PageTpl::default() };
+                let (pad_side, pad_top, pad_bottom) = padding(&tpl, frame.width, frame.height);
+                ((pad_top - e).max(0.0), (frame.height - pad_top - pad_bottom).max(40.0), (pad_side - e).max(0.0) + 6.0)
+            }
+            None => (0.0, content.height, 0.0),
+        };
+        pars = place_lines(doc, i, engine, &content, pars, &places, start, avail, side);
+    } else if let Some(f) = c.frame.as_ref() {
         let e = reach(meta);
         let frame = frame_rect(&content, e);
         let tpl = PageTpl { look: "img".into(), frame_img: Some(f.clone()), ..PageTpl::default() };
@@ -906,6 +964,137 @@ pub fn frame_cover(doc: &mut DocumentRoot, meta: &UiMeta, engine: &TypesettingEn
     if let Some(fl) = doc.sections[i].main_flow_mut() {
         fl.paragraphs = pars;
     }
+}
+
+/// A line of `h` points with nothing on it, to push what comes after down.
+fn spacer(h: f32) -> ParagraphNode {
+    let mut p = ParagraphNode::new(FractionalIndex::initial(), "cover-sub", "\u{200B}");
+    p.style_patches.push(StylePatch {
+        line_height_pt: Some(h),
+        font_size_pt: Some(2.0),
+        space_before_pt: Some(0.0),
+        space_after_pt: Some(0.0),
+        ..Default::default()
+    });
+    p
+}
+
+/// The lines of the title page set in three groups, by the place given to
+/// each: at the top of the area `start` points down from the text block's
+/// top and `avail` high, in its middle and at its foot, inset `side` from
+/// its sides. Each group keeps its lines in order and the space between them.
+#[allow(clippy::too_many_arguments)]
+fn place_lines(
+    doc: &DocumentRoot,
+    i: usize,
+    engine: &TypesettingEngine,
+    content: &PhysicalRect,
+    pars: Vec<ParagraphNode>,
+    places: &[&str],
+    start: f32,
+    avail: f32,
+    side: f32,
+) -> Vec<ParagraphNode> {
+    let mut groups: [Vec<ParagraphNode>; 3] = Default::default();
+    for (mut p, at) in pars.into_iter().zip(places) {
+        let g = match *at {
+            "top" => 0,
+            "bottom" => 2,
+            _ => 1,
+        };
+        p.style_patches.push(StylePatch { indent_start_pt: Some(side), indent_end_pt: Some(side), ..Default::default() });
+        groups[g].push(p);
+    }
+    // Free lines at the top (בס״ד, בעזהי״ת) go above the title.
+    let (mut free, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut groups[0]).into_iter().partition(|p| p.style_id == "cover-free");
+    free.extend(rest);
+    groups[0] = free;
+    // The space above a line within its group: none above the first, and
+    // no more than a little above the others (the styles' own space places
+    // them down the page, which the groups now do).
+    for g in groups.iter_mut() {
+        for (n, p) in g.iter_mut().enumerate() {
+            let before = if n == 0 { 0.0 } else { p.effective_style(&doc.paragraph_styles).space_before_pt.min(16.0) };
+            p.style_patches.push(StylePatch { space_before_pt: Some(before), ..Default::default() });
+        }
+    }
+    // Each group's height, and how far its first letters sit below the top
+    // of its first line.
+    let measured: Vec<Option<(f32, f32)>> = groups
+        .iter()
+        .map(|g| {
+            if g.is_empty() {
+                return None;
+            }
+            let mut mini = doc.clone();
+            let mut sec = mini.sections[i].clone();
+            if let Some(fl) = sec.main_flow_mut() {
+                fl.paragraphs = g.clone();
+            }
+            sec.flows.retain(|f| f.flow_type == tok_core::model::FlowType::Main);
+            mini.sections = vec![sec];
+            measure(engine, &mini, content).map(|(top, bottom, _)| (top, bottom - top))
+        })
+        .collect();
+    let gap = 12.0;
+    let mut out = Vec::new();
+    // The spacer before the last group placed: what is taken off when the
+    // lines run past the area.
+    let mut last_spacer: Option<usize> = None;
+    // Where the flow stands (from the text block's top), and where the
+    // letters of the last group end.
+    let mut flow_y = 0.0f32;
+    let mut ink_end = start - gap;
+    for (k, g) in groups.into_iter().enumerate() {
+        let Some((lead, height)) = measured[k] else {
+            out.extend(g);
+            continue;
+        };
+        let want = match k {
+            0 => start,
+            1 => start + (avail - height) / 2.0,
+            _ => start + avail - height,
+        };
+        let at = want.max(ink_end + gap);
+        let push = at - lead - flow_y;
+        if push > 1.0 {
+            last_spacer = Some(out.len());
+            out.push(spacer(push));
+            flow_y += push;
+        }
+        out.extend(g);
+        flow_y += lead + height;
+        ink_end = flow_y;
+    }
+    // The heights above are measured group by group: check the whole page,
+    // and pull the last group up if it runs past the area or the page.
+    let measure_all = |pars: &[ParagraphNode]| {
+        let mut mini = doc.clone();
+        let mut sec = mini.sections[i].clone();
+        if let Some(fl) = sec.main_flow_mut() {
+            fl.paragraphs = pars.to_vec();
+        }
+        sec.flows.retain(|f| f.flow_type == tok_core::model::FlowType::Main);
+        mini.sections = vec![sec];
+        measure(engine, &mini, content)
+    };
+    if let Some(k) = last_spacer {
+        for _ in 0..4 {
+            let Some((_, bottom, n)) = measure_all(&out) else { break };
+            let over = if n > 1 { gap * 2.0 } else { bottom - (start + avail) };
+            if over <= 0.5 {
+                break;
+            }
+            let h = out[k].style_patches.last().and_then(|s| s.line_height_pt).unwrap_or(0.0);
+            let nh = h - over - 1.0;
+            if nh <= 1.0 {
+                out.remove(k);
+                break;
+            }
+            out[k] = spacer(nh);
+        }
+    }
+    out
 }
 
 pub fn picture(asset: String, rect: PhysicalRect, (w_px, h_px): (u32, u32)) -> PlacedImageBox {

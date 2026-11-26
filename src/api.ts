@@ -21,7 +21,11 @@ export interface Cover {
   title: string; subtitle: string; author: string; place: string; year: string; back: string;
   /** A frame and an ornament for the title page, from the ornaments library. */
   frame?: import("./library").LibImg | null; ornament?: import("./library").LibImg | null;
+  /** Lines of free text, and where on the page each field goes ("top" | "middle" | "bottom"; none: its usual place). */
+  lines?: CoverLine[]; pos?: Record<string, string>;
 }
+/** A line of free text on the title page: its place ("": after the author's name) and size in points (0: the usual one). */
+export interface CoverLine { text: string; pos: string; size: number }
 export interface Notice { kind: string; text: string }
 /** `level`: the heading level (1 to 4) of a heading style. */
 export interface StyleInfo { id: string; name: string; base: boolean; size: number; font: string; level: number | null }

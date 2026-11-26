@@ -11,6 +11,24 @@ import { headMenu, startHeadDrag } from "./headdrag";
 let list: HTMLElement;
 /** Parts whose whole list of headings is open. */
 const expandedHeads = new Set<string>();
+/** The deepest heading level shown in the list of headings (0: all of them).
+ * Kept between sessions, for long books with many levels. */
+let headDepth = (() => {
+  try {
+    return Number(localStorage.getItem("heads-depth")) || 0;
+  } catch {
+    return 0;
+  }
+})();
+function setHeadDepth(d: number) {
+  headDepth = d;
+  try {
+    localStorage.setItem("heads-depth", String(d));
+  } catch {
+    /* a convenience only */
+  }
+  draw();
+}
 let body: HTMLElement;
 let summary: HTMLElement;
 let textWrap: HTMLElement;
@@ -106,6 +124,7 @@ export function mountParts() {
     h("button", { class: "tool", title: "בחירת תו, ניקוד וטעמים", text: "תו", onmousedown: keep, onclick: () => openCharPicker() }),
     h("button", { class: "tool", title: "הוספת תמונה (PNG או JPEG) אחרי הפסקה שבה הסמן", text: "תמונה", onmousedown: keep, onclick: () => void editor.insertImage() }),
     h("button", { class: "tool", title: "הוספת תוכן מקובץ Word (אחד או כמה) אחרי הפסקה שבה הסמן, עם הכותרות והערות השוליים", text: "Word", onmousedown: keep, onclick: () => void editor.insertWord() }),
+    h("button", { class: "tool", title: "חוצץ בין מדור למדור: שם המדור בעמוד לבד, אחרי הפסקה שבה הסמן", text: "חוצץ", onmousedown: keep, onclick: () => void editor.insertDivider() }),
     h("button", { class: "tool", title: "חיפוש והחלפה (Ctrl+H)", "aria-label": "חיפוש והחלפה", onclick: () => emit("find") }, icon("search", 16)),
     h("span", { class: "sep" }),
     h("button", { class: "tool", title: "הורד שורה מהפסקה: צמצום קל של הריווח בפסקה הזאת בלבד", text: "−שורה", onmousedown: keep, onclick: () => void fitPar(-1) }),
@@ -270,7 +289,25 @@ function partItem(p: Part): HTMLElement {
   if (sel && p.headings.length) {
     const hs = h("ul", { class: "heads" });
     const all = expandedHeads.has(p.id);
-    const shown = all ? p.headings : p.headings.slice(0, 8);
+    // Only the levels chosen above the list (all of them when the part has
+    // just one level).
+    const depths = [...new Set(p.headings.map((x) => x.depth))].sort((a, b) => a - b);
+    const maxDepth = headDepth && depths.length > 1 ? headDepth : 99;
+    const listed = p.headings.filter((x) => x.depth <= maxDepth);
+    const shown = all ? listed : listed.slice(0, 8);
+    if (depths.length > 1) {
+      const lvl = h("select", {
+        class: "field heads-depth",
+        "aria-label": "אילו רמות כותרת להציג",
+        title: "אילו רמות כותרת להציג ברשימה",
+        onchange: (e: Event) => setHeadDepth(Number((e.target as HTMLSelectElement).value)),
+      }) as HTMLSelectElement;
+      lvl.append(h("option", { value: "0", text: "כל הרמות", selected: maxDepth === 99 }));
+      for (const d of depths.slice(0, -1)) {
+        lvl.append(h("option", { value: String(d), text: d === 1 ? "רק רמה 1" : `רמות 1 עד ${d}`, selected: maxDepth === d }));
+      }
+      hs.append(h("li", { class: "heads-filter" }, h("span", { class: "muted small", text: "כותרות:" }), lvl));
+    }
     for (const x of shown) {
       const pg = S.lay?.headings.find((y) => y.id === x.id)?.page;
       const i = p.headings.indexOf(x);
@@ -282,7 +319,7 @@ function partItem(p: Part): HTMLElement {
             dataset: { head: x.id },
             title: "גרור כדי להזיז את הכותרת עם כל התוכן שלה",
             style: { paddingInlineStart: `${(x.depth - 1) * 12}px` },
-            onpointerdown: (e: PointerEvent) => startHeadDrag(e, e.currentTarget as HTMLElement, () => [...hs.querySelectorAll<HTMLElement>(".head-item")], p, x.id),
+            onpointerdown: (e: PointerEvent) => startHeadDrag(e, e.currentTarget as HTMLElement, () => [...hs.querySelectorAll<HTMLElement>(".head-item")], p, x.id, maxDepth),
             oncontextmenu: (e: MouseEvent) => headMenu(e, p, i),
           },
           h(
@@ -301,12 +338,12 @@ function partItem(p: Part): HTMLElement {
       );
     }
     // The rest of the headings, on demand (and back to the first few).
-    if (p.headings.length > 8) {
+    if (listed.length > 8) {
       hs.append(
         h("li", {},
           h("button", {
             class: "link small heads-more",
-            text: all ? "הצג פחות" : `+ עוד ${p.headings.length - shown.length} כותרות`,
+            text: all ? "הצג פחות" : `+ עוד ${listed.length - shown.length} כותרות`,
             "aria-expanded": String(all),
             onclick: () => {
               if (all) expandedHeads.delete(p.id);

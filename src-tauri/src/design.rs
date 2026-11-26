@@ -603,7 +603,16 @@ impl Design {
         styles.push(centered("cover-sub", "שער: כותרת משנה", 17.0, false, 0.0, 14.0));
         styles.push(centered("cover-author", "שער: מחבר", 18.0, true, 60.0, 6.0));
         styles.push(centered("cover-place", "שער: מקום ושנה", 12.0, false, 100.0, 4.0));
+        styles.push(centered("cover-free", "שער: טקסט חופשי", 14.0, false, 12.0, 4.0));
         styles.push(centered("part-title", "כותרת חלק", 20.0, true, 20.0, 18.0));
+        // A divider between the sections of the running text: the section's
+        // name on a page of its own (see `layout::set_dividers`).
+        styles.push(ParagraphStyle {
+            keep_with_next: true,
+            column_span: tok_core::styles::ColumnSpanMode::SpanAllColumns,
+            first_line_indent_pt: 0.0,
+            ..centered(crate::layout::DIVIDER, "חוצץ (שם המדור בעמוד לבד)", (self.head_sizes.first().copied().unwrap_or(20.0) * 1.3).round(), true, 0.0, 0.0)
+        });
         // The back of the title page: small, centered, in the body font.
         let small = ((self.body_size * 0.85) * 2.0).round() / 2.0;
         styles.push(ParagraphStyle {
