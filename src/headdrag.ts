@@ -44,7 +44,7 @@ export async function moveHeading(part: Part, id: string, before: string | null)
 }
 
 /** The right-click menu of a heading in the side list. */
-export function headMenu(e: MouseEvent, part: Part, i: number) {
+export function headMenu(e: MouseEvent, part: Part, i: number, more: Parameters<typeof menuAt>[2] = []) {
   e.preventDefault();
   const heads = part.headings;
   const ro = !!S.st?.readonly;
@@ -53,6 +53,7 @@ export function headMenu(e: MouseEvent, part: Part, i: number) {
   menuAt(e.clientX, e.clientY, [
     { label: "הזז למעלה (עם התוכן)", disabled: ro || up === undefined, onClick: () => void moveHeading(part, heads[i].id, up!) },
     { label: "הזז למטה (עם התוכן)", disabled: ro || down === undefined, onClick: () => void moveHeading(part, heads[i].id, down!) },
+    ...more,
   ]);
 }
 

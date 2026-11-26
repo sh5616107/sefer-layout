@@ -615,8 +615,21 @@ pub const DIVIDER: &str = "divider";
 
 /// Sets every divider on a page of its own, a little above the middle of
 /// the page: a new page before it (unless it opens its part) and after it.
-fn set_dividers(doc: &mut DocumentRoot, content_h: f32) {
-    for sec in doc.sections.iter_mut() {
+fn set_dividers(doc: &mut DocumentRoot, meta: &UiMeta, content_h: f32) {
+    let d = &meta.design;
+    // A left-hand page: odd in a book bound on the right.
+    let left = if d.binding_right { PageBreakMode::OddPage } else { PageBreakMode::EvenPage };
+    let to_side = |p: &mut ParagraphNode, side: PageBreakMode| {
+        let o = p.overrides.get_or_insert_with(Default::default);
+        o.force_page_break_before = side == PageBreakMode::Page;
+        o.page_break_mode = side;
+    };
+    for (si, sec) in doc.sections.iter_mut().enumerate() {
+        let pm: PartMeta = meta.parts.get(&sec.id.to_string()).cloned().unwrap_or_default();
+        // The text after a divider opens on a left-hand page when chapters
+        // or this part are set to open there; otherwise on the next page.
+        let after = if d.chapter_side == "left" || pm.start_odd { left } else { PageBreakMode::Page };
+        let mut opens_part = false;
         let Some(flow) = sec.main_flow_mut() else { continue };
         let pars = &mut flow.paragraphs;
         let mut i = 0;
@@ -626,7 +639,7 @@ fn set_dividers(doc: &mut DocumentRoot, content_h: f32) {
                 continue;
             }
             if let Some(next) = pars.get_mut(i + 1) {
-                force_break_before(next);
+                to_side(next, after);
             }
             // The space above it, as a line of its own: space before a
             // paragraph is dropped at the top of a page.
@@ -640,13 +653,20 @@ fn set_dividers(doc: &mut DocumentRoot, content_h: f32) {
                 space_after_pt: Some(0.0),
                 ..Default::default()
             });
+            // A divider always stands on a left-hand page.
             if i > 0 {
-                force_break_before(&mut spacer);
+                to_side(&mut spacer, left);
+            } else {
+                opens_part = true;
             }
             pars[i].overrides = None;
             pars[i].style_patches.push(StylePatch { break_before: Some(PageBreakMode::Auto), ..Default::default() });
             pars.insert(i, spacer);
             i += 2;
+        }
+        if opens_part && si > 0 {
+            sec.page_break_mode = left;
+            sec.start_on_odd_page = left == PageBreakMode::OddPage;
         }
     }
 }
@@ -979,7 +999,7 @@ fn layout_once(
     prepare(&mut doc, meta);
     crate::pagetpl::fill(&mut doc, meta, engine);
     let content = engine.content_rect_for_side(SpreadSide::Recto);
-    set_dividers(&mut doc, content.height);
+    set_dividers(&mut doc, meta, content.height);
     crate::pagetpl::chapter_ornaments(&mut doc, meta, content.width);
     crate::pagetpl::chapter_end_ornaments(&mut doc, meta, content.width);
     fit_images(&mut doc, content.width, content.height);
