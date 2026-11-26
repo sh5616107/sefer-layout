@@ -4,7 +4,7 @@ import { insertFootnote, notes } from "./notes";
 import { openCharPicker } from "./chars";
 import { pageSvg } from "./pages";
 import { emit, goTo, labelRange, mutate, on, pageOf, S } from "./state";
-import { $, confirmBox, h, kindNames, menu, modal, toast, uniqueSvg } from "./ui";
+import { $, confirmBox, h, kindNames, menu, menuAt, modal, toast, uniqueSvg } from "./ui";
 import { icon } from "./icons";
 import { headMenu, startHeadDrag } from "./headdrag";
 
@@ -295,19 +295,27 @@ function partItem(p: Part): HTMLElement {
     const maxDepth = headDepth && depths.length > 1 ? headDepth : 99;
     const listed = p.headings.filter((x) => x.depth <= maxDepth);
     const shown = all ? listed : listed.slice(0, 8);
-    if (depths.length > 1) {
-      const lvl = h("select", {
-        class: "field heads-depth",
-        "aria-label": "אילו רמות כותרת להציג",
-        title: "אילו רמות כותרת להציג ברשימה",
-        onchange: (e: Event) => setHeadDepth(Number((e.target as HTMLSelectElement).value)),
-      }) as HTMLSelectElement;
-      lvl.append(h("option", { value: "0", text: "כל הרמות", selected: maxDepth === 99 }));
-      for (const d of depths.slice(0, -1)) {
-        lvl.append(h("option", { value: String(d), text: d === 1 ? "רק רמה 1" : `רמות 1 עד ${d}`, selected: maxDepth === d }));
-      }
-      hs.append(h("li", { class: "heads-filter" }, h("span", { class: "muted small", text: "כותרות:" }), lvl));
-    }
+    // Which levels to list, from the right-click menu of the list.
+    const levelItems = () =>
+      depths.length > 1
+        ? [
+            { label: "", sep: true, onClick: () => {} },
+            { label: "הצג כל הרמות", hint: maxDepth === 99 ? "✓" : "", onClick: () => setHeadDepth(0) },
+            ...depths.slice(0, -1).map((d) => ({
+              label: d === 1 ? "הצג רק רמה 1" : `הצג רמות 1 עד ${d}`,
+              hint: maxDepth === d ? "✓" : "",
+              onClick: () => setHeadDepth(d),
+            })),
+          ]
+        : [];
+    hs.addEventListener("contextmenu", (e: MouseEvent) => {
+      if (e.defaultPrevented) return;
+      const items = levelItems();
+      if (!items.length) return;
+      e.preventDefault();
+      menuAt(e.clientX, e.clientY, items.slice(1));
+    });
+    if (maxDepth !== 99) hs.append(h("li", { class: "muted small heads-filter", text: maxDepth === 1 ? "מוצגת רק רמה 1 (לחיצה ימנית לשינוי)" : `מוצגות רמות 1 עד ${maxDepth} (לחיצה ימנית לשינוי)` }));
     for (const x of shown) {
       const pg = S.lay?.headings.find((y) => y.id === x.id)?.page;
       const i = p.headings.indexOf(x);
@@ -320,7 +328,7 @@ function partItem(p: Part): HTMLElement {
             title: "גרור כדי להזיז את הכותרת עם כל התוכן שלה",
             style: { paddingInlineStart: `${(x.depth - 1) * 12}px` },
             onpointerdown: (e: PointerEvent) => startHeadDrag(e, e.currentTarget as HTMLElement, () => [...hs.querySelectorAll<HTMLElement>(".head-item")], p, x.id, maxDepth),
-            oncontextmenu: (e: MouseEvent) => headMenu(e, p, i),
+            oncontextmenu: (e: MouseEvent) => headMenu(e, p, i, levelItems()),
           },
           h(
             "button",

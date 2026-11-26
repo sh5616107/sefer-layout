@@ -3935,6 +3935,10 @@ mod toc_style_tests {
     fn divider_has_a_page_of_its_own() {
         let mut b = two_column_book(2);
         b.meta.design.header_on = true;
+        b.meta.design.chapter_side = String::new();
+        for m in b.meta.parts.values_mut() {
+            m.start_odd = false;
+        }
         let flow = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() > 3)).expect("text");
         let at = flow.paragraphs.len() / 2;
         flow.paragraphs[at].style_id = crate::layout::DIVIDER.into();
@@ -3945,6 +3949,7 @@ mod toc_style_tests {
         let lay = b.relayout_now();
         let page_of = |id: tok_core::id::NodeId| lay.pages.iter().position(|p| p.frames.iter().any(|f| f.lines.iter().any(|l| l.paragraph_id == Some(id)))).unwrap();
         let dp = page_of(div_id);
+        assert_eq!(dp % 2, 0, "a divider stands on a left-hand (odd) page");
         assert_eq!(page_of(next_id), dp + 1, "the text after the divider starts on the next page");
         let page = &lay.pages[dp];
         let ids: std::collections::HashSet<_> = page.frames.iter().filter(|f| f.flow_id != "header").flat_map(|f| f.lines.iter().filter_map(|l| l.paragraph_id)).collect();
@@ -3988,5 +3993,26 @@ mod toc_style_tests {
         assert!(ys[2] > h * 0.35 && ys[2] < h * 0.65, "{ys:?}");
         assert!(ys[ys.len() - 1] > h * 0.85, "{ys:?}");
         assert_eq!(lay.page_part.iter().filter(|p| **p == cover).count(), 1);
+    }
+
+    /// With chapters set to open on the left, the text after a divider
+    /// opens on a left-hand page too, the page between them left blank.
+    #[test]
+    fn text_after_divider_opens_on_the_left() {
+        for at_off in [0usize, 1] {
+            let mut b = two_column_book(2);
+            b.meta.design.chapter_side = "left".into();
+            let flow = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() > 3)).expect("text");
+            let at = flow.paragraphs.len() / 2 + at_off;
+            flow.paragraphs[at].style_id = crate::layout::DIVIDER.into();
+            flow.paragraphs[at].text = "מדור".into();
+            let (div_id, next_id) = (flow.paragraphs[at].id, flow.paragraphs[at + 1].id);
+            b.sync_meta();
+            let lay = b.relayout_now();
+            let page_of = |id: tok_core::id::NodeId| lay.pages.iter().position(|p| p.frames.iter().any(|f| f.lines.iter().any(|l| l.paragraph_id == Some(id)))).unwrap();
+            let dp = page_of(div_id);
+            assert_eq!(dp % 2, 0, "divider on a left-hand page");
+            assert_eq!(page_of(next_id), dp + 2, "text after it on the next left-hand page");
+        }
     }
 }
