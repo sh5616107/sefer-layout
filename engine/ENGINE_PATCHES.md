@@ -105,3 +105,7 @@
 - `tok-typeset/src/page_break.rs`: נוסף שדה `force_even_page_break_before` ל-`PaginationLineInput`. כשהוא דלוק והעמוד הבא אי־זוגי, נוסף עמוד ריק, כמו בפתיחה בעמוד אי־זוגי.
 - `tok-typeset/src/engine.rs`: בעימוד בטור אחד, `break_before` של סגנון (אחרי התיקונים של הפסקה עצמה) מסוג `OddPage` או `EvenPage`, ו-`page_break_mode` של חלק מסוג `EvenPage`, נשמרים. בעימוד בטורים, `page_break_mode` שנקבע על הפסקה עצמה גובר על הסגנון.
 - `tok-core/src/model.rs`: `has_forced_even_page_break_before`.
+
+## עיטור סוף חבורה לא נשאר לבד בראש עמוד
+
+`tok-typeset/src/column_flow.rs`: פסקה לרוחב כל הטורים שיש בה רק עיטור (סוף חבורה) לא נדחקת לבדה לעמוד הבא. כשהיא לא נכנסת מתחת לטקסט שלפניה, נלקחות איתה השורות האחרונות של הטקסט לעמוד הבא (`trailing_ornament_height`).

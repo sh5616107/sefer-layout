@@ -4015,4 +4015,61 @@ mod toc_style_tests {
             assert_eq!(page_of(next_id), dp + 2, "text after it on the next left-hand page");
         }
     }
+
+    /// The book of `two_column_book` with the program's end-of-section
+    /// ornament.
+    fn with_end_ornament(b: &mut Book) {
+        b.pkg.assets.insert("ornaments/e.svg".into(), b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 40'/>".to_vec());
+        b.meta.chapter_end_orn = Some(LibImg { asset: "ornaments/e.svg".into(), w_px: 100, h_px: 40, opening: None, name: "e".into(), inset: None, inset_tb: None });
+        b.meta.chapter_end_level = 1;
+        b.sync_meta();
+    }
+
+    /// The end-of-section ornament is never alone on a page: whatever the
+    /// length of the text, it shares its page with the end of that text.
+    #[test]
+    fn end_ornament_never_alone_on_a_page() {
+        let mut tried = 0;
+        for lines in 1..=4 {
+            for extra in 0..14 {
+                let mut b = two_column_book(lines);
+                let flow = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() > lines)).expect("text");
+                let more = " ועוד שורה של טקסט".repeat(extra * 3);
+                flow.paragraphs[lines].text.push_str(&more);
+                with_end_ornament(&mut b);
+                let lay = b.relayout_now();
+                for p in &lay.pages {
+                    for o in p.ornaments.iter().filter(|o| o.asset_path.as_deref() == Some("lib/ornaments/e.svg")) {
+                        tried += 1;
+                        let above = p
+                            .frames
+                            .iter()
+                            .filter(|f| f.flow_id != "header")
+                            .flat_map(|f| f.lines.iter().map(move |l| (f.rect.y + l.baseline_y, l.glyphs.len())))
+                            .any(|(y, n)| n > 0 && y < o.rect.y);
+                        assert!(above, "ornament alone at the top of page {} (lines {lines}, extra {extra})", p.page_index);
+                    }
+                }
+            }
+        }
+        assert!(tried > 20);
+    }
+
+    /// The section before a divider ends with the ornament, on the page of
+    /// its last text, and the divider's own page has none.
+    #[test]
+    fn end_ornament_before_a_divider() {
+        let mut b = two_column_book(3);
+        let flow = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() > 3)).expect("text");
+        let at = flow.paragraphs.len() - 2;
+        flow.paragraphs[at].style_id = crate::layout::DIVIDER.into();
+        flow.paragraphs[at].text = "רבותינו".into();
+        let (div_id, before_id) = (flow.paragraphs[at].id, flow.paragraphs[at - 1].id);
+        with_end_ornament(&mut b);
+        let lay = b.relayout_now();
+        let page_of = |id: tok_core::id::NodeId| lay.pages.iter().rposition(|p| p.frames.iter().any(|f| f.lines.iter().any(|l| l.paragraph_id == Some(id)))).unwrap();
+        let has_orn = |i: usize| lay.pages[i].ornaments.iter().any(|o| o.asset_path.as_deref() == Some("lib/ornaments/e.svg"));
+        assert!(!has_orn(page_of(div_id)), "no end ornament on the divider's page");
+        assert!(has_orn(page_of(before_id)), "the end ornament after the text before the divider");
+    }
 }
