@@ -598,7 +598,11 @@ body.resizing iframe, body.resizing .pages { pointer-events: none; }
 .sep-more > summary { cursor: pointer; color: var(--accent-deep); font-weight: 600; padding: 4px 0; }
 .sep-more .seg button { padding-inline: 6px; white-space: nowrap; }
 .toc-style-head { display: flex; flex-direction: column; align-items: flex-start; gap: 0; }
-.toc-style-head .link.small { padding-inline-start: 42px; }
+.toc-style-drop { display: inline-flex; align-items: center; gap: 8px; margin-inline-start: 42px; margin-top: 2px; padding: 3px 8px 3px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: #fff; color: var(--ink); font-size: 12px; transition: border-color var(--fast) var(--ease); }
+.toc-style-drop:hover { border-color: var(--accent); }
+.toc-style-drop.open { border-color: var(--accent); }
+.toc-style-chev { color: var(--muted); display: inline-flex; transition: transform var(--slow) var(--ease); transform: rotate(-90deg); }
+.toc-style-drop.open .toc-style-chev { transform: rotate(90deg); color: var(--accent); }
 .lib-slots { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .lib-slot { display: flex; align-items: center; gap: 8px; }
 
