@@ -1254,7 +1254,7 @@ function tocStyles(): HTMLElement {
     if (redraw) draw();
   };
   const later = debounce((t: TocStyle, patch: Partial<TocStyle>) => void set(t, patch, false), 300);
-  // Each level is a card like the design steps: a switch and the level's
+  // The levels are one continuous list, each row like a design step: a switch and the level's
   // name on the right, a summary of its look under the name, and an arrow
   // on the left that opens its settings inside the card.
   const row = (t: TocStyle) => {
@@ -1305,7 +1305,7 @@ function tocStyles(): HTMLElement {
     "div",
     { class: "lib-slots" },
     lbl("מה מופיע בתוכן ואיך", TIP.tocStyles),
-    ...st.toc_styles.map(row),
+    h("div", { class: "toc-lvls" }, ...st.toc_styles.map(row)),
   );
 }
 
