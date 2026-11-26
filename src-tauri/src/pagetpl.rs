@@ -784,7 +784,9 @@ pub fn chapter_end_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f
         let mut last: Option<usize> = None;
         let mut seen_text = false;
         for (i, p) in pars.iter().enumerate() {
-            match head_level(&p.style_id) {
+            // A divider (חוצץ) closes the section before it, like a heading.
+            let lvl = if p.style_id == crate::layout::DIVIDER { Some(1) } else { head_level(&p.style_id) };
+            match lvl {
                 Some(l) if l <= level => {
                     if let (Some(k), true) = (last, seen_text) {
                         ends.push(k);

@@ -1019,6 +1019,22 @@ impl ContinuousColumnPaginator {
 
     /// Computes how many items from `slice` can fit across `num_cols` columns of height `col_max_h`,
     /// stopping at any forced page break after index 0.
+    /// The height a paragraph spanning the columns that holds nothing but an
+    /// ornament (the end of a section) takes at `at`, with the space before
+    /// it; None when `at` is not such a paragraph.
+    fn trailing_ornament_height(items: &[ColumnLineItem], at: usize) -> Option<f32> {
+        let first = items.get(at)?;
+        if first.column_span != ColumnSpanMode::SpanAllColumns || at == 0 {
+            return None;
+        }
+        let lines: Vec<&ColumnLineItem> = items[at..].iter().take_while(|x| x.para_idx == first.para_idx).collect();
+        if !lines.iter().any(|x| x.ornament.is_some()) || lines.iter().any(|x| !x.line.glyphs.is_empty()) {
+            return None;
+        }
+        let h: f32 = lines.iter().map(|x| x.base_height_mpt.to_pt()).sum();
+        Some(h + (items[at - 1].advance_after_mpt + first.advance_before_mpt).to_pt())
+    }
+
     fn greedy_page_capacity(
         slice: &[ColumnLineItem],
         prefix: &PrefixMetrics,
@@ -1266,7 +1282,7 @@ impl ContinuousColumnPaginator {
                 let slice = &items[cursor..run_end];
                 let prefix = PrefixMetrics::new(slice);
                 let eff_avail = avail_h.max(items[cursor].line.height);
-                let take = Self::greedy_page_capacity(
+                let mut take = Self::greedy_page_capacity(
                     slice,
                     &prefix,
                     col_count,
@@ -1276,17 +1292,37 @@ impl ContinuousColumnPaginator {
                     .iter()
                     .map(|r| PhysicalRect::new(r.x, y_cursor, r.width, eff_avail))
                     .collect();
-                let outcome = ColumnBalanceSolver::solve_and_build(
-                    &slice[..take],
-                    &band_rects,
-                    config.column_distribution,
-                    page_idx,
-                    current_page_num,
-                    band_idx,
-                    &config.flow_id,
-                    y_cursor,
-                    eff_avail,
-                );
+                let solve = |take: usize| {
+                    ColumnBalanceSolver::solve_and_build(
+                        &slice[..take],
+                        &band_rects,
+                        config.column_distribution,
+                        page_idx,
+                        current_page_num,
+                        band_idx,
+                        &config.flow_id,
+                        y_cursor,
+                        eff_avail,
+                    )
+                };
+                let mut outcome = solve(take);
+                // An ornament on a line of its own across the columns, right
+                // after this text (the end of a section), is never left alone
+                // at the top of the next page: when it does not fit under the
+                // text, the last lines of the text go over with it.
+                let orn_need = Self::trailing_ornament_height(items, run_end);
+                if let Some(need) = orn_need {
+                    if take == slice.len()
+                        && y_cursor + outcome.band_height_pt + need > page_bottom_y + 0.5
+                        && eff_avail > need
+                    {
+                        let less = Self::greedy_page_capacity(slice, &prefix, col_count, Mpt::from_pt(eff_avail - need));
+                        if less > 0 && less < take {
+                            take = less;
+                            outcome = solve(take);
+                        }
+                    }
+                }
                 let band_h = outcome.band_height_pt;
                 if config.draw_column_rule && outcome.active_cols >= 2 && band_h > 0.0 {
                     page_rules.extend(ColumnGeometry::gutter_rules(
