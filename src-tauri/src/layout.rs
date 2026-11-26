@@ -409,17 +409,24 @@ fn apply_openings(doc: &mut DocumentRoot, meta: &UiMeta) {
         return;
     }
     // A numbered paragraph starts with its number, so its first word cannot
-    // stand large in a window: it opens bold instead.
-    let window = d.opening == "window" && !numbers_paragraphs(d);
+    // stand large in a window: that paragraph opens bold instead. Only the
+    // paragraphs that really get a number give way: with "only the marked
+    // paragraphs" numbered, and in the parts that are not numbered, the
+    // others keep their window.
+    let marked: Option<HashSet<&str>> = (d.par_number_scope == "marked").then(|| meta.par_numbered.iter().map(String::as_str).collect());
     for sec in doc.sections.iter_mut() {
         let kind = meta.parts.get(&sec.id.to_string()).map(|p| p.kind.clone()).unwrap_or_default();
         if matches!(kind.as_str(), "cover" | "toc" | "blank" | "copyright") {
             continue;
         }
+        // `number_paragraphs` takes a section with no part as body.
+        let numbered_part = numbers_paragraphs(d) && matches!(if kind.is_empty() { "body" } else { kind.as_str() }, "body" | "appendix");
         let Some(flow) = sec.main_flow_mut() else { continue };
         let mut prev_heading = false;
         for p in flow.paragraphs.iter_mut() {
             let is_heading = heading_depth(&p.style_id).is_some();
+            let numbered = numbered_part && p.image.is_none() && p.ornament.is_none() && marked.as_ref().is_none_or(|m| m.contains(p.id.to_string().as_str()));
+            let window = d.opening == "window" && !numbered;
             let eligible = d.opening_scope == "all" || prev_heading;
             // A window needs a paragraph long enough to fill the lines beside it.
             let long_enough = !window || p.text.chars().count() >= 24 * usize::from(d.dropcap_lines.clamp(2, 5));

@@ -363,6 +363,57 @@ impl<'a> ShapingSession<'a> {
             .count()
     }
 
+    /// A combining mark, set on the letter before it (niqqud, cantillation,
+    /// and the generic combining diacritics).
+    fn is_combining(c: char) -> bool {
+        matches!(c, '\u{0591}'..='\u{05BD}' | '\u{05BF}' | '\u{05C1}' | '\u{05C2}' | '\u{05C4}' | '\u{05C5}' | '\u{05C7}' | '\u{0300}'..='\u{036F}' | '\u{FB1E}')
+    }
+
+    /// Where a word must be cut into runs of different fonts, as byte offsets
+    /// into `text`: nowhere when one font draws all of it. Otherwise the word
+    /// goes in the font that draws all of its letters with their marks (a
+    /// word with cantillation in a font that has none: the fallback that
+    /// has them), and only the letters, marks or signs that font lacks
+    /// (a quotation mark the fallback lacks, say) are cut off into a run of
+    /// their own, to go in the font that has them. A letter is never parted
+    /// from its marks.
+    pub fn font_breaks(&self, text: &str) -> Vec<usize> {
+        let faces: Vec<&Face<'_>> = self.primary.iter().chain(self.fallbacks.iter()).map(|(_, f)| f).collect();
+        if faces.len() < 2 || faces.iter().any(|f| Self::missing_glyphs(f, text) == 0) {
+            return Vec::new();
+        }
+        // Clusters: a character and the marks that follow it.
+        let mut clusters: Vec<(usize, usize)> = Vec::new();
+        for (i, c) in text.char_indices() {
+            match clusters.last_mut() {
+                Some(last) if Self::is_combining(c) => last.1 = i + c.len_utf8(),
+                _ => clusters.push((i, i + c.len_utf8())),
+            }
+        }
+        let covers = |f: &Face<'_>, r: &(usize, usize)| Self::missing_glyphs(f, &text[r.0..r.1]) == 0;
+        // The word's font: the one that leaves out the fewest of its letters
+        // (with their marks); ties go to the primary, then the earlier fallback.
+        let letters: Vec<&(usize, usize)> = clusters.iter().filter(|r| text[r.0..].chars().next().is_some_and(char::is_alphanumeric)).collect();
+        let base = (0..faces.len()).min_by_key(|&i| letters.iter().filter(|r| !covers(faces[i], r)).count()).unwrap_or(0);
+        let pick = |r: &(usize, usize)| -> usize {
+            if covers(faces[base], r) {
+                base
+            } else {
+                (0..faces.len()).find(|&i| covers(faces[i], r)).unwrap_or(base)
+            }
+        };
+        let mut out = Vec::new();
+        let mut prev: Option<usize> = None;
+        for r in &clusters {
+            let f = pick(r);
+            if prev.is_some_and(|p| p != f) {
+                out.push(r.0);
+            }
+            prev = Some(f);
+        }
+        out
+    }
+
     /// Shapes `text` with the primary font, or with the first fallback that
     /// covers more of it when the primary lacks glyphs.
     pub fn shape(&self, text: &str, font_size_pt: f32, is_rtl: bool) -> (ShapedRun, FontChoice) {

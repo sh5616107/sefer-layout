@@ -154,9 +154,11 @@ export function coverForm(): HTMLElement {
     form.querySelectorAll<HTMLInputElement>("input").forEach((i) => ((cover as any)[i.name] = i.value));
     await mutate(call("set_cover", { cover }));
     if (cover.title !== S.st?.title || cover.author !== S.st?.author) await mutate(call("set_book_info", { title: cover.title || S.st!.title, author: cover.author }));
-  }, 500);
+  }, 900);
+  // The title page is laid out again once the typing stops (or the field is
+  // left), not at every letter.
   for (const [k, label] of fields) {
-    form.append(h("label", { class: "lbl", text: label }, h("input", { class: "field", name: k, value: c[k], oninput: save, "aria-label": label })));
+    form.append(h("label", { class: "lbl", text: label }, h("input", { class: "field", name: k, value: c[k], oninput: () => save(), onchange: () => save.flush(), "aria-label": label })));
   }
   // A frame and an ornament from the ornaments library, redrawn in place
   // (the fields above keep their own state).
@@ -605,7 +607,19 @@ export class Editor {
   }
 
   async load(partId: string) {
+    await this.fill(partId);
+    // The notes under the text follow the part opened, whatever it is: a part
+    // drawn as a form (the title page, its back, the contents) or an empty
+    // one has none, and must not go on showing the notes of the part before.
+    if (this.partId === partId) emit("editor-loaded", partId);
+  }
+
+  private async fill(partId: string) {
     this.clearPicks();
+    // The paragraph the cursor stood in belongs to the part left behind: kept,
+    // a click in the title page's fields would report it and jump the pages
+    // back to where the cursor was in that part.
+    if (partId !== this.partId) this.currentParId = "";
     this.partId = partId;
     const my = ++this.seq;
     const part = S.st?.parts.find((p) => p.id === partId);
@@ -652,7 +666,6 @@ export class Editor {
     const frag = document.createDocumentFragment();
     for (const p of paras) frag.append(this.makeBlock(p));
     this.el.append(frag);
-    emit("editor-loaded", partId);
   }
 
   private async insertFirst() {
@@ -1195,7 +1208,7 @@ export class Editor {
 
   private async reportCaret() {
     const id = this.currentParId;
-    if (!id || !S.lay?.ready) return;
+    if (!id || !S.lay?.ready || !this.blockOf(id)) return;
     try {
       const page = await call<number | null>("locate", { parId: id });
       if (page === null || page === undefined) return;

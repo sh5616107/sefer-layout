@@ -26,6 +26,34 @@ let fonts: FontInfo[] = [];
 let search = "";
 const open = new Set<string>(["page"]);
 let panel: HTMLElement;
+let redrawOnLeave = false;
+
+/** The field of the panel the user is typing in, if any. */
+function typingField(): HTMLElement | null {
+  const a = document.activeElement as HTMLElement | null;
+  if (!a || !panel.contains(a)) return null;
+  if (a.tagName === "TEXTAREA" || a.isContentEditable) return a;
+  return a.tagName === "INPUT" && /^(text|search|)$/.test((a as HTMLInputElement).type) ? a : null;
+}
+
+/** Redraws the panel, but not under the caret of a field the user is typing
+ * in (the title page's lines, say): that would throw the field away and cut
+ * the typing off. The panel is redrawn once the user leaves the fields. */
+function drawUnlessTyping() {
+  const f = typingField();
+  if (!f) return draw();
+  if (redrawOnLeave) return;
+  redrawOnLeave = true;
+  f.addEventListener(
+    "focusout",
+    () =>
+      setTimeout(() => {
+        redrawOnLeave = false;
+        if (S.leftPanel === "design") drawUnlessTyping();
+      }, 0),
+    { once: true },
+  );
+}
 const thumbCache = new Map<string, string>();
 let thumbGen = -1;
 
@@ -42,7 +70,7 @@ export function mountDesign() {
   panel.addEventListener("scroll", onScroll, { passive: true });
   panel.addEventListener("wheel", onScroll, { passive: true });
   on("structure", () => {
-    if (S.leftPanel === "design") draw();
+    if (S.leftPanel === "design") drawUnlessTyping();
   });
   on("panel", () => {
     if (S.leftPanel === "design") draw();

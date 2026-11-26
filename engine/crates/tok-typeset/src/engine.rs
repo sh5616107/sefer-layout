@@ -833,11 +833,13 @@ impl TypesettingEngine {
             }
             let mut run_start = start;
             let word = &text[start..end];
+            // A word no one font draws whole is cut where the font changes.
+            let font_breaks: Vec<usize> = session.font_breaks(word).into_iter().map(|b| start + b).collect();
             let boundaries = word
                 .char_indices()
                 .map(|(i, _)| start + i)
                 .skip(1)
-                .filter(|&b| level_at(b) != level_at(b - 1) || span_idx_at(b) != span_idx_at(b - 1))
+                .filter(|&b| level_at(b) != level_at(b - 1) || span_idx_at(b) != span_idx_at(b - 1) || font_breaks.contains(&b))
                 .chain(std::iter::once(end));
             for run_end in boundaries {
                 let level = level_at(run_start);
