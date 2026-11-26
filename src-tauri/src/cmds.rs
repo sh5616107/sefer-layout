@@ -3557,6 +3557,57 @@ mod library_page_tests {
             std::fs::write(format!("{dir}/{}.pdf", it.id), tok_pdf::PdfPrePressEngine::export_pdf_with_fonts(&first, &o, &b.engine.font_manager).unwrap()).unwrap();
         }
     }
+    /// Cantillation marks typed into the text are drawn on the page, in a
+    /// font that has none too: a font that has them stands in for the word,
+    /// even when that font lacks a sign beside it (the quotation marks here).
+    #[test]
+    fn cantillation_marks_reach_the_page() {
+        for font in ["Frank Ruhl Libre", "David Libre"] {
+            let mut b = new_book("פרק א\n„בְּרֵאשִׁ֖ית בָּרָ֣א” – אֱלֹהִ֑ים אֵ֥ת הַשָּׁמַ֖יִם וְאֵ֥ת הָאָֽרֶץ׃…");
+            b.meta.design.body_font = font.into();
+            b.sync_meta();
+            let lay = b.relayout_now();
+            let mut marks = 0;
+            for p in &lay.pages {
+                for f in &p.frames {
+                    for l in &f.lines {
+                        for g in &l.glyphs {
+                            if matches!(g.character, Some('\u{0591}' | '\u{0596}' | '\u{05A3}' | '\u{05A5}')) {
+                                marks += 1;
+                                assert_ne!(g.glyph_id, 0, "{font}: a mark drawn as a missing glyph in {:?}", l.font_of(g));
+                            }
+                        }
+                    }
+                }
+            }
+            assert_eq!(marks, 6, "{font}: the cantillation marks on the page");
+        }
+    }
+
+    /// With only the marked paragraphs numbered, the others keep the empty
+    /// window under their first word.
+    #[test]
+    fn window_opening_stays_on_unnumbered_paragraphs() {
+        let long = "מילים רבות בפסקה ארוכה מאוד ".repeat(8);
+        let mut b = new_book(&format!("פרק א\n{long}\n{long}"));
+        let ids: Vec<String> = b.root.sections.iter().find_map(|s| s.main_flow().filter(|f| f.paragraphs.len() >= 3)).unwrap().paragraphs.iter().map(|p| p.id.to_string()).collect();
+        b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 3)).unwrap().paragraphs[0].style_id = "h1".into();
+        b.meta.design.opening = "window".into();
+        b.meta.design.opening_scope = "all".into();
+        b.meta.design.par_numbers = "hebrew".into();
+        b.meta.design.par_number_scope = "marked".into();
+        b.meta.par_numbered = vec![ids[2].clone()];
+        b.sync_meta();
+        let styles = |b: &Book| -> Vec<String> {
+            let doc = crate::layout::prepared(&b.root, &b.meta);
+            doc.sections.iter().find_map(|s| s.main_flow().filter(|f| f.paragraphs.len() >= 3)).unwrap().paragraphs.iter().map(|p| p.style_id.clone()).collect()
+        };
+        assert_eq!(styles(&b)[1..], ["opening", "body"]);
+        b.meta.design.par_number_scope = "all".into();
+        b.sync_meta();
+        assert_eq!(styles(&b)[1..], ["body", "body"]);
+    }
+
 }
 
 #[cfg(test)]

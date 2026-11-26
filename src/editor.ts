@@ -157,7 +157,9 @@ export function coverForm(): HTMLElement {
     form.querySelectorAll<HTMLInputElement>("input[data-field]").forEach((i) => ((cover as any)[i.dataset.field!] = i.value));
     await mutate(call("set_cover", { cover }));
     if (cover.title !== S.st?.title || cover.author !== S.st?.author) await mutate(call("set_book_info", { title: cover.title || S.st!.title, author: cover.author }));
-  }, 500);
+  }, 900);
+  // The title page is laid out again once the typing stops (or the field is
+  // left), not at every letter.
   const placeSel = (v: string, label: string, onPick: (v: string) => void, auto = "רגיל") => {
     const sel = h("select", { class: "field cover-pos", "aria-label": label, title: "איפה בעמוד" }) as HTMLSelectElement;
     for (const [k, t] of [["", auto], ["top", "למעלה"], ["middle", "באמצע"], ["bottom", "למטה"]]) sel.append(h("option", { value: k, text: t, selected: v === k }));
@@ -168,7 +170,7 @@ export function coverForm(): HTMLElement {
     return sel;
   };
   for (const [k, label] of fields) {
-    const input = h("input", { class: "field", dataset: { field: k }, value: c[k] as string, oninput: save, "aria-label": label });
+    const input = h("input", { class: "field", dataset: { field: k }, value: c[k] as string, oninput: () => save(), onchange: () => save.flush(), "aria-label": label });
     // The place and the year share one line on the page.
     const at = k === "year" ? null : placeSel(pos[k] ?? "", `מיקום ${label} בעמוד`, (v) => (v ? (pos[k] = v) : delete pos[k]));
     form.append(h("label", { class: "lbl", text: label }, at ? h("div", { class: "row cover-field" }, input, at) : input));
@@ -669,7 +671,19 @@ export class Editor {
   }
 
   async load(partId: string) {
+    await this.fill(partId);
+    // The notes under the text follow the part opened, whatever it is: a part
+    // drawn as a form (the title page, its back, the contents) or an empty
+    // one has none, and must not go on showing the notes of the part before.
+    if (this.partId === partId) emit("editor-loaded", partId);
+  }
+
+  private async fill(partId: string) {
     this.clearPicks();
+    // The paragraph the cursor stood in belongs to the part left behind: kept,
+    // a click in the title page's fields would report it and jump the pages
+    // back to where the cursor was in that part.
+    if (partId !== this.partId) this.currentParId = "";
     this.partId = partId;
     const my = ++this.seq;
     const part = S.st?.parts.find((p) => p.id === partId);
@@ -716,7 +730,6 @@ export class Editor {
     const frag = document.createDocumentFragment();
     for (const p of paras) frag.append(this.makeBlock(p));
     this.el.append(frag);
-    emit("editor-loaded", partId);
   }
 
   private async insertFirst() {
@@ -1285,7 +1298,7 @@ export class Editor {
 
   private async reportCaret() {
     const id = this.currentParId;
-    if (!id || !S.lay?.ready) return;
+    if (!id || !S.lay?.ready || !this.blockOf(id)) return;
     try {
       const page = await call<number | null>("locate", { parId: id });
       if (page === null || page === undefined) return;

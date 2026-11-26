@@ -52,7 +52,8 @@ class NotesPanel {
     this.partId = partId;
     const my = ++this.seq;
     const part = S.st?.parts.find((p) => p.id === partId);
-    if (!part || part.kind === "cover" || part.kind === "toc") {
+    // Parts drawn as a form have no notes.
+    if (!part || part.kind === "cover" || part.kind === "toc" || part.kind === "copyright" || part.page) {
       this.items = [];
       this.render();
       return;
