@@ -359,8 +359,18 @@ impl<'a> ShapingSession<'a> {
     fn missing_glyphs(face: &Face<'_>, text: &str) -> usize {
         text.chars()
             .filter(|c| !c.is_whitespace() && !c.is_control())
-            .filter(|c| face.glyph_index(*c).is_none())
+            .filter(|c| !Self::draws(face, *c))
             .count()
+    }
+
+    /// Whether the font draws `c`. A mark (niqqud, cantillation) must have
+    /// ink: some fonts list the cantillation marks with an empty drawing,
+    /// and such a font would leave the marks out of the page.
+    fn draws(face: &Face<'_>, c: char) -> bool {
+        match face.glyph_index(c) {
+            None => false,
+            Some(g) => !Self::is_combining(c) || face.glyph_bounding_box(g).is_some(),
+        }
     }
 
     /// A combining mark, set on the letter before it (niqqud, cantillation,

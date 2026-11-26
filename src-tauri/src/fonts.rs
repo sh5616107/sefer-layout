@@ -103,7 +103,8 @@ pub fn scan(cache: &[FontEntry]) -> Vec<FontEntry> {
                     bold_path: None,
                     hebrew,
                     niqqud: face.glyph_index('\u{05B8}').is_some(),
-                    taamim: face.glyph_index('\u{0591}').is_some(),
+                    // Some fonts list the marks with an empty drawing: no ink, no marks.
+                    taamim: face.glyph_index('\u{0591}').is_some_and(|g| face.glyph_bounding_box(g).is_some()),
                     builtin: false,
                     version: name_of(&face, 5).unwrap_or_default(),
                     size,
