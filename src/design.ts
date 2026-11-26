@@ -1254,49 +1254,58 @@ function tocStyles(): HTMLElement {
     if (redraw) draw();
   };
   const later = debounce((t: TocStyle, patch: Partial<TocStyle>) => void set(t, patch, false), 300);
+  // The levels are one continuous list, each row like a design step: a switch and the level's
+  // name on the right, a summary of its look under the name, and an arrow
+  // on the left that opens its settings inside the card.
   const row = (t: TocStyle) => {
     const open = tocStyleOpen === t.style && t.show;
+    const sw = h("input", { type: "checkbox", checked: t.show, "aria-label": `${name(t.style)} בתוכן העניינים` }) as HTMLInputElement;
+    sw.addEventListener("change", () => {
+      if (sw.checked) tocStyleOpen = t.style;
+      void set(t, { show: sw.checked });
+    });
+    const sum = t.show ? `${t.page ? "עם מספר עמוד" : "בלי מספר עמוד"} · ${t.size || d.body_size} נק׳${t.bold ? " · מודגש" : ""}` : "לא מופיע בתוכן";
     const head = h(
       "div",
-      { class: "toc-style-head" },
-      toggle(name(t.style), t.show, (v) => {
-        if (v) tocStyleOpen = t.style;
-        void set(t, { show: v });
-      }),
-      t.show
-        ? h(
-            "button",
-            {
-              class: `toc-style-drop${open ? " open" : ""}`,
-              "aria-expanded": String(open),
-              title: open ? "סגירת ההגדרות של הרמה" : "פתיחת ההגדרות של הרמה",
-              onclick: () => {
-                tocStyleOpen = open ? "" : t.style;
-                draw();
-              },
-            },
-            h("span", { class: "toc-style-sum", text: `${t.page ? "עם מספר עמוד" : "בלי מספר עמוד"} · ${t.size || d.body_size} נק׳${t.bold ? " · מודגש" : ""}` }),
-            h("span", { class: "toc-style-chev" }, icon("next", 12)),
-          )
-        : null,
+      { class: "toc-lvl-head" },
+      sw,
+      h(
+        "button",
+        {
+          class: "toc-lvl-open",
+          "aria-expanded": String(open),
+          disabled: !t.show,
+          title: t.show ? (open ? "סגירת ההגדרות של הרמה" : "פתיחת ההגדרות של הרמה") : "",
+          onclick: () => {
+            tocStyleOpen = open ? "" : t.style;
+            draw();
+          },
+        },
+        h("span", { class: "toc-lvl-label" }, h("span", { class: "toc-lvl-name", text: name(t.style) }), h("span", { class: "toc-lvl-sum", text: sum })),
+        t.show ? h("span", { class: "toc-lvl-chev" }, icon("next", 14)) : null,
+      ),
     );
-    if (!open) return h("div", { class: "toc-style" }, head);
+    if (!open) return h("div", { class: `toc-lvl${t.show ? "" : " off"}` }, head);
     return h(
       "div",
-      { class: "toc-style head-level" },
+      { class: "toc-lvl open" },
       head,
-      segmented([["page", "עם נקודות ומספר עמוד"], ["plain", "בלי מספר עמוד"]], t.page ? "page" : "plain", (v) => void set(t, { page: v === "page" })),
-      slider("גודל", 6, 30, 0.5, t.size || d.body_size, (v) => `${v} נק׳`, (v) => later(t, { size: v }), "נק׳"),
-      toggle("מודגש", t.bold, (v) => void set(t, { bold: v })),
-      slider("הזחה מימין", 0, 80, 1, t.indent >= 0 ? t.indent : 14 * ((st.styles.find((s) => s.id === t.style)?.level ?? 1) - 1), (v) => `${v} נק׳`, (v) => later(t, { indent: v }), "נק׳"),
-      toggle("מעל הכותרת שלפניו (שם הכותב מעל שם המאמר)", t.above, (v) => void set(t, { above: v })),
+      h(
+        "div",
+        { class: "toc-lvl-body" },
+        segmented([["page", "עם נקודות ומספר עמוד"], ["plain", "בלי מספר עמוד"]], t.page ? "page" : "plain", (v) => void set(t, { page: v === "page" })),
+        slider("גודל", 6, 30, 0.5, t.size || d.body_size, (v) => `${v} נק׳`, (v) => later(t, { size: v }), "נק׳"),
+        toggle("מודגש", t.bold, (v) => void set(t, { bold: v })),
+        slider("הזחה מימין", 0, 80, 1, t.indent >= 0 ? t.indent : 14 * ((st.styles.find((s) => s.id === t.style)?.level ?? 1) - 1), (v) => `${v} נק׳`, (v) => later(t, { indent: v }), "נק׳"),
+        toggle("מעל הכותרת שלפניו (שם הכותב מעל שם המאמר)", t.above, (v) => void set(t, { above: v })),
+      ),
     );
   };
   return h(
     "div",
     { class: "lib-slots" },
     lbl("מה מופיע בתוכן ואיך", TIP.tocStyles),
-    ...st.toc_styles.map(row),
+    h("div", { class: "toc-lvls" }, ...st.toc_styles.map(row)),
   );
 }
 
