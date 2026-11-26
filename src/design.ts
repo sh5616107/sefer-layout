@@ -106,7 +106,7 @@ const TIP = {
   headBig: "בתבנית הכותרת, מילים שמוקפות בכוכביות (*כך*) מודפסות גדולות יותר, פי המספר שנבחר כאן.",
   leading: "המרחק בין שורה לשורה, בנקודות. כשמשנים את גודל האותיות הוא משתנה איתו באותו יחס.",
   brackets: "טקסט שבתוך סוגריים יכול להיות קטן מהטקסט הרגיל. לחיצה על סוג הסוגריים מפעילה את זה, ובשדה שלידו מקלידים את הגודל בנקודות.",
-  profile: "כמה העימוד מקפיד על כללי השורות. קפדני: לא מתיר שורה בודדת בראש או בסוף עמוד. גמיש: מתיר, כדי לשמור על עמודים מלאים. מאוזן: באמצע.",
+  profile: "מה קורה כשפסקה נחתכת בין עמוד לעמוד (או בין טור לטור). מאוזן: לפחות שתי שורות מהפסקה נשארות בתחתית העמוד ולפחות שתיים עוברות לעמוד הבא, כך שאין שורה בודדת בראש או בסוף עמוד. קפדני: לפחות שלוש שורות בכל צד, מראה נקי יותר, אבל לפעמים עמוד נגמר מעט מוקדם יותר. גמיש: מתיר גם שורה בודדת, כדי שכל העמודים יהיו מלאים עד הסוף. בכל השלושה כותרת לא נשארת לבד בסוף עמוד.",
   opening: "המילה שפותחת פסקה מודגשת, ואפשר גם להגדיל אותה ולהשאיר מתחתיה חלון ריק: השורות שמתחתיה מוזחות כדי לפנות לה מקום.",
   parNumbers: "מספר לפני כל פסקה בגוף הספר (א. ב. ג. או 1. 2. 3.). אפשר למספר את כל הפסקאות, או רק פסקאות שמסמנים בעורך.",
   parRestart: "מתי מספור הפסקאות חוזר להתחלה: בכל פרק, אחרי כל כותרת, או ברצף לאורך הספר. בתחילת כל חלק הוא מתחיל מחדש בכל מקרה.",
@@ -117,9 +117,8 @@ const TIP = {
   noteInline: "בתחתית העמוד, לפני ההערה: מספר בגודל הטקסט, מודגש ועם נקודה (א.), במקום מספר קטן ומורם.",
   noteSep: "הקו שמפריד בין הטקסט להערות בתחתית העמוד. בוחרים צורה מוכנה, וב״התאמה אישית״ קובעים כל פרט: סוג הקו, מיקום, אורך, ומה באמצע ובקצוות.",
   noteSplit: "הערה ארוכה שלא נכנסת כולה בעמוד יכולה להמשיך בתחתית העמוד הבא.",
-  tocDepth: "אילו רמות כותרות נכנסות לתוכן העניינים: רק פרקים, גם סעיפים, או עד רמה 3 או 4.",
   tocLeader: "מה ממלא את הרווח בין שם הכותרת למספר העמוד בתוכן העניינים: שורת נקודות, קו, או כלום.",
-  tocStyles: "כל סגנון כותרת בספר, גם סגנונות שהגיעו מוורד, יכול להופיע בתוכן העניינים: עם מספר עמוד, או כשורה לבד בלי מספר (שם הכותב, שם המדור).",
+  tocStyles: "כל רמת כותרת בספר, וגם סגנונות כותרת שהגיעו מוורד, מופיעה כאן עם מתג. מדליקים את הרמות שייכנסו לתוכן העניינים (למשל רק כותרת 1, או כותרת 1 וכותרת 2), ולכל אחת קובעים אם יופיע לה מספר עמוד או שהיא שורה לבד (שם הכותב, שם המדור).",
   headerTpl: "מה כתוב בכותרת. אפשר לשלב {ספר}, {מחבר}, {חלק}, {פרק} ו־{סעיף}. הסימן | מחלק בין ימין, אמצע ושמאל, ומילים בין כוכביות (*כך*) גדולות יותר.",
 };
 
@@ -1146,8 +1145,6 @@ function stepToc(b: HTMLElement) {
       if (tocPart) await mutate(call("update_part", { id: tocPart.id, patch: { hidden: !v } }));
       else if (v) await mutate(call("add_part", { kind: "toc", after: S.st!.parts[1]?.id ?? null }));
     }),
-    lbl("עומק", TIP.tocDepth),
-    segmented([["1", "פרקים"], ["2", "+ סעיפים"], ["3", "3"], ["4", "4"]], String(d.toc_depth), (v) => setD({ toc_depth: Number(v) }, "עומק תוכן", true)),
     lbl("מחבר בין כותרת למספר", TIP.tocLeader),
     segmented([["dots", "נקודות"], ["line", "קו"], ["none", "בלי"]], d.toc_leader, (v) => setD({ toc_leader: v }, "מחבר בתוכן", true)),
     tocTitle(),
@@ -1188,7 +1185,13 @@ let tocStyleOpen = "";
 function tocStyles(): HTMLElement {
   const st = S.st!;
   const d = D();
-  const name = (id: string) => st.styles.find((s) => s.id === id)?.name ?? id;
+  // A style of the user's own (from Word) is named by its level too, so it
+  // is clear where it stands beside כותרת 1 to כותרת 4.
+  const name = (id: string) => {
+    const s = st.styles.find((x) => x.id === id);
+    if (!s) return id;
+    return /^h[1-4]$/.test(id) || !s.level ? s.name : `${s.name} (רמת כותרת ${s.level})`;
+  };
   const set = async (t: TocStyle, patch: Partial<TocStyle>, redraw = true) => {
     await mutate(call("set_toc_style", { style: t.style, patch }));
     if (redraw) draw();
@@ -1302,7 +1305,6 @@ const GROUPS: [string, string, Field[]][] = [
     { k: "folio_marks", label: "גרש וגרשיים במספרי העמודים (י״ב)", t: "bool" },
   ]],
   ["toc", "תוכן עניינים", [
-    { k: "toc_depth", label: "עומק", t: "num", min: 1, max: 4, step: 1 },
     { k: "toc_leader", label: "מחבר", t: "select", opts: [["dots", "נקודות"], ["line", "קו"], ["none", "בלי"]] },
   ]],
   ["rules", "כללי עימוד", [
@@ -1325,7 +1327,7 @@ const FIELD_TIPS: Record<string, string> = {
   margin_inner: TIP.margins, columns: TIP.columns, leading: TIP.leading, profile: TIP.profile,
   chapter_side: TIP.chapterSide, opening: TIP.opening, par_numbers: TIP.parNumbers, par_number_restart: TIP.parRestart,
   note_marker_inline: TIP.noteInline, note_restart: TIP.noteRestart, note_sep_line: TIP.noteSep, note_allow_split: TIP.noteSplit,
-  header_right_tpl: TIP.headerTpl, header_left_tpl: TIP.headerTpl, toc_depth: TIP.tocDepth, toc_leader: TIP.tocLeader,
+  header_right_tpl: TIP.headerTpl, header_left_tpl: TIP.headerTpl, toc_leader: TIP.tocLeader,
 };
 
 function settingsView(): HTMLElement {

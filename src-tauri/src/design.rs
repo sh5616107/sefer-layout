@@ -449,11 +449,13 @@ impl Design {
         }
     }
 
-    /// Orphan/widow control and heading keeping follow the layout profile
-    /// (spec 5.8): strict keeps two lines and never ends a page on a heading,
-    /// flexible allows a single line.
+    /// Orphan/widow control follows the layout profile (spec 5.8): how many
+    /// lines of a paragraph cut by a page or column end stay on each side.
+    /// Strict keeps three, balanced two, flexible allows a single line. A
+    /// heading is kept with the text after it in every profile.
     fn lines_control(&self) -> u8 {
         match self.profile.as_str() {
+            "strict" => 3,
             "loose" => 1,
             _ => 2,
         }
