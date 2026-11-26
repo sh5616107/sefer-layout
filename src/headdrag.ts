@@ -58,8 +58,10 @@ export function headMenu(e: MouseEvent, part: Part, i: number) {
 
 /** Drags a heading in a side list with pointer events (the window takes HTML
  * drag-and-drop for dropping files). `items` are the list's heading rows, in
- * the order of `part.headings`, each with `data-head` set to its id. */
-export function startHeadDrag(e: PointerEvent, row: HTMLElement, items: () => HTMLElement[], part: Part, id: string) {
+ * the order of `part.headings`, each with `data-head` set to its id.
+ * `maxDepth`: the deepest level the list shows, so a drop after a heading
+ * goes after the headings under it that the list leaves out. */
+export function startHeadDrag(e: PointerEvent, row: HTMLElement, items: () => HTMLElement[], part: Part, id: string, maxDepth = 99) {
   if (e.button !== 0 || S.st?.readonly) return;
   let target: { el: HTMLElement; after: boolean } | null = null;
   let moved = false;
@@ -103,7 +105,7 @@ export function startHeadDrag(e: PointerEvent, row: HTMLElement, items: () => HT
     const heads = part.headings;
     const at = heads.findIndex((x) => x.id === t.el.dataset.head);
     if (at < 0) return;
-    const before = t.after ? heads[at + 1]?.id ?? null : heads[at].id;
+    const before = t.after ? heads.slice(at + 1).find((x) => x.depth <= maxDepth)?.id ?? null : heads[at].id;
     void moveHeading(part, id, before);
   };
   window.addEventListener("pointermove", move);

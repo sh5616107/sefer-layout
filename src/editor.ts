@@ -1,4 +1,4 @@
-import { call, Para, ParaImage, ParaIn, Part, Span } from "./api";
+import { call, CoverLine, Para, ParaImage, ParaIn, Part, Span } from "./api";
 import { emit, goTo, mutate, S } from "./state";
 import { confirmBox, debounce, h, menu, menuAt, selectionBar, toast } from "./ui";
 import { dedicationForm, offerTemplates } from "./dedication";
@@ -149,15 +149,79 @@ export function coverForm(): HTMLElement {
   const c = S.st!.cover;
   const form = h("div", { class: "gen-form" });
   const fields: [keyof typeof c, string][] = [["title", "שם הספר"], ["subtitle", "כותרת משנה"], ["author", "מחבר"], ["place", "מקום"], ["year", "שנה (למשל תשפ״ז)"]];
+  // Free lines of text, each with its own place and size.
+  let lines: CoverLine[] = (c.lines ?? []).map((l) => ({ ...l }));
+  const pos: Record<string, string> = { ...(c.pos ?? {}) };
   const save = debounce(async () => {
-    const cover = { ...S.st!.cover };
-    form.querySelectorAll<HTMLInputElement>("input").forEach((i) => ((cover as any)[i.name] = i.value));
+    const cover = { ...S.st!.cover, pos: { ...pos }, lines: lines.map((l) => ({ ...l })) };
+    form.querySelectorAll<HTMLInputElement>("input[data-field]").forEach((i) => ((cover as any)[i.dataset.field!] = i.value));
     await mutate(call("set_cover", { cover }));
     if (cover.title !== S.st?.title || cover.author !== S.st?.author) await mutate(call("set_book_info", { title: cover.title || S.st!.title, author: cover.author }));
   }, 500);
+  const placeSel = (v: string, label: string, onPick: (v: string) => void, auto = "רגיל") => {
+    const sel = h("select", { class: "field cover-pos", "aria-label": label, title: "איפה בעמוד" }) as HTMLSelectElement;
+    for (const [k, t] of [["", auto], ["top", "למעלה"], ["middle", "באמצע"], ["bottom", "למטה"]]) sel.append(h("option", { value: k, text: t, selected: v === k }));
+    sel.addEventListener("change", () => {
+      onPick(sel.value);
+      save();
+    });
+    return sel;
+  };
   for (const [k, label] of fields) {
-    form.append(h("label", { class: "lbl", text: label }, h("input", { class: "field", name: k, value: c[k], oninput: save, "aria-label": label })));
+    const input = h("input", { class: "field", dataset: { field: k }, value: c[k] as string, oninput: save, "aria-label": label });
+    // The place and the year share one line on the page.
+    const at = k === "year" ? null : placeSel(pos[k] ?? "", `מיקום ${label} בעמוד`, (v) => (v ? (pos[k] = v) : delete pos[k]));
+    form.append(h("label", { class: "lbl", text: label }, at ? h("div", { class: "row cover-field" }, input, at) : input));
   }
+  const freeBox = h("div", { class: "cover-lines" });
+  const drawFree = () => {
+    freeBox.replaceChildren(
+      h("div", { class: "lbl", text: "טקסט חופשי" }),
+      ...lines.map((l, i) => {
+        const input = h("input", { class: "field", value: l.text, placeholder: "למשל: בעזהי״ת, ספר שני, יוצא לאור על ידי…", "aria-label": `שורה חופשית ${i + 1}` }) as HTMLInputElement;
+        input.addEventListener("input", () => {
+          l.text = input.value;
+          save();
+        });
+        const size = h("select", { class: "field cover-pos", "aria-label": "גודל האותיות", title: "גודל האותיות" }) as HTMLSelectElement;
+        for (const [v, t] of [["0", "רגיל"], ["11", "קטן"], ["18", "גדול"], ["26", "גדול מאוד"]]) size.append(h("option", { value: v, text: t, selected: String(l.size || 0) === v }));
+        size.addEventListener("change", () => {
+          l.size = Number(size.value);
+          save();
+        });
+        return h(
+          "div",
+          { class: "row cover-field" },
+          input,
+          placeSel(l.pos, "מיקום השורה בעמוד", (v) => (l.pos = v), "אחרי המחבר"),
+          size,
+          h("button", {
+            class: "icon",
+            title: "הסר את השורה",
+            "aria-label": "הסר את השורה",
+            text: "✕",
+            onclick: () => {
+              lines.splice(i, 1);
+              drawFree();
+              save();
+            },
+          }),
+        );
+      }),
+      h("button", {
+        class: "link small",
+        text: "+ שורת טקסט חופשי",
+        onclick: () => {
+          lines.push({ text: "", pos: "", size: 0 });
+          drawFree();
+          freeBox.querySelectorAll<HTMLInputElement>("input")[lines.length - 1]?.focus();
+        },
+      }),
+      h("p", { class: "muted small", text: "״למעלה״, ״באמצע״ ו״למטה״ מציבים את השורה בראש העמוד, במרכזו או בתחתיתו. שורות שנשארו ״רגיל״ הולכות לאמצע העמוד (המקום והשנה לתחתית) ברגע שאחת השורות קיבלה מקום." }),
+    );
+  };
+  drawFree();
+  form.append(freeBox);
   // A frame and an ornament from the ornaments library, redrawn in place
   // (the fields above keep their own state).
   const lib = h("div", { class: "lib-slots" });
@@ -745,6 +809,32 @@ export class Editor {
       setCaret(t, "start");
     }
     toast("התמונה נוספה. אפשר לשנות את הגודל והמיקום שלה מתחת לתמונה.", { action: "בטל", onAction: () => emit("undo-request") });
+  }
+
+  /** A divider (חוצץ) after the paragraph at the caret: the name of the next
+   * section of the book on a page of its own, ready to be typed over. */
+  async insertDivider() {
+    if (S.st?.readonly) return void toast("הספר פתוח לקריאה בלבד", { error: true });
+    const part = S.st?.parts.find((p) => p.id === this.partId);
+    if (!part || ["cover", "toc", "copyright", "blank"].includes(part.kind) || part.page) return void toast("בחר חלק עם טקסט (למשל גוף הספר) כדי להוסיף בו חוצץ");
+    await this.flushAll();
+    const cur = this.currentBlock();
+    const after = cur && this.el.contains(cur) ? cur.dataset.id ?? null : null;
+    const ids = await mutate(
+      call<string[]>("replace_paragraphs", { partId: this.partId, remove: [], after, new: [{ id: null, style: "divider", text: "שם המדור", spans: [] }], label: "הוספת חוצץ" }),
+    );
+    await this.load(this.partId);
+    const t = this.el.querySelector<HTMLElement>(`.blk[data-id="${ids[0]}"] .blk-text`);
+    if (t) {
+      t.scrollIntoView({ block: "nearest" });
+      t.focus({ preventScroll: true });
+      const r = document.createRange();
+      r.selectNodeContents(t);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(r);
+    }
+    toast("נוסף חוצץ: הקלד את שם המדור. הוא יופיע לבד בעמוד, והטקסט שאחריו יתחיל בעמוד חדש.", { action: "בטל", onAction: () => emit("undo-request") });
   }
 
   /** Adds the text of Word files (asked for when not given) after the

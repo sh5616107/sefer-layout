@@ -98,6 +98,46 @@ pub struct Cover {
     /// An ornament under the title, from the ornaments library.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ornament: Option<crate::library::LibImg>,
+    /// Lines of free text on the title page, after the author's name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<CoverLine>,
+    /// Where on the page each field goes, by its name ("title", "subtitle",
+    /// "author", "place"): "top", "middle" or "bottom". A field not listed
+    /// (or "") keeps its usual place.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pos: std::collections::BTreeMap<String, String>,
+}
+
+/// A line of free text on the title page.
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct CoverLine {
+    pub text: String,
+    /// "top", "middle", "bottom", or "" for after the author's name.
+    pub pos: String,
+    /// Its size in points (0: the usual one).
+    pub size: f32,
+}
+
+impl Cover {
+    /// Whether any line of the title page was given a place on the page.
+    pub fn placed(&self) -> bool {
+        self.pos.values().any(|p| is_place(p)) || self.lines.iter().any(|l| is_place(&l.pos) && !l.text.trim().is_empty())
+    }
+
+    /// Where a field goes once some line has a place: as chosen, or the
+    /// middle of the page (the place and year at its foot).
+    pub fn place_of(&self, field: &str) -> &str {
+        match self.pos.get(field).map(String::as_str) {
+            Some(p) if is_place(p) => p,
+            _ if field == "place" => "bottom",
+            _ => "middle",
+        }
+    }
+}
+
+fn is_place(p: &str) -> bool {
+    matches!(p, "top" | "middle" | "bottom")
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
