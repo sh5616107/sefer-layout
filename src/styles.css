@@ -508,8 +508,11 @@ body:not([data-mode="writing"]) .stage .page:not(.blank) { cursor: text; }
 .chip { border: 1px solid var(--line-strong); border-radius: 999px; padding: 2px 8px; font-size: 12px; background: var(--card); cursor: pointer; }
 .chip:hover { border-color: var(--accent); }
 
-/* Running head preview: a small spread. */
-.hp-spread { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 8px 0 12px; }
+/* Running head preview: the two pages one under the other, so the panel
+   scrolls straight and nothing sticks out past its edge. */
+.hp-spread { display: grid; grid-template-columns: minmax(0, 200px); justify-content: center; gap: 10px; margin: 8px 0 12px; }
+.hp-item { margin: 0; display: grid; gap: 3px; justify-items: center; }
+.hp-item > .hp-page { width: 100%; box-sizing: border-box; }
 .hp-page { position: relative; background: #fff; border: 1px solid var(--line-strong); aspect-ratio: 0.7; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; font-size: 9px; color: #222; }
 .hp-head { display: flex; align-items: baseline; padding: 0 22px 3px; min-height: 16px; white-space: nowrap; overflow: hidden; }
 .hp-head.rule { border-bottom: 1px solid #333; }
