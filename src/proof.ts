@@ -12,6 +12,7 @@ interface Report { items: Item[]; spelling_available: boolean; ignored: number }
 
 const KINDS: [string, string][] = [
   ["pairs", "סוגריים ומירכאות שלא זוגו"],
+  ["reversed", "סוגריים הפוכים"],
   ["spaces", "רווחים וסימני פיסוק"],
   ["geresh", "גרש וגרשיים"],
   ["maqaf", "מקף במקום מקף עליון"],

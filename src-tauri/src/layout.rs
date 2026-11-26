@@ -131,6 +131,13 @@ fn fill_generated(
             if !c.author.is_empty() {
                 pars.push(new_par("cover-author", &c.author, &mut idx));
             }
+            for l in c.lines.iter().filter(|l| !l.text.trim().is_empty()) {
+                let mut p = new_par("cover-free", l.text.trim(), &mut idx);
+                if l.size > 0.5 {
+                    p.style_patches.push(StylePatch { font_size_pt: Some(l.size), line_height_pt: Some((l.size * 1.3).round()), ..Default::default() });
+                }
+                pars.push(p);
+            }
             let pl = [c.place.as_str(), c.year.as_str()]
                 .iter()
                 .filter(|s| !s.is_empty())
@@ -602,6 +609,64 @@ fn force_break_before(p: &mut ParagraphNode) {
     o.page_break_mode = PageBreakMode::Page;
 }
 
+/// The paragraph style of a divider (חוצץ): the name of a section of the
+/// book on a page of its own, between the sections of the running text.
+pub const DIVIDER: &str = "divider";
+
+/// Sets every divider on a page of its own, a little above the middle of
+/// the page: a new page before it (unless it opens its part) and after it.
+fn set_dividers(doc: &mut DocumentRoot, content_h: f32) {
+    for sec in doc.sections.iter_mut() {
+        let Some(flow) = sec.main_flow_mut() else { continue };
+        let pars = &mut flow.paragraphs;
+        let mut i = 0;
+        while i < pars.len() {
+            if pars[i].style_id != DIVIDER || pars[i].text.trim().is_empty() {
+                i += 1;
+                continue;
+            }
+            if let Some(next) = pars.get_mut(i + 1) {
+                force_break_before(next);
+            }
+            // The space above it, as a line of its own: space before a
+            // paragraph is dropped at the top of a page.
+            let index = FractionalIndex::between(if i > 0 { Some(&pars[i - 1].index) } else { None }, Some(&pars[i].index))
+                .unwrap_or_else(|_| pars[i].index.clone());
+            let mut spacer = ParagraphNode::new(index, DIVIDER, "\u{200B}");
+            spacer.style_patches.push(StylePatch {
+                line_height_pt: Some((content_h * 0.36).max(1.0)),
+                font_size_pt: Some(2.0),
+                space_before_pt: Some(0.0),
+                space_after_pt: Some(0.0),
+                ..Default::default()
+            });
+            if i > 0 {
+                force_break_before(&mut spacer);
+            }
+            pars[i].overrides = None;
+            pars[i].style_patches.push(StylePatch { break_before: Some(PageBreakMode::Auto), ..Default::default() });
+            pars.insert(i, spacer);
+            i += 2;
+        }
+    }
+}
+
+/// The pages that hold a divider.
+fn divider_pages(pages: &[PageLayoutBox], doc: &DocumentRoot) -> HashSet<usize> {
+    let ids: HashSet<NodeId> = doc
+        .sections
+        .iter()
+        .flat_map(|s| s.flows.iter())
+        .flat_map(|f| f.paragraphs.iter())
+        .filter(|p| p.style_id == DIVIDER && !p.text.trim().is_empty())
+        .map(|p| p.id)
+        .collect();
+    if ids.is_empty() {
+        return HashSet::new();
+    }
+    pages.iter().enumerate().filter(|(_, p)| page_pars(p).iter().any(|id| ids.contains(id))).map(|(i, _)| i).collect()
+}
+
 /// Bleed past the trim for a picture to the edges of the page: 3 mm, what
 /// printers ask for.
 const PAGE_IMAGE_BLEED: f32 = 8.5;
@@ -914,6 +979,7 @@ fn layout_once(
     prepare(&mut doc, meta);
     crate::pagetpl::fill(&mut doc, meta, engine);
     let content = engine.content_rect_for_side(SpreadSide::Recto);
+    set_dividers(&mut doc, content.height);
     crate::pagetpl::chapter_ornaments(&mut doc, meta, content.width);
     crate::pagetpl::chapter_end_ornaments(&mut doc, meta, content.width);
     fit_images(&mut doc, content.width, content.height);
@@ -990,7 +1056,9 @@ fn layout_once(
         .map(|p| page_pars(p).first().map(|i| i.to_string()))
         .collect();
 
-    let picture_pages = place_page_images(&mut pages, &doc, engine);
+    let mut picture_pages = place_page_images(&mut pages, &doc, engine);
+    // A divider page, like a picture page, has no running head or folio.
+    picture_pages.extend(divider_pages(&pages, &doc));
     add_headers(&mut pages, &doc, meta, engine, &page_part, &labels, &headings, &picture_pages);
     let mut diags = diagnose(&pages, &doc, meta, engine, &page_part, &part_of_par, base.map(|b| b.diags.as_slice()));
     if !stable {

@@ -131,10 +131,11 @@ const TIP = {
   margins: "הרווח הלבן סביב הטקסט. הפנימי הוא הצד הצמוד לכריכה, והחיצוני בצד הפתוח של הספר. הבחירות המוכנות מותאמות לגודל העמוד.",
   columns: "כמה טורים בעמוד של גוף הספר. הקדמה, הסכמות והקדשה נשארות בטור אחד, ולכל חלק אפשר לבחור אחרת בהגדרות החלק (גלגל השיניים ליד שמו).",
   headLooks: "לחיצה אחת קובעת מה יופיע בכותרת העליונה בעמוד הימני ובעמוד השמאלי. אחר כך אפשר לשנות כל צד בנפרד.",
-  headBig: "בתבנית הכותרת, מילים שמוקפות בכוכביות (*כך*) מודפסות גדולות יותר, פי המספר שנבחר כאן.",
+  headBig: "כמה גדולות המילים שסימנתם ״גדול ומודגש״ בכותרת מותאמת (בבחירה ״מותאם״, בכל אחד משלושת המקומות), פי המספר שנבחר כאן ביחס לשאר הכותרת.",
+  headAlign: "היכן עומדת הכותרת כשהיא מקשה אחת. בכותרת מותאמת שמחולקת לימין, אמצע ושמאל כל חלק עומד במקומו, ולכן היישור לא מופיע.",
   leading: "המרחק בין שורה לשורה, בנקודות. כשמשנים את גודל האותיות הוא משתנה איתו באותו יחס.",
   brackets: "טקסט שבתוך סוגריים יכול להיות קטן מהטקסט הרגיל. לחיצה על סוג הסוגריים מפעילה את זה, ובשדה שלידו מקלידים את הגודל בנקודות.",
-  profile: "כמה העימוד מקפיד על כללי השורות. קפדני: לא מתיר שורה בודדת בראש או בסוף עמוד. גמיש: מתיר, כדי לשמור על עמודים מלאים. מאוזן: באמצע.",
+  profile: "מה קורה כשפסקה נחתכת בין עמוד לעמוד (או בין טור לטור). מאוזן: לפחות שתי שורות מהפסקה נשארות בתחתית העמוד ולפחות שתיים עוברות לעמוד הבא, כך שאין שורה בודדת בראש או בסוף עמוד. קפדני: לפחות שלוש שורות בכל צד, מראה נקי יותר, אבל לפעמים עמוד נגמר מעט מוקדם יותר. גמיש: מתיר גם שורה בודדת, כדי שכל העמודים יהיו מלאים עד הסוף. בכל השלושה כותרת לא נשארת לבד בסוף עמוד.",
   opening: "המילה שפותחת פסקה מודגשת, ואפשר גם להגדיל אותה ולהשאיר מתחתיה חלון ריק: השורות שמתחתיה מוזחות כדי לפנות לה מקום.",
   parNumbers: "מספר לפני כל פסקה בגוף הספר (א. ב. ג. או 1. 2. 3.). אפשר למספר את כל הפסקאות, או רק פסקאות שמסמנים בעורך.",
   parRestart: "מתי מספור הפסקאות חוזר להתחלה: בכל פרק, אחרי כל כותרת, או ברצף לאורך הספר. בתחילת כל חלק הוא מתחיל מחדש בכל מקרה.",
@@ -145,10 +146,9 @@ const TIP = {
   noteInline: "בתחתית העמוד, לפני ההערה: מספר בגודל הטקסט, מודגש ועם נקודה (א.), במקום מספר קטן ומורם.",
   noteSep: "הקו שמפריד בין הטקסט להערות בתחתית העמוד. בוחרים צורה מוכנה, וב״התאמה אישית״ קובעים כל פרט: סוג הקו, מיקום, אורך, ומה באמצע ובקצוות.",
   noteSplit: "הערה ארוכה שלא נכנסת כולה בעמוד יכולה להמשיך בתחתית העמוד הבא.",
-  tocDepth: "אילו רמות כותרות נכנסות לתוכן העניינים: רק פרקים, גם סעיפים, או עד רמה 3 או 4.",
   tocLeader: "מה ממלא את הרווח בין שם הכותרת למספר העמוד בתוכן העניינים: שורת נקודות, קו, או כלום.",
-  tocStyles: "כל סגנון כותרת בספר, גם סגנונות שהגיעו מוורד, יכול להופיע בתוכן העניינים: עם מספר עמוד, או כשורה לבד בלי מספר (שם הכותב, שם המדור).",
-  headerTpl: "מה כתוב בכותרת. אפשר לשלב {ספר}, {מחבר}, {חלק}, {פרק} ו־{סעיף}. הסימן | מחלק בין ימין, אמצע ושמאל, ומילים בין כוכביות (*כך*) גדולות יותר.",
+  tocStyles: "כל רמת כותרת בספר, וגם סגנונות כותרת שהגיעו מוורד, מופיעה כאן עם מתג. מדליקים את הרמות שייכנסו לתוכן העניינים (למשל רק כותרת 1, או כותרת 1 וכותרת 2), ולכל אחת קובעים אם יופיע לה מספר עמוד או שהיא שורה לבד (שם הכותב, שם המדור).",
+  headerTpl: "מה כתוב בכותרת. אפשר לשלב {ספר}, {מחבר}, {חלק}, {פרק} ו־{סעיף}. הסימן | מחלק בין ימין, אמצע ושמאל, ומילים בין כוכביות (*כך*) גדולות ומודגשות. זה מה שהתיבה ״גדול ומודגש״ בשלבים כותבת כאן.",
 };
 
 /** A section title in the design panel, with a (?) when it needs a word. */
@@ -497,9 +497,8 @@ function stepRunning(b: HTMLElement) {
       fontSelect("גופן", d.header_font || d.body_font, (v) => setD({ header_font: v === d.body_font ? "" : v }, "גופן כותרת עליונה", true)),
       slider("גודל", 6, 18, 0.5, d.header_size > 0 ? d.header_size : Math.max(7, d.body_size - 1.5), (v) => `${v} נק׳`, (v) => setD({ header_size: v }, "גודל כותרת עליונה"), "נק׳"),
       toggle("מודגשת", d.header_bold, (v) => setD({ header_bold: v }, "כותרת עליונה", true)),
-      withTip(slider("גודל המילים שבין כוכביות", 1, 2.5, 0.1, d.header_big || 1.6, (v) => `פי ${v}`, (v) => setD({ header_big: v }, "כותרת עליונה")), TIP.headBig),
-      h("div", { class: "lbl", text: "יישור" }),
-      segmented([["center", "במרכז"], ["inner", "לצד הכריכה"], ["outer", "לצד החיצוני"]], d.header_align || "center", (v) => setD({ header_align: v }, "יישור כותרת עליונה", true)),
+      ...(hasBigWords(d) ? [withTip(slider("גודל המילים הגדולות", 1, 2.5, 0.1, d.header_big || 1.6, (v) => `פי ${v}`, (v) => setD({ header_big: v }, "כותרת עליונה")), TIP.headBig)] : []),
+      ...headAlign(d),
       toggle("כותרת גם בעמוד שפותח פרק", d.header_on_openers, (v) => setD({ header_on_openers: v }, "כותרת עליונה", true)),
     );
   }
@@ -509,6 +508,33 @@ function stepRunning(b: HTMLElement) {
     toggle("מספר העמוד בתחתית", d.folio_bottom, (v) => setD({ folio_bottom: v }, "מספור", true)),
     toggle("גרש וגרשיים במספרי העמודים (י״ב)", d.folio_marks, (v) => setD({ folio_marks: v }, "מספור", true)),
   );
+}
+
+/** Whether a side's head is set as one piece (so alignment places it),
+ *  rather than split into right, middle and left places. A leader line
+ *  joins the places into one piece, as the layout does. */
+function headIsOnePiece(d: Design, kind: string, tpl: string): boolean {
+  if (kind === "none") return false;
+  if (kind !== "custom") return true;
+  return d.header_leader || !tpl.includes("|");
+}
+
+/** Whether any side's custom head has words marked big (between asterisks). */
+function hasBigWords(d: Design): boolean {
+  return [[d.header_recto, d.header_right_tpl], [d.header_verso, d.header_left_tpl]].some(([k, t]) => k === "custom" && /\*[^*]+\*/.test(t));
+}
+
+/** The alignment of the running head, only where it moves something: not
+ *  for a head split into three places. With a leader line the head stands
+ *  by the binding or the outer edge, never in the middle. */
+function headAlign(d: Design): HTMLElement[] {
+  const matters = headIsOnePiece(d, d.header_recto, d.header_right_tpl) || headIsOnePiece(d, d.header_verso, d.header_left_tpl);
+  if (!matters) return [];
+  const opts: [string, string][] = d.header_leader
+    ? [["inner", "לצד הכריכה"], ["outer", "לצד החיצוני"]]
+    : [["center", "במרכז"], ["inner", "לצד הכריכה"], ["outer", "לצד החיצוני"]];
+  const value = d.header_leader ? (d.header_align === "outer" ? "outer" : "inner") : d.header_align || "center";
+  return [lbl("יישור", TIP.headAlign), segmented(opts, value, (v) => setD({ header_align: v }, "יישור כותרת עליונה", true))];
 }
 
 /** Sample values for the fields of a running head, as the preview shows them. */
@@ -543,7 +569,7 @@ function leaderOrnament(): HTMLElement {
   );
 }
 
-/** A small spread showing both running heads as they will read. */
+/** Both running heads as they will read, one page under the other. */
 function headPreview(): HTMLElement {
   const d = D();
   const vals = headValues();
@@ -572,7 +598,9 @@ function headPreview(): HTMLElement {
       if (head.style.justifyContent === "flex-end") head.prepend(lead); else head.append(lead);
     }
     const folio = d.folio === "none" ? null : h("span", { class: `hp-folio ${folioSide}`, text: n });
-    return h("div", { class: "hp-page" }, d.folio_bottom ? null : folio, head, h("div", { class: "hp-body" }), d.folio_bottom ? folio : null);
+    return h("figure", { class: "hp-item" },
+      h("div", { class: "hp-page" }, d.folio_bottom ? null : folio, head, h("div", { class: "hp-body" }), d.folio_bottom ? folio : null),
+      h("figcaption", { class: "muted small", text: right ? "עמוד ימני" : "עמוד שמאלי" }));
   };
   return h("div", { class: "hp-spread", dir: "rtl" }, page(true, d.header_recto, d.header_right_tpl, "יב"), page(false, d.header_verso, d.header_left_tpl, "יג"));
 }
@@ -1174,8 +1202,6 @@ function stepToc(b: HTMLElement) {
       if (tocPart) await mutate(call("update_part", { id: tocPart.id, patch: { hidden: !v } }));
       else if (v) await mutate(call("add_part", { kind: "toc", after: S.st!.parts[1]?.id ?? null }));
     }),
-    lbl("עומק", TIP.tocDepth),
-    segmented([["1", "פרקים"], ["2", "+ סעיפים"], ["3", "3"], ["4", "4"]], String(d.toc_depth), (v) => setD({ toc_depth: Number(v) }, "עומק תוכן", true)),
     lbl("מחבר בין כותרת למספר", TIP.tocLeader),
     segmented([["dots", "נקודות"], ["line", "קו"], ["none", "בלי"]], d.toc_leader, (v) => setD({ toc_leader: v }, "מחבר בתוכן", true)),
     tocTitle(),
@@ -1216,7 +1242,13 @@ let tocStyleOpen = "";
 function tocStyles(): HTMLElement {
   const st = S.st!;
   const d = D();
-  const name = (id: string) => st.styles.find((s) => s.id === id)?.name ?? id;
+  // A style of the user's own (from Word) is named by its level too, so it
+  // is clear where it stands beside כותרת 1 to כותרת 4.
+  const name = (id: string) => {
+    const s = st.styles.find((x) => x.id === id);
+    if (!s) return id;
+    return /^h[1-4]$/.test(id) || !s.level ? s.name : `${s.name} (רמת כותרת ${s.level})`;
+  };
   const set = async (t: TocStyle, patch: Partial<TocStyle>, redraw = true) => {
     await mutate(call("set_toc_style", { style: t.style, patch }));
     if (redraw) draw();
@@ -1330,7 +1362,6 @@ const GROUPS: [string, string, Field[]][] = [
     { k: "folio_marks", label: "גרש וגרשיים במספרי העמודים (י״ב)", t: "bool" },
   ]],
   ["toc", "תוכן עניינים", [
-    { k: "toc_depth", label: "עומק", t: "num", min: 1, max: 4, step: 1 },
     { k: "toc_leader", label: "מחבר", t: "select", opts: [["dots", "נקודות"], ["line", "קו"], ["none", "בלי"]] },
   ]],
   ["rules", "כללי עימוד", [
@@ -1353,7 +1384,7 @@ const FIELD_TIPS: Record<string, string> = {
   margin_inner: TIP.margins, columns: TIP.columns, leading: TIP.leading, profile: TIP.profile,
   chapter_side: TIP.chapterSide, opening: TIP.opening, par_numbers: TIP.parNumbers, par_number_restart: TIP.parRestart,
   note_marker_inline: TIP.noteInline, note_restart: TIP.noteRestart, note_sep_line: TIP.noteSep, note_allow_split: TIP.noteSplit,
-  header_right_tpl: TIP.headerTpl, header_left_tpl: TIP.headerTpl, toc_depth: TIP.tocDepth, toc_leader: TIP.tocLeader,
+  header_right_tpl: TIP.headerTpl, header_left_tpl: TIP.headerTpl, toc_leader: TIP.tocLeader,
 };
 
 function settingsView(): HTMLElement {

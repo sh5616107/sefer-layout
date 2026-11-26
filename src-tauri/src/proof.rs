@@ -111,20 +111,17 @@ pub fn proof_run(opts: ProofOpts, st: State<'_, AppState>) -> Result<ProofReport
                 });
             };
 
-            // Paired punctuation.
+            // Paired punctuation, and pairs written the wrong way round.
             for (open, close, name) in [('(', ')', "סוגריים"), ('[', ']', "סוגריים מרובעים"), ('{', '}', "סוגריים מסולסלים")] {
-                let mut stack: Vec<usize> = Vec::new();
-                for (i, c) in ch.iter().enumerate() {
-                    if *c == open {
-                        stack.push(i);
-                    } else if *c == close {
-                        if stack.pop().is_none() {
-                            push("pairs", i, i + 1, &format!("{name} שנסגרו ולא נפתחו"), None);
-                        }
-                    }
+                let (lone, rev) = bracket_pairs(&ch, open, close);
+                for (a, e) in rev {
+                    let mut fixed: Vec<char> = ch[a..=e].to_vec();
+                    fixed[0] = open;
+                    fixed[e - a] = close;
+                    push("reversed", a, e + 1, &format!("{name} הפוכים: הסוגר בא לפני הפותח"), Some(fixed.into_iter().collect()));
                 }
-                for i in stack {
-                    push("pairs", i, i + 1, &format!("{name} שנפתחו ולא נסגרו"), None);
+                for (i, opened) in lone {
+                    push("pairs", i, i + 1, &format!("{name} {}", if opened { "שנפתחו ולא נסגרו" } else { "שנסגרו ולא נפתחו" }), None);
                 }
             }
             let quotes: Vec<usize> = ch.iter().enumerate().filter(|(i, c)| (**c == '"' || **c == '\u{201C}' || **c == '\u{201D}') && !(*i > 0 && is_he(ch[*i - 1]) && *i + 1 < ch.len() && is_he(ch[*i + 1]))).map(|(i, _)| i).collect();
@@ -228,6 +225,39 @@ pub fn proof_run(opts: ProofOpts, st: State<'_, AppState>) -> Result<ProofReport
     Ok(ProofReport { items, spelling_available: false, ignored: n_ignored })
 }
 
+/// The brackets of one kind that have no partner, and the pairs written the
+/// wrong way round: a closing bracket with no opener before it, then an
+/// opening one with no closer after it, and no other lone bracket between
+/// them (")מקור(" for "(מקור)", as text copied from some programs comes).
+/// Returns the lone ones (index, whether it opens) and the reversed pairs
+/// (index of the closer, index of the opener).
+fn bracket_pairs(ch: &[char], open: char, close: char) -> (Vec<(usize, bool)>, Vec<(usize, usize)>) {
+    let mut stack: Vec<usize> = Vec::new();
+    let mut lone: Vec<(usize, bool)> = Vec::new();
+    for (i, c) in ch.iter().enumerate() {
+        if *c == open {
+            stack.push(i);
+        } else if *c == close && stack.pop().is_none() {
+            lone.push((i, false));
+        }
+    }
+    lone.extend(stack.into_iter().map(|i| (i, true)));
+    lone.sort_unstable();
+    let mut rev = Vec::new();
+    let mut rest = Vec::new();
+    let mut k = 0;
+    while k < lone.len() {
+        if k + 1 < lone.len() && !lone[k].1 && lone[k + 1].1 {
+            rev.push((lone[k].0, lone[k + 1].0));
+            k += 2;
+        } else {
+            rest.push(lone[k]);
+            k += 1;
+        }
+    }
+    (rest, rev)
+}
+
 fn base_before(ch: &[char], i: usize) -> char {
     let mut j = i;
     while j > 0 {
@@ -293,4 +323,29 @@ pub fn proof_ignore(ids: Vec<String>, st: State<'_, AppState>) -> Result<(), Str
     b.sync_meta();
     b.dirty = true;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bracket_pairs;
+
+    #[test]
+    fn finds_reversed_brackets() {
+        let ch: Vec<char> = "כמו שכתוב )ברכות ב.( ועוד (שם) ".chars().collect();
+        let (lone, rev) = bracket_pairs(&ch, '(', ')');
+        assert!(lone.is_empty());
+        assert_eq!(rev.len(), 1);
+        let (a, e) = rev[0];
+        assert_eq!(ch[a], ')');
+        assert_eq!(ch[e], '(');
+        // A bracket left open is not taken for half of a reversed pair.
+        let ch: Vec<char> = "(שם ועוד".chars().collect();
+        let (lone, rev) = bracket_pairs(&ch, '(', ')');
+        assert_eq!(lone, vec![(0, true)]);
+        assert!(rev.is_empty());
+        let ch: Vec<char> = "א) ב) ג".chars().collect();
+        let (lone, rev) = bracket_pairs(&ch, '(', ')');
+        assert_eq!(lone.len(), 2);
+        assert!(rev.is_empty());
+    }
 }

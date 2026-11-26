@@ -83,15 +83,53 @@ pub fn lock_path(path: &Path) -> PathBuf {
     PathBuf::from(p)
 }
 
-/// Takes the book's lock. The OS drops it when the process ends, so a crash
-/// never leaves a book stuck. Returns None when another window holds it.
+const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+
+/// Takes the book's lock: a hidden `<book>.tok.lock` beside the book that
+/// tells another window the book is open here, so it opens it read-only.
+/// The OS deletes it as soon as the handle closes, when the book is closed
+/// or the program ends, even after a crash, so it never stays behind.
+/// Returns None when another window holds it.
 pub fn take_lock(path: &Path) -> Option<std::fs::File> {
     OpenOptions::new()
         .create(true)
         .write(true)
         .share_mode(0)
+        .attributes(FILE_ATTRIBUTE_HIDDEN)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
         .open(lock_path(path))
         .ok()
+}
+
+/// Removes temporary files (`.<book>.tmp_<id>`) that a save left beside the
+/// book when it was cut off midway: the program was closed or the computer
+/// went down while saving. A save writes the whole book to such a file and
+/// then puts it in the book's place, so the book itself is never half
+/// written. Only files older than a few minutes go, so a save in progress
+/// is never touched. Call it only while holding the book's lock.
+pub fn clean_stale_temps(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return };
+    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+    let prefix = format!(".{name}.tmp_");
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let old = std::time::Duration::from_secs(10 * 60);
+    for e in entries.flatten() {
+        let fname = e.file_name();
+        let Some(f) = fname.to_str() else { continue };
+        if !f.starts_with(&prefix) {
+            continue;
+        }
+        let stale = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > old);
+        if stale {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 pub fn now_string() -> String {
@@ -110,6 +148,9 @@ pub struct Opened {
 pub fn open_path(path: &Path, catalog: &[crate::fonts::FontEntry]) -> Result<Opened, String> {
     let lock = take_lock(path);
     let readonly = lock.is_none();
+    if !readonly {
+        clean_stale_temps(path);
+    }
     let (model, pkg) = TokPackage::open(path).map_err(|e| format!("{e}"))?;
     let root: DocumentRoot = model.root().clone();
     let m: UiMeta = meta::load(&root.metadata.document_settings);

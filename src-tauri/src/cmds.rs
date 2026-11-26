@@ -323,6 +323,9 @@ fn install_book(app: &AppHandle, st: &State<'_, AppState>, mut book: Book, path:
     close_current(st);
     let lock = files::take_lock(&path);
     book.readonly = lock.is_none();
+    if !book.readonly {
+        files::clean_stale_temps(&path);
+    }
     book.path = Some(path.clone());
     if save_now && !book.readonly {
         files::save_to(&mut book, &path)?;
@@ -341,12 +344,8 @@ fn install_book(app: &AppHandle, st: &State<'_, AppState>, mut book: Book, path:
 }
 
 fn close_current(st: &State<'_, AppState>) {
-    let prev = st.0.book.lock().unwrap().take();
-    if let Some(b) = prev {
-        if let Some(p) = &b.path {
-            let _ = std::fs::remove_file(files::lock_path(p));
-        }
-    }
+    st.0.book.lock().unwrap().take();
+    // Closing the handle deletes the lock file (it is opened delete-on-close).
     *st.0.lock.lock().unwrap() = None;
 }
 
@@ -3868,5 +3867,126 @@ mod toc_style_tests {
             seen += 1;
         }
         assert!(seen >= 2);
+    }
+
+    /// A book in two columns, with a chapter heading between two long runs
+    /// of text.
+    fn two_column_book(lines: usize) -> Book {
+        let body = "טקסט ארוך של הסימן שממלא את העמוד ועוד מילים. ".repeat(12);
+        let text: Vec<String> = std::iter::once("פרק ראשון".to_string())
+            .chain((0..lines).map(|_| body.clone()))
+            .chain(std::iter::once("פרק שני".to_string()))
+            .chain((0..lines).map(|_| body.clone()))
+            .collect();
+        let inp: NewBookIn = serde_json::from_value(serde_json::json!({
+            "title": "שם הספר", "author": "המחבר", "kind": "iyun", "size": "17x24",
+            "custom_w": null, "custom_h": null,
+            "text": text.join("\n"), "docx": null, "docx_map": null
+        }))
+        .unwrap();
+        let mut b = build_new_book(&inp, tok_typeset::font::FontManager::default(), None);
+        let flow = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() > lines)).expect("text");
+        let second = lines + 1;
+        flow.paragraphs[0].style_id = "h1".into();
+        flow.paragraphs[second].style_id = "h1".into();
+        b.meta.design.columns = 2;
+        b.meta.design.chapter_new_page = false;
+        b.sync_meta();
+        b
+    }
+
+    /// The ornament at the end of a section in a book in columns stands on
+    /// a line of its own across both columns, centred on the page, and the
+    /// columns above it end at the same height.
+    #[test]
+    fn end_ornament_spans_the_columns() {
+        let mut b = two_column_book(3);
+        b.pkg.assets.insert("ornaments/e.svg".into(), b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 40'/>".to_vec());
+        b.meta.chapter_end_orn = Some(LibImg { asset: "ornaments/e.svg".into(), w_px: 100, h_px: 40, opening: None, name: "e".into(), inset: None, inset_tb: None });
+        b.meta.chapter_end_level = 1;
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let (pi, page, orn) = lay
+            .pages
+            .iter()
+            .enumerate()
+            .find_map(|(i, p)| p.ornaments.iter().find(|o| o.asset_path.as_deref() == Some("lib/ornaments/e.svg")).map(|o| (i, p, o.clone())))
+            .expect("an end ornament");
+        let content = b.engine.content_rect_for_side(if pi % 2 == 0 { tok_typeset::multi_flow::SpreadSide::Recto } else { tok_typeset::multi_flow::SpreadSide::Verso });
+        let mid = orn.rect.x + orn.rect.width / 2.0;
+        let page_mid = content.x + content.width / 2.0;
+        assert!((mid - page_mid).abs() < 2.0, "ornament centre {mid} vs page centre {page_mid}");
+        // The two columns of text right above it end near the same height.
+        let bottoms: Vec<f32> = page
+            .frames
+            .iter()
+            .filter(|f| f.flow_id != "header" && f.rect.y + f.rect.height <= orn.rect.y + 0.5 && f.rect.width < content.width * 0.7)
+            .filter_map(|f| f.lines.last().map(|l| f.rect.y + l.baseline_y))
+            .collect();
+        assert!(bottoms.len() >= 2, "{bottoms:?}");
+        let (lo, hi) = bottoms.iter().fold((f32::MAX, f32::MIN), |(a, z), &v| (a.min(v), z.max(v)));
+        let lead = b.meta.design.leading;
+        assert!(hi - lo <= lead * 1.5, "columns end at {bottoms:?}");
+    }
+
+    /// A divider stands alone on its page, with no running head, and the
+    /// text after it starts on the next page.
+    #[test]
+    fn divider_has_a_page_of_its_own() {
+        let mut b = two_column_book(2);
+        b.meta.design.header_on = true;
+        let flow = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() > 3)).expect("text");
+        let at = flow.paragraphs.len() / 2;
+        flow.paragraphs[at].style_id = crate::layout::DIVIDER.into();
+        flow.paragraphs[at].text = "מדור שני".into();
+        let div_id = flow.paragraphs[at].id;
+        let next_id = flow.paragraphs[at + 1].id;
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let page_of = |id: tok_core::id::NodeId| lay.pages.iter().position(|p| p.frames.iter().any(|f| f.lines.iter().any(|l| l.paragraph_id == Some(id)))).unwrap();
+        let dp = page_of(div_id);
+        assert_eq!(page_of(next_id), dp + 1, "the text after the divider starts on the next page");
+        let page = &lay.pages[dp];
+        let ids: std::collections::HashSet<_> = page.frames.iter().filter(|f| f.flow_id != "header").flat_map(|f| f.lines.iter().filter_map(|l| l.paragraph_id)).collect();
+        assert!(ids.iter().all(|id| *id == div_id || !b.root.sections.iter().flat_map(|s| s.flows.iter()).flat_map(|f| f.paragraphs.iter()).any(|p| p.id == *id)), "only the divider on its page");
+        assert!(!page.frames.iter().any(|f| f.flow_id == "header"), "no running head on a divider page");
+        // A little above the middle of the page.
+        let content = b.engine.content_rect_for_side(tok_typeset::multi_flow::SpreadSide::Recto);
+        let y = page.frames.iter().filter(|f| f.flow_id != "header").flat_map(|f| f.lines.iter().filter(|l| l.paragraph_id == Some(div_id)).map(move |l| f.rect.y + l.baseline_y)).next().unwrap();
+        assert!(y > content.y + content.height * 0.25 && y < content.y + content.height * 0.6, "divider at {y}");
+    }
+
+    /// Lines of the title page given a place: at the top, the middle and the
+    /// foot of the page, and a free line among them.
+    #[test]
+    fn cover_lines_go_where_placed() {
+        let mut b = book();
+        b.meta.cover.title = "שם הספר".into();
+        b.meta.cover.author = "המחבר".into();
+        b.meta.cover.place = "ירושלים".into();
+        b.meta.cover.pos.insert("title".into(), "top".into());
+        b.meta.cover.lines = vec![crate::meta::CoverLine { text: "בעזהי״ת".into(), pos: "top".into(), size: 11.0 }, crate::meta::CoverLine { text: "שורה למטה".into(), pos: "bottom".into(), size: 0.0 }];
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let cover = b.meta.parts.iter().find(|(_, m)| m.kind == "cover").map(|(k, _)| k.clone()).unwrap();
+        let i = lay.page_part.iter().position(|p| *p == cover).unwrap();
+        let page = &lay.pages[i];
+        let content = b.engine.content_rect_for_side(tok_typeset::multi_flow::SpreadSide::Recto);
+        let lines: Vec<(f32, String)> = page
+            .frames
+            .iter()
+            .flat_map(|f| f.lines.iter().map(move |l| (f.rect.y + l.baseline_y - content.y, l.glyphs.len())))
+            .filter(|(_, n)| *n > 1)
+            .map(|(y, n)| (y, n.to_string()))
+            .collect();
+        assert!(lines.len() >= 5, "{lines:?}");
+        let ys: Vec<f32> = lines.iter().map(|l| l.0).collect();
+        let h = content.height;
+        // The free line and the title at the top, the author in the middle,
+        // the place and the free line at the foot.
+        assert!(ys[0] < h * 0.15 && ys[1] < h * 0.2, "{ys:?}");
+        assert!(ys[2] > h * 0.35 && ys[2] < h * 0.65, "{ys:?}");
+        assert!(ys[ys.len() - 1] > h * 0.85, "{ys:?}");
+        assert_eq!(lay.page_part.iter().filter(|p| **p == cover).count(), 1);
     }
 }
