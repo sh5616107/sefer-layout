@@ -613,64 +613,6 @@ fn force_break_before(p: &mut ParagraphNode) {
 /// book on a page of its own, between the sections of the running text.
 pub const DIVIDER: &str = "divider";
 
-/// Sets every divider on a page of its own, a little above the middle of
-/// the page: a new page before it (unless it opens its part) and after it.
-fn set_dividers(doc: &mut DocumentRoot, meta: &UiMeta, content_h: f32) {
-    let d = &meta.design;
-    // A left-hand page: odd in a book bound on the right.
-    let left = if d.binding_right { PageBreakMode::OddPage } else { PageBreakMode::EvenPage };
-    let to_side = |p: &mut ParagraphNode, side: PageBreakMode| {
-        let o = p.overrides.get_or_insert_with(Default::default);
-        o.force_page_break_before = side == PageBreakMode::Page;
-        o.page_break_mode = side;
-    };
-    for (si, sec) in doc.sections.iter_mut().enumerate() {
-        let pm: PartMeta = meta.parts.get(&sec.id.to_string()).cloned().unwrap_or_default();
-        // The text after a divider opens on a left-hand page when chapters
-        // or this part are set to open there; otherwise on the next page.
-        let after = if d.chapter_side == "left" || pm.start_odd { left } else { PageBreakMode::Page };
-        let mut opens_part = false;
-        let Some(flow) = sec.main_flow_mut() else { continue };
-        let pars = &mut flow.paragraphs;
-        let mut i = 0;
-        while i < pars.len() {
-            if pars[i].style_id != DIVIDER || pars[i].text.trim().is_empty() {
-                i += 1;
-                continue;
-            }
-            if let Some(next) = pars.get_mut(i + 1) {
-                to_side(next, after);
-            }
-            // The space above it, as a line of its own: space before a
-            // paragraph is dropped at the top of a page.
-            let index = FractionalIndex::between(if i > 0 { Some(&pars[i - 1].index) } else { None }, Some(&pars[i].index))
-                .unwrap_or_else(|_| pars[i].index.clone());
-            let mut spacer = ParagraphNode::new(index, DIVIDER, "\u{200B}");
-            spacer.style_patches.push(StylePatch {
-                line_height_pt: Some((content_h * 0.36).max(1.0)),
-                font_size_pt: Some(2.0),
-                space_before_pt: Some(0.0),
-                space_after_pt: Some(0.0),
-                ..Default::default()
-            });
-            // A divider always stands on a left-hand page.
-            if i > 0 {
-                to_side(&mut spacer, left);
-            } else {
-                opens_part = true;
-            }
-            pars[i].overrides = None;
-            pars[i].style_patches.push(StylePatch { break_before: Some(PageBreakMode::Auto), ..Default::default() });
-            pars.insert(i, spacer);
-            i += 2;
-        }
-        if opens_part && si > 0 {
-            sec.page_break_mode = left;
-            sec.start_on_odd_page = left == PageBreakMode::OddPage;
-        }
-    }
-}
-
 /// The pages that hold a divider.
 fn divider_pages(pages: &[PageLayoutBox], doc: &DocumentRoot) -> HashSet<usize> {
     let ids: HashSet<NodeId> = doc
@@ -999,7 +941,7 @@ fn layout_once(
     prepare(&mut doc, meta);
     crate::pagetpl::fill(&mut doc, meta, engine);
     let content = engine.content_rect_for_side(SpreadSide::Recto);
-    set_dividers(&mut doc, meta, content.height);
+    let divider_names = crate::divider::set_dividers(&mut doc, meta, &content);
     crate::pagetpl::chapter_ornaments(&mut doc, meta, content.width);
     crate::pagetpl::chapter_end_ornaments(&mut doc, meta, content.width);
     fit_images(&mut doc, content.width, content.height);
@@ -1078,7 +1020,9 @@ fn layout_once(
 
     let mut picture_pages = place_page_images(&mut pages, &doc, engine);
     // A divider page, like a picture page, has no running head or folio.
-    picture_pages.extend(divider_pages(&pages, &doc));
+    let div_pages = divider_pages(&pages, &doc);
+    crate::divider::place_art(&mut pages, &div_pages, &divider_names, meta, engine);
+    picture_pages.extend(div_pages);
     add_headers(&mut pages, &doc, meta, engine, &page_part, &labels, &headings, &picture_pages);
     let mut diags = diagnose(&pages, &doc, meta, engine, &page_part, &part_of_par, base.map(|b| b.diags.as_slice()));
     if !stable {

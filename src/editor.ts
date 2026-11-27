@@ -847,7 +847,7 @@ export class Editor {
       sel?.removeAllRanges();
       sel?.addRange(r);
     }
-    toast("נוסף חוצץ: הקלד את שם המדור. הוא יופיע לבד בעמוד, והטקסט שאחריו יתחיל בעמוד חדש.", { action: "בטל", onAction: () => emit("undo-request") });
+    toast("נוסף חוצץ: הקלד את שם המדור. הוא יופיע בעמוד משלו, והטקסט שאחריו יתחיל בעמוד חדש. את עיצוב העמוד קובעים בעיצוב, בשלב הכותרות.", { action: "בטל", onAction: () => emit("undo-request") });
   }
 
   /** Adds the text of Word files (asked for when not given) after the

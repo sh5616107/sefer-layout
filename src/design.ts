@@ -867,6 +867,7 @@ function stepHeads(b: HTMLElement) {
       i === 0 ? chapterOrnament() : null,
       i === 0 ? chapterEndOrnament() : null,
     ),
+    dividerDesign(),
   );
 }
 
@@ -1012,6 +1013,55 @@ function chapterEndOrnament(): HTMLElement {
       : null,
     cur ? toggle("גודל אוטומטי לפי צורת העיטור", auto, (v) => void set(cur, { size: v ? 0 : 30 })) : null,
     cur && !auto ? slider("רוחב העיטור", 5, 100, 1, st.chapter_end_size, (v) => `${v}%`, (v) => later(v), "% מרוחב הטור") : null,
+  );
+}
+
+let dividerOpen = false;
+
+/** The divider (חוצץ) page between sections: the name alone or a list of
+ * all the sections with this one in full ink, a title, a frame, and what
+ * goes between the names. */
+function dividerDesign(): HTMLElement {
+  const d = D();
+  const st = S.st!;
+  const setImg = async (which: "frame" | "sep", img: LibImg | null) => {
+    await mutate(call("set_divider_image", { which, img }));
+    draw();
+  };
+  const list = d.divider_mode === "list";
+  const look = d.divider_look || "none";
+  const framed = look !== "none" && (look !== "img" || !!st.divider_frame);
+  const titleIn = h("input", { class: "field", dir: "rtl", value: d.divider_title_text ?? "", placeholder: st.cover.title || "שם הספר", "aria-label": "הכותרת שבראש החוצץ" }) as HTMLInputElement;
+  titleIn.addEventListener("change", () => setD({ divider_title_text: titleIn.value.trim() }, "כותרת החוצץ"));
+  return h(
+    "details",
+    { class: "sep-more", open: dividerOpen, ontoggle: (e: Event) => { dividerOpen = (e.target as HTMLDetailsElement).open; } },
+    h("summary", { text: "חוצץ בין מדור למדור" }),
+    h("div", { class: "muted small", text: "החוצץ נוסף בעורך בכפתור ״חוצץ״. כאן קובעים איך נראה העמוד שלו." }),
+    h("div", { class: "lbl", text: "מה מופיע בעמוד" }),
+    segmented([["name", "שם המדור לבד"], ["list", "כל המדורים, הנוכחי מודגש"]], d.divider_mode || "name", (v) => setD({ divider_mode: v }, "עיצוב החוצץ", true)),
+    list ? slider("בהירות שאר המדורים", 30, 90, 1, d.divider_dim || 78, (v) => `${v}%`, (v) => setD({ divider_dim: v }, "בהירות בחוצץ"), "%") : null,
+    list ? toggle("גודל אוטומטי לשמות המדורים", !d.divider_list_size, (v) => setD({ divider_list_size: v ? 0 : 18 }, "גודל השמות בחוצץ", true)) : null,
+    list && d.divider_list_size ? slider("גודל השמות", 8, 36, 0.5, d.divider_list_size, (v) => `${v} נק׳`, (v) => setD({ divider_list_size: v }, "גודל השמות בחוצץ"), "נק׳") : null,
+    list ? h("div", { class: "lbl", text: "בין שם לשם" }) : null,
+    list
+      ? segmented([["line", "קו"], ["flourish", "עיטור מצויר"], ["orn", "מהספרייה"], ["none", "כלום"]], d.divider_sep || "line", (v) => {
+          if (v === "orn" && !st.divider_sep_orn) return void openLibrary("ornament").then((img) => img && setImg("sep", img));
+          setD({ divider_sep: v }, "עיצוב החוצץ", true);
+        })
+      : null,
+    list && d.divider_sep === "orn" ? h("div", { class: "lib-slots" }, libSlot("עיטור בין השמות", "ornament", st.divider_sep_orn, (img) => setImg("sep", img))) : null,
+    list && d.divider_sep !== "none" ? slider("רוחב הקו או העיטור", 10, 100, 1, d.divider_sep_size || 55, (v) => `${v}%`, (v) => setD({ divider_sep_size: v }, "רוחב הקו בחוצץ"), "%") : null,
+    toggle("כותרת בראש העמוד", !!d.divider_title, (v) => setD({ divider_title: v }, "כותרת החוצץ", true)),
+    d.divider_title ? h("label", { class: "lbl", text: "הכותרת (ריק: שם הספר)" }, titleIn) : null,
+    h("div", { class: "lbl", text: "מסגרת" }),
+    segmented([["none", "בלי"], ["gate", "שער"], ["soft", "עדין"], ["classic", "קלאסי"], ["rules", "קווים"], ["img", "מהספרייה"]], look, (v) => {
+      if (v === "img" && !st.divider_frame) return void openLibrary("frame").then((img) => img && setImg("frame", img));
+      setD({ divider_look: v }, "מסגרת החוצץ", true);
+    }),
+    look === "img" ? h("div", { class: "lib-slots" }, libSlot("מסגרת או שער", "frame", st.divider_frame, (img) => setImg("frame", img)), h("div", { class: "muted small", text: "בספריית כתר הספר, בלשוניות ״שערים״ ו״מסגרות״." })) : null,
+    framed ? slider("רוחב המסגרת", 40, 100, 1, d.divider_frame_width || 100, (v) => `${v}%`, (v) => setD({ divider_frame_width: v }, "רוחב מסגרת החוצץ"), "% מרוחב הטקסט") : null,
+    framed ? toggle("המסגרת יורדת עד קצה הדף (כמו לשונית)", !!d.divider_bleed, (v) => setD({ divider_bleed: v }, "מסגרת החוצץ", true)) : null,
   );
 }
 

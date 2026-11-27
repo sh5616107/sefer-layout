@@ -4,6 +4,7 @@
 mod book;
 mod cmds;
 mod design;
+mod divider;
 mod docx;
 mod export;
 mod files;
@@ -155,6 +156,7 @@ pub fn run() {
             cmds::set_toc_entry,
             cmds::set_paragraphs_numbered,
             cmds::set_toc_ornament,
+            cmds::set_divider_image,
             cmds::set_toc_style,
             library::library_scan,
             library::library_pick_dir,
