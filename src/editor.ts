@@ -3,6 +3,7 @@ import { emit, goTo, mutate, S } from "./state";
 import { confirmBox, debounce, h, menu, menuAt, selectionBar, toast } from "./ui";
 import { dedicationForm, offerTemplates } from "./dedication";
 import { libSlot, type LibImg } from "./library";
+import { tip } from "./help";
 
 /** Text of the book in editable blocks. Each paragraph is its own editable
  * block so a structural change is always an explicit command to the engine. */
@@ -184,7 +185,7 @@ export function coverForm(): HTMLElement {
   const freeBox = h("div", { class: "cover-lines" });
   const drawFree = () => {
     freeBox.replaceChildren(
-      h("div", { class: "lbl", text: "טקסט חופשי" }),
+      h("div", { class: "lbl" }, "טקסט חופשי", tip("״למעלה״, ״באמצע״ ו״למטה״ מציבים את השורה בראש העמוד, במרכזו או בתחתיתו. שורות שנשארו ״רגיל״ הולכות לאמצע העמוד (המקום והשנה לתחתית) ברגע שאחת השורות קיבלה מקום.")),
       ...lines.map((l, i) => {
         const input = h("input", { class: "field", value: l.text, placeholder: "למשל: בעזהי״ת, ספר שני, יוצא לאור על ידי…", "aria-label": `שורה חופשית ${i + 1}` }) as HTMLInputElement;
         input.addEventListener("input", () => {
@@ -225,7 +226,6 @@ export function coverForm(): HTMLElement {
           freeBox.querySelectorAll<HTMLInputElement>("input")[lines.length - 1]?.focus();
         },
       }),
-      h("p", { class: "muted small", text: "״למעלה״, ״באמצע״ ו״למטה״ מציבים את השורה בראש העמוד, במרכזו או בתחתיתו. שורות שנשארו ״רגיל״ הולכות לאמצע העמוד (המקום והשנה לתחתית) ברגע שאחת השורות קיבלה מקום." }),
     );
   };
   drawFree();
@@ -298,7 +298,7 @@ export function coverForm(): HTMLElement {
         h(
           "div",
           { class: "lib-slot" },
-          h("span", { class: "small strong", text: "תמונה" }),
+          h("span", { class: "small strong" }, "תמונה", tip("התמונה היא כל עמוד השער, עם שם הספר, המחבר וכל העיטורים שבה. לדפוס כדאי תמונה בגודל הדף וב-300 נקודות לאינץ׳ לפחות (לספר 17 על 24 ס״מ: 2000 פיקסלים ברוחב ו-2835 בגובה). שם הספר והמחבר שלמטה משמשים לכותרת העליונה ולמאפייני ה-PDF בלבד.")),
           h("span", { class: "muted small ellipsis grow", dir: "auto", text: cv.image ? cv.image.name : "לא נבחרה" }),
           h("button", { class: "pill small", text: cv.image ? "החלף" : "בחר תמונה…", disabled: ro, onclick: () => void pick() }),
         ),
@@ -311,7 +311,6 @@ export function coverForm(): HTMLElement {
               cv.image.w_px && cv.image.h_px ? h("div", { class: "muted small", text: `רוחב ${cv.image.w_px} פיקסלים, גובה ${cv.image.h_px}` }) : null,
             )
           : null,
-        h("p", { class: "muted small", text: "התמונה היא כל עמוד השער, עם שם הספר, המחבר וכל העיטורים שבה. לדפוס כדאי תמונה בגודל הדף וב-300 נקודות לאינץ׳ לפחות (לספר 17 על 24 ס״מ: 2000 פיקסלים ברוחב ו-2835 בגובה). שם הספר והמחבר שלמטה משמשים לכותרת העליונה ולמאפייני ה-PDF בלבד." }),
       );
     }
     modeBox.replaceChildren(...parts.filter((x): x is HTMLElement => !!x));
@@ -372,8 +371,7 @@ function backForm(partId: string): HTMLElement {
   return h(
     "div",
     { class: "gen-form" },
-    h("h3", { text: "גב השער" }),
-    h("p", { class: "muted", text: "כל שורה כאן היא שורה בעמוד, באותיות קטנות, ממורכזת בתחתית העמוד. שורה ריקה מוסיפה רווח." }),
+    h("h3", {}, "גב השער", tip("כל שורה כאן היא שורה בעמוד, באותיות קטנות, ממורכזת בתחתית העמוד. שורה ריקה מוסיפה רווח.")),
     box,
     h("div", { class: "row" }, h("button", { class: "pill small", text: "הכנס נוסח מקובל", onclick: async () => {
       if (box.value.trim() && !(await confirmBox("להחליף את הטקסט הקיים בנוסח המקובל?", "החלף"))) return;
@@ -780,7 +778,7 @@ export class Editor {
       return;
     }
     if (part.kind === "cover") {
-      this.el.replaceChildren(h("h3", { text: "שער הספר" }), h("p", { class: "muted", text: "השער נבנה מהשדות האלה, או מתמונה אחת שהכנת. השם והמחבר משמשים גם בכותרת העליונה ובמאפייני ה-PDF." }), coverForm());
+      this.el.replaceChildren(h("h3", {}, "שער הספר", tip("השער נבנה מהשדות האלה, או מתמונה אחת שהכנת. השם והמחבר משמשים גם בכותרת העליונה ובמאפייני ה-PDF.")), coverForm());
       return;
     }
     if (part.kind === "toc") return this.renderToc(part);
