@@ -631,13 +631,6 @@ body[data-mode="writing"] .w-center { background: var(--canvas); padding: 32px 1
 .heads-map .map-row { flex-wrap: wrap; justify-content: flex-start; }
 .heads-map .map-row > .ellipsis { flex: 1 1 120px; }
 .heads-map label.row { display: inline-flex; align-items: center; gap: 4px; }
-.head-pick-box { display: grid; gap: 6px; justify-items: start; margin-bottom: 4px; }
-/* The levels and the user's heading styles: equal cells that wrap, never past the panel's edge. */
-.seg.head-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); width: 100%; box-sizing: border-box; }
-.seg.head-pick button { min-width: 0; padding: 5px 4px; display: flex; flex-direction: column; align-items: center; line-height: 1.25; }
-.seg.head-pick .hp-name { max-width: 100%; overflow-wrap: anywhere; text-align: center; }
-.seg.head-pick .hp-sub { font-size: 11px; opacity: .75; }
-.extra-add { width: 100%; } .extra-add .field { flex: 1; min-width: 0; }
 .link.danger { color: var(--danger); }
 /* The user's own heading styles in the text view, by their level. */
 .blk[data-style^="h1-"] .blk-text { font-size: 1.5em; font-weight: 700; text-align: center; margin-top: .6em; }
@@ -670,3 +663,12 @@ body[data-mode="writing"] .w-center { background: var(--canvas); padding: 32px 1
 .cover-field > input.field { flex: 1 1 auto; min-width: 0; }
 .cover-field > .cover-pos { flex: 0 0 auto; width: auto; padding-inline: 6px; }
 .cover-lines { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+
+/* The headings in the design step: one list like the table of contents levels, and an add link under it. */
+.head-lvls .toc-lvl-head { padding-inline-start: 0; }
+.head-lvls .toc-lvl-open { padding-inline-start: 12px; }
+.head-lvl-tag { font-weight: 400; font-size: 11px; color: var(--muted); margin-inline-start: 6px; }
+.head-lvls .head-level { border: 0; padding: 0; margin-top: 0; background: none; }
+.head-new .toc-lvl-name { color: var(--accent); }
+.head-new-actions { gap: 10px; margin-top: 8px; }
+.head-add { margin-top: 6px; align-self: flex-start; }

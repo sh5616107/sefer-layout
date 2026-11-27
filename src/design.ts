@@ -139,7 +139,7 @@ const TIP = {
   opening: "המילה שפותחת פסקה מודגשת, ואפשר גם להגדיל אותה ולהשאיר מתחתיה חלון ריק: השורות שמתחתיה מוזחות כדי לפנות לה מקום.",
   parNumbers: "מספר לפני כל פסקה בגוף הספר (א. ב. ג. או 1. 2. 3.). אפשר למספר את כל הפסקאות, או רק פסקאות שמסמנים בעורך.",
   parRestart: "מתי מספור הפסקאות חוזר להתחלה: בכל פרק, אחרי כל כותרת, או ברצף לאורך הספר. בתחילת כל חלק הוא מתחיל מחדש בכל מקרה.",
-  headLevels: "כותרת 1 היא בדרך כלל שם הפרק, ו־2 עד 4 כותרות משנה. בוחרים רמה ומעצבים אותה. סגנון מוכן שלמעלה קובע את כל הרמות יחד.",
+  headLevels: "כל הכותרות שבספר: כותרת 1 (בדרך כלל שם הפרק), כותרות 2 עד 4, וסגנונות כותרת שהגיעו מוורד או שהוספת. החץ פותח את ההגדרות של כל כותרת. סגנון מוכן שלמעלה קובע את ארבע הרמות יחד.",
   headSpan: "בספר עם כמה טורים: הכותרת נפרשת מעל כל הטורים, והטקסט שאחריה ממשיך בטורים מתחתיה.",
   chapterSide: "בספרים רבים פרק חדש נפתח תמיד באותו צד של הפריסה. כשהפרק הקודם נגמר באותו צד, נוסף לפניו עמוד ריק.",
   noteRestart: "מתי מספור הערות השוליים חוזר להתחלה: בכל עמוד, בכל פרק, או ברצף לאורך הספר.",
@@ -809,9 +809,6 @@ function parNumberControls(b: HTMLElement) {
 }
 
 // 4. headings
-let headLevel = 0;
-/** The heading style of the user's own being designed (its id), or "" for one of the four levels. */
-let headExtra = "";
 function stepHeads(b: HTMLElement) {
   const d = D();
   const styles: [string, string, Partial<Design>][] = [
@@ -826,10 +823,80 @@ function stepHeads(b: HTMLElement) {
     // A preset sets every level alike: per-level choices are cleared.
     grid.append(card(n, sub, sel, () => setD({ ...patch, head_aligns: [], head_fonts: [], head_bold: [] }, "סגנון כותרות", true), vis));
   }
-  const i = headLevel;
   const names = ["כותרת 1 (פרק)", "כותרת 2", "כותרת 3", "כותרת 4"];
-  // The value of a per-level list, falling back to the book-wide one.
-  const at = <T>(list: T[], fallback: T) => (i < list.length && list[i] !== "" && list[i] !== undefined ? list[i] : fallback);
+  const extras = d.extra_heads ?? [];
+  if (headOpen && !/^[0-3]$/.test(headOpen) && !extras.some((e) => e.id === headOpen)) headOpen = "";
+  b.append(
+    grid,
+    lbl("הכותרות בספר", TIP.headLevels),
+    h("div", { class: "toc-lvls head-lvls" },
+      ...[0, 1, 2, 3].map((k) => headRow(String(k), names[k], levelSummary(k), () => levelControls(k))),
+      ...extras.map((e) => {
+        const lvl = Number(e.id.charAt(1)) || 1;
+        return headRow(e.id, e.name, extraSummary(e), () => extraHeadControls(e), `כותרת ${lvl}`);
+      }),
+      newHead ? newHeadCard(newHead) : null,
+    ),
+    newHead ? "" : h("button", { class: "link small head-add", text: "+ הוספת כותרת", title: "סגנון כותרת בשם משלו, למשל ״שם הכותב״", onclick: () => { newHead = draftHead(); headOpen = ""; draw(); } }),
+    dividerDesign(),
+  );
+}
+
+/** Which heading's settings are open in the list: "0" to "3" for the four levels, a style's id, or "". */
+let headOpen = "";
+/** A heading being added: set up first, made only when confirmed. */
+let newHead: (HeadStyle & { level: number }) | null = null;
+
+const ALIGNS: Record<string, string> = { right: "ימין", center: "מרכז", left: "שמאל" };
+function headSummary(font: string, size: number, align: string, bold: boolean): string {
+  // The font name is isolated so a Latin name does not pull the size out of place.
+  return `${size} נק׳ · \u2068${font}\u2069 · ${ALIGNS[align] ?? align}${bold ? " · מודגשת" : ""}`;
+}
+/** The value of a per-level list, falling back to the book-wide one. */
+function atLevel<T>(list: T[], i: number, fallback: T): T {
+  return i < list.length && list[i] !== "" && list[i] !== undefined ? list[i] : fallback;
+}
+function levelSummary(i: number): string {
+  const d = D();
+  return headSummary(atLevel(d.head_fonts, i, d.head_font), d.head_sizes[i], atLevel(d.head_aligns, i, d.head_align), atLevel(d.head_bold, i, true));
+}
+function extraSummary(e: HeadStyle): string {
+  const d = D();
+  const lvl = Number(e.id.charAt(1)) || 1;
+  return headSummary(e.font || d.head_font, e.size || d.head_sizes[lvl - 1], e.align || d.head_align, e.bold);
+}
+
+/** One heading in the list, like a level of the table of contents: its name
+ *  and a summary of its look, and an arrow that opens its settings in the card. */
+function headRow(key: string, name: string, sum: string, body: () => HTMLElement, tag = ""): HTMLElement {
+  const open = headOpen === key;
+  const head = h(
+    "div",
+    { class: "toc-lvl-head" },
+    h(
+      "button",
+      {
+        class: "toc-lvl-open",
+        "aria-expanded": String(open),
+        title: open ? "סגירת ההגדרות של הכותרת" : "פתיחת ההגדרות של הכותרת",
+        onclick: () => {
+          headOpen = open ? "" : key;
+          draw();
+        },
+      },
+      h("span", { class: "toc-lvl-label" },
+        h("span", { class: "toc-lvl-name" }, name, tag ? h("span", { class: "head-lvl-tag", text: tag }) : null),
+        h("span", { class: "toc-lvl-sum", text: sum })),
+      h("span", { class: "toc-lvl-chev" }, icon("next", 14)),
+    ),
+  );
+  if (!open) return h("div", { class: "toc-lvl" }, head);
+  return h("div", { class: "toc-lvl open" }, head, h("div", { class: "toc-lvl-body" }, body()));
+}
+
+/** The design of one of the four levels. */
+function levelControls(i: number): HTMLElement {
+  const d = D();
   const setAt = <K extends "head_aligns" | "head_fonts" | "head_bold" | "head_span">(key: K, fallback: Design[K][number], v: Design[K][number], label: string, redraw = true) => {
     const list = D()[key] as unknown[];
     const cur = [0, 1, 2, 3].map((k) => (k < list.length && list[k] !== "" ? list[k] : fallback));
@@ -840,37 +907,30 @@ function stepHeads(b: HTMLElement) {
     const cur = [...D()[key]];
     cur[i] = v;
     setD({ [key]: cur } as Partial<Design>, label);
+    if (key === "head_sizes") refreshSummary();
   };
-  const align = at(d.head_aligns, d.head_align);
-  const extras = d.extra_heads ?? [];
-  const extra = extras.find((e) => e.id === headExtra);
-  if (!extra) headExtra = "";
-  b.append(
-    grid,
-    lbl("עיצוב לכל רמת כותרת", TIP.headLevels),
-    headPicker(names, extra ? "" : String(i)),
+  return h("div", { class: "head-level" },
+    fontSelect("גופן", atLevel(d.head_fonts, i, d.head_font), (v) => setAt("head_fonts", d.head_font, v, "גופן כותרת")),
+    slider("גודל", 8, 40, 0.5, d.head_sizes[i], (v) => `${v} נק׳`, (v) => setNum("head_sizes", v, "גודל כותרת"), "נק׳"),
+    h("div", { class: "lbl", text: "יישור" }),
+    segmented([["right", "ימין"], ["center", "מרכז"], ["left", "שמאל"]], atLevel(d.head_aligns, i, d.head_align), (v) => setAt("head_aligns", d.head_align, v, "יישור כותרת")),
+    toggle("מודגשת", atLevel(d.head_bold, i, true), (v) => setAt("head_bold", true, v, "הדגשת כותרת")),
+    slider("רווח מעל", 0, 80, 1, d.head_space_before[i], (v) => `${v} נק׳`, (v) => setNum("head_space_before", v, "רווח כותרת"), "נק׳"),
+    slider("רווח מתחת", 0, 40, 0.5, d.head_space_after[i], (v) => `${v} נק׳`, (v) => setNum("head_space_after", v, "רווח כותרת"), "נק׳"),
+    withTip(toggle("לרוחב כל הטורים (טור אחד מעל הטקסט)", atLevel(d.head_span, i, i === 0), (v) => setAt("head_span", false, v, "כותרת לרוחב העמוד")), TIP.headSpan),
+    i === 0 ? toggle("כל פרק מתחיל בעמוד חדש", d.chapter_new_page, (v) => setD({ chapter_new_page: v }, "פרק בעמוד חדש", true)) : null,
+    ...(i === 0 && d.chapter_new_page ? chapterSide(d.chapter_side ?? "") : []),
+    i === 0 ? chapterOrnament() : null,
+    i === 0 ? chapterEndOrnament() : null,
   );
-  if (extra) {
-    b.append(extraHeadControls(extra));
-    return;
-  }
-  b.append(
-    h("div", { class: "head-level" },
-      fontSelect("גופן", at(d.head_fonts, d.head_font), (v) => setAt("head_fonts", d.head_font, v, "גופן כותרת")),
-      slider("גודל", 8, 40, 0.5, d.head_sizes[i], (v) => `${v} נק׳`, (v) => setNum("head_sizes", v, "גודל כותרת"), "נק׳"),
-      h("div", { class: "lbl", text: "יישור" }),
-      segmented([["right", "ימין"], ["center", "מרכז"], ["left", "שמאל"]], align, (v) => setAt("head_aligns", d.head_align, v, "יישור כותרת")),
-      toggle("מודגשת", at(d.head_bold, true), (v) => setAt("head_bold", true, v, "הדגשת כותרת")),
-      slider("רווח מעל", 0, 80, 1, d.head_space_before[i], (v) => `${v} נק׳`, (v) => setNum("head_space_before", v, "רווח כותרת"), "נק׳"),
-      slider("רווח מתחת", 0, 40, 0.5, d.head_space_after[i], (v) => `${v} נק׳`, (v) => setNum("head_space_after", v, "רווח כותרת"), "נק׳"),
-      withTip(toggle("לרוחב כל הטורים (טור אחד מעל הטקסט)", at(d.head_span, i === 0), (v) => setAt("head_span", false, v, "כותרת לרוחב העמוד")), TIP.headSpan),
-      i === 0 ? toggle("כל פרק מתחיל בעמוד חדש", d.chapter_new_page, (v) => setD({ chapter_new_page: v }, "פרק בעמוד חדש", true)) : null,
-      ...(i === 0 && d.chapter_new_page ? chapterSide(d.chapter_side ?? "") : []),
-      i === 0 ? chapterOrnament() : null,
-      i === 0 ? chapterEndOrnament() : null,
-    ),
-    dividerDesign(),
-  );
+}
+
+/** A slider moves without redrawing the panel, so the open card's summary is brought up to date by hand. */
+function refreshSummary() {
+  const sum = panel.querySelector(".head-lvls .toc-lvl.open .toc-lvl-sum");
+  if (!sum) return;
+  const extra = (D().extra_heads ?? []).find((e) => e.id === headOpen);
+  sum.textContent = extra ? extraSummary(extra) : /^[0-3]$/.test(headOpen) ? levelSummary(Number(headOpen)) : sum.textContent;
 }
 
 /** On which side of the spread a chapter opens. */
@@ -882,76 +942,21 @@ function chapterSide(side: string): HTMLElement[] {
   return out;
 }
 
-let addingHead = false;
-/** The four levels and the user's own heading styles (from Word, or added
- *  here) as one set of buttons alike, and a quiet way to add a style. */
-function headPicker(names: string[], level: string): HTMLElement {
-  const extras = D().extra_heads ?? [];
-  const btn = (on: boolean, label: string, sub: string, title: string, pick: () => void) =>
-    h("button", { class: on ? "on" : "", "aria-pressed": String(on), title, onclick: pick },
-      h("span", { class: "hp-name", text: label }),
-      sub ? h("span", { class: "hp-sub", text: sub }) : null);
-  const grid = h("div", { class: "seg head-pick", role: "group" },
-    ...names.map((n, k) => btn(level === String(k), n.replace(/ \(.*\)$/, ""), k === 0 ? "פרק" : "", n, () => { headLevel = k; headExtra = ""; draw(); })),
-    ...extras.map((e) => {
-      const lvl = Number(e.id.charAt(1)) || 1;
-      return btn(e.id === headExtra, e.name, `כותרת ${lvl}`, e.name, () => { headExtra = e.id; draw(); });
-    }),
-  );
-  const box = h("div", { class: "head-pick-box" }, grid);
-  if (!addingHead) {
-    box.append(h("button", { class: "link small", text: "+ סגנון כותרת נוסף", title: "סגנון כותרת בשם משלו, למשל ״שם הכותב״", onclick: () => { addingHead = true; draw(); } }));
-    return box;
-  }
-  const name = h("input", { class: "field", placeholder: "שם הסגנון", "aria-label": "שם סגנון כותרת חדש" }) as HTMLInputElement;
-  const add = async () => {
-    const n = name.value.trim();
-    if (!n) return void name.focus();
-    const lvl = headExtra ? Number(headExtra.charAt(1)) || 1 : headLevel + 1;
-    try {
-      headExtra = await mutate(call<string>("add_head_style", { name: n, level: lvl }));
-    } catch {
-      return;
-    }
-    addingHead = false;
-    draw();
+/** A new heading starts from the look of כותרת 2, as the book has it now. */
+function draftHead(): HeadStyle & { level: number } {
+  const d = D();
+  const i = 1;
+  return {
+    id: "", name: "", level: i + 1, chapter: false, in_toc: true,
+    font: atLevel(d.head_fonts, i, d.head_font), size: d.head_sizes[i], align: atLevel(d.head_aligns, i, d.head_align),
+    bold: atLevel(d.head_bold, i, true), space_before: d.head_space_before[i], space_after: d.head_space_after[i], span: atLevel(d.head_span, i, false),
   };
-  name.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter") void add();
-    if (ev.key === "Escape") { addingHead = false; draw(); }
-  });
-  box.append(h("div", { class: "row extra-add" }, name,
-    h("button", { class: "pill", text: "הוסף", onclick: () => void add() }),
-    h("button", { class: "link small", text: "ביטול", onclick: () => { addingHead = false; draw(); } })));
-  setTimeout(() => name.focus(), 0);
-  return box;
 }
 
-/** The design of one heading style of the user's own: its level, whether it opens a chapter and is in the contents, and its look. */
-function extraHeadControls(e: HeadStyle): HTMLElement {
+/** The fields of a heading style of the user's own, for one being designed or one being added. */
+function headStyleFields(e: HeadStyle, lvl: number, set: (patch: Partial<HeadStyle>, label: string, redraw?: boolean) => void): (HTMLElement | null)[] {
   const d = D();
-  const lvl = Number(e.id.charAt(1)) || 1;
-  const set = (patch: Partial<HeadStyle>, label: string, redraw = false) => {
-    Object.assign(e, patch);
-    setD({ extra_heads: [...D().extra_heads] }, label, redraw);
-  };
-  const level = async (v: string) => {
-    try {
-      headExtra = await mutate(call<string>("set_head_level", { id: e.id, level: Number(v) }));
-    } catch {
-      /* reported */
-    }
-    draw();
-  };
-  const remove = async () => {
-    if (!(await confirmBox(`למחוק את הסגנון ״${e.name}״? הפסקאות שבו יהפכו ל״כותרת ${lvl}״ רגילה.`, "מחק", "ביטול", true))) return;
-    await mutate(call("remove_head_style", { id: e.id }));
-    headExtra = "";
-    draw();
-  };
-  return h("div", { class: "head-level" },
-    h("div", { class: "lbl", text: "רמת הכותרת" }),
-    segmented([["1", "1"], ["2", "2"], ["3", "3"], ["4", "4"]], String(lvl), (v) => void level(v)),
+  return [
     lvl === 1 ? toggle("פותח פרק (עמוד חדש, עיטור פרק, כותרת עליונה)", e.chapter, (v) => set({ chapter: v }, "כותרת פותחת פרק", true)) : null,
     toggle("נכלל בתוכן העניינים ובכותרת העליונה", e.in_toc, (v) => set({ in_toc: v }, "כותרת בתוכן העניינים", true)),
     fontSelect("גופן", e.font || d.head_font, (v) => set({ font: v }, "גופן כותרת", true)),
@@ -962,6 +967,89 @@ function extraHeadControls(e: HeadStyle): HTMLElement {
     slider("רווח מעל", 0, 80, 1, e.space_before, (v) => `${v} נק׳`, (v) => set({ space_before: v }, "רווח כותרת"), "נק׳"),
     slider("רווח מתחת", 0, 40, 0.5, e.space_after, (v) => `${v} נק׳`, (v) => set({ space_after: v }, "רווח כותרת"), "נק׳"),
     toggle("לרוחב כל הטורים (טור אחד מעל הטקסט)", e.span, (v) => set({ span: v }, "כותרת לרוחב העמוד", true)),
+  ];
+}
+
+/** The card of a heading being added, at the end of the list: its name, level
+ *  and look, and a confirm that makes it and puts it in the list. */
+function newHeadCard(n: HeadStyle & { level: number }): HTMLElement {
+  const name = h("input", { class: "field", dir: "rtl", value: n.name, placeholder: "שם הכותרת, למשל ״שם הכותב״", "aria-label": "שם הכותרת החדשה" }) as HTMLInputElement;
+  name.addEventListener("input", () => (n.name = name.value));
+  const cancel = () => { newHead = null; draw(); };
+  const add = async () => {
+    const nm = name.value.trim();
+    if (!nm) return void name.focus();
+    let id: string;
+    try {
+      id = await mutate(call<string>("add_head_style", { name: nm, level: n.level }));
+    } catch {
+      return;
+    }
+    const e = (D().extra_heads ?? []).find((x) => x.id === id);
+    if (e) {
+      const { level: _l, id: _i, name: _n, ...look } = n;
+      Object.assign(e, look, { chapter: n.level === 1 && n.chapter });
+      setD({ extra_heads: [...D().extra_heads] }, "סגנון כותרת חדש");
+    }
+    newHead = null;
+    headOpen = id;
+    draw();
+  };
+  name.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") void add();
+    if (ev.key === "Escape") cancel();
+  });
+  if (!n.name) setTimeout(() => name.focus(), 0);
+  const set = (patch: Partial<HeadStyle>, _label: string, redraw = false) => {
+    Object.assign(n, patch);
+    if (redraw) draw();
+  };
+  return h("div", { class: "toc-lvl open head-new" },
+    h("div", { class: "toc-lvl-head" }, h("span", { class: "toc-lvl-open" }, h("span", { class: "toc-lvl-label" }, h("span", { class: "toc-lvl-name", text: "כותרת חדשה" })))),
+    h("div", { class: "toc-lvl-body" },
+      h("div", { class: "head-level" },
+        h("label", { class: "lbl", text: "שם" }, name),
+        h("div", { class: "lbl", text: "רמת הכותרת" }),
+        segmented([["1", "1"], ["2", "2"], ["3", "3"], ["4", "4"]], String(n.level), (v) => {
+          n.level = Number(v);
+          n.chapter = v === "1";
+          draw();
+        }),
+        ...headStyleFields(n, n.level, set),
+        h("div", { class: "row head-new-actions" },
+          h("button", { class: "pill", text: "אישור והוספה", onclick: () => void add() }),
+          h("button", { class: "link small", text: "ביטול", onclick: cancel })),
+      ),
+    ),
+  );
+}
+
+/** The design of one heading style of the user's own: its level, whether it opens a chapter and is in the contents, and its look. */
+function extraHeadControls(e: HeadStyle): HTMLElement {
+  const lvl = Number(e.id.charAt(1)) || 1;
+  const set = (patch: Partial<HeadStyle>, label: string, redraw = false) => {
+    Object.assign(e, patch);
+    setD({ extra_heads: [...D().extra_heads] }, label, redraw);
+    if (!redraw) refreshSummary();
+  };
+  const level = async (v: string) => {
+    try {
+      headOpen = await mutate(call<string>("set_head_level", { id: e.id, level: Number(v) }));
+    } catch {
+      /* reported */
+    }
+    draw();
+  };
+  const remove = async () => {
+    if (!(await confirmBox(`למחוק את הסגנון ״${e.name}״? הפסקאות שבו יהפכו ל״כותרת ${lvl}״ רגילה.`, "מחק", "ביטול", true))) return;
+    await mutate(call("remove_head_style", { id: e.id }));
+    headOpen = "";
+    draw();
+  };
+  return h("div", { class: "head-level" },
+    h("div", { class: "lbl", text: "רמת הכותרת" }),
+    segmented([["1", "1"], ["2", "2"], ["3", "3"], ["4", "4"]], String(lvl), (v) => void level(v)),
+    ...headStyleFields(e, lvl, set),
     h("button", { class: "link small danger", text: "מחק את הסגנון", onclick: () => void remove() }),
   );
 }
