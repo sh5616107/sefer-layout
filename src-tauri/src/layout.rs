@@ -183,10 +183,10 @@ fn fill_generated(
             let (reg, bold) = (fm.session(&fm.face_for(fam, 400)), fm.session(&fm.face_for(fam, 700)));
             let measure = |s: &str, size: f32, b: bool| (if b { &bold } else { &reg }).shape(s, size, true).0.total_width_pt;
             let avail_full = content_w / f32::from(d.toc_columns.max(1));
-            for (h, t, kept) in toc_entries(headings, meta) {
+            for (h, t) in toc_entries(headings, meta) {
                 let style = if h.style.is_empty() { "h1".to_string() } else { h.style.clone() };
                 let title = meta.toc_overrides.get(&h.id).cloned().unwrap_or_else(|| h.text.clone());
-                let pid = format!("toc-{style}{}", if kept { Design::TOC_KEPT } else { "" });
+                let pid = format!("toc-{style}");
                 if !t.page {
                     pars.push(new_par(&pid, &title, &mut idx));
                     continue;
@@ -217,31 +217,14 @@ fn fill_generated(
     }
 }
 
-/// The lines of the table of contents in order, each with how it is set and
-/// whether it is kept under the line before it. A line set above (the
-/// author's name) goes over the heading it comes right after in the book.
-fn toc_entries<'a>(headings: &'a [HeadingRef], meta: &UiMeta) -> Vec<(&'a HeadingRef, TocStyle, bool)> {
+/// The lines of the table of contents in book order, each with how it is set.
+fn toc_entries<'a>(headings: &'a [HeadingRef], meta: &UiMeta) -> Vec<(&'a HeadingRef, TocStyle)> {
     let d = &meta.design;
-    let mut out: Vec<(&HeadingRef, TocStyle, bool)> = Vec::new();
-    let mut anchor: Option<usize> = None;
-    let mut prev: Option<&HeadingRef> = None;
-    for h in headings.iter().filter(|h| h.toc && !meta.toc_hidden.contains(&h.id)) {
-        let t = d.toc_style(if h.style.is_empty() { "h1" } else { &h.style });
-        let next_to_prev = prev.is_some_and(|p| p.part_id == h.part_id && p.seq + 1 == h.seq);
-        prev = Some(h);
-        match anchor {
-            Some(a) if t.above && next_to_prev => {
-                out[a].2 = true;
-                out.insert(a, (h, t, false));
-                anchor = Some(a + 1);
-            }
-            _ => {
-                anchor = (!t.above).then_some(out.len());
-                out.push((h, t, false));
-            }
-        }
-    }
-    out
+    headings
+        .iter()
+        .filter(|h| h.toc && !meta.toc_hidden.contains(&h.id))
+        .map(|h| (h, d.toc_style(if h.style.is_empty() { "h1" } else { &h.style })))
+        .collect()
 }
 
 fn collect_headings(doc: &DocumentRoot, meta: &UiMeta) -> Vec<HeadingRef> {

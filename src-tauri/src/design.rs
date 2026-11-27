@@ -200,16 +200,13 @@ pub struct TocStyle {
     /// Size in points (0: the body size).
     pub size: f32,
     pub bold: bool,
-    /// Set over the heading just before it in the book (the author's name,
-    /// which comes after the title of his piece, goes above it).
-    pub above: bool,
     /// Indent from the right in points (negative: by its level).
     pub indent: f32,
 }
 
 impl Default for TocStyle {
     fn default() -> Self {
-        Self { style: String::new(), show: true, page: true, size: 0.0, bold: false, above: false, indent: -1.0 }
+        Self { style: String::new(), show: true, page: true, size: 0.0, bold: false, indent: -1.0 }
     }
 }
 
@@ -659,30 +656,25 @@ impl Design {
             ..Default::default()
         });
         styles.push(centered("toc-title", "כותרת תוכן העניינים", self.toc_title_size_pt(), true, 10.0, 16.0));
-        // One style per heading style for its lines in the table of contents,
-        // and a second one without the space above for a line kept under the
-        // line set above it (the title under its author's name).
+        // One style per heading style for its lines in the table of contents.
         for id in self.head_style_ids() {
             let t = self.toc_style(&id);
             let size = t.size_pt(self.body_size);
             let lead = (self.leading * size / self.body_size.max(1.0)).max(size * 1.2).round();
             let before = if !t.page { 6.0 } else if crate::book::heading_depth(&id) == Some(1) { 4.0 } else { 0.0 };
-            for (sfx, before) in [("", before), (Self::TOC_KEPT, 0.0)] {
-                styles.push(ParagraphStyle {
-                    id: format!("toc-{id}{sfx}"),
-                    name: format!("תוכן עניינים: {}", self.head_name(&id)),
-                    font_family: self.body_font.clone(),
-                    font_weight: Self::weight(t.bold),
-                    font_size_pt: size,
-                    line_height_pt: lead,
-                    space_before_pt: before,
-                    indent_start_pt: t.indent_pt(&id),
-                    alignment: TextAlignment::Right,
-                    keep_with_next: t.above,
-                    color: Color::default(),
-                    ..Default::default()
-                });
-            }
+            styles.push(ParagraphStyle {
+                id: format!("toc-{id}"),
+                name: format!("תוכן עניינים: {}", self.head_name(&id)),
+                font_family: self.body_font.clone(),
+                font_weight: Self::weight(t.bold),
+                font_size_pt: size,
+                line_height_pt: lead,
+                space_before_pt: before,
+                indent_start_pt: t.indent_pt(&id),
+                alignment: TextAlignment::Right,
+                color: Color::default(),
+                ..Default::default()
+            });
         }
         for (i, (indent, bold)) in [(0.0f32, true), (14.0, false), (28.0, false)].iter().enumerate() {
             styles.push(ParagraphStyle {
@@ -742,10 +734,6 @@ impl Design {
         self.extra_head(style).map_or(true, |e| e.in_toc)
     }
 
-    /// Suffix of the table of contents style for a line kept under the line
-    /// set above it.
-    pub const TOC_KEPT: &'static str = "~k";
-
     pub fn toc_title_size_pt(&self) -> f32 {
         if self.toc_title_size > 0.0 { self.toc_title_size.clamp(8.0, 60.0) } else { 20.0 }
     }
@@ -768,7 +756,7 @@ impl Design {
     /// the user, else by their level. A subtitle style (the author's name
     /// under a title: level 1 that neither opens a chapter nor is listed) is
     /// left out, and when the user lists it, it is set small, plain, without
-    /// a page number, above the title it follows.
+    /// a page number.
     pub fn toc_style(&self, id: &str) -> TocStyle {
         if let Some(t) = self.toc_styles.iter().find(|t| t.style == id) {
             return t.clone();
@@ -781,7 +769,6 @@ impl Design {
             page: !sub,
             size: if sub { (self.body_size - 1.0).max(6.0) } else { 0.0 },
             bold: depth == 1 && !sub,
-            above: sub,
             indent: -1.0,
         }
     }
