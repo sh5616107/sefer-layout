@@ -2,7 +2,7 @@ import { call, CoverLine, Para, ParaImage, ParaIn, Part, Span } from "./api";
 import { emit, goTo, mutate, S } from "./state";
 import { confirmBox, debounce, h, menu, menuAt, selectionBar, toast } from "./ui";
 import { dedicationForm, offerTemplates } from "./dedication";
-import { libSlot } from "./library";
+import { libSlot, type LibImg } from "./library";
 
 /** Text of the book in editable blocks. Each paragraph is its own editable
  * block so a structural change is always an explicit command to the engine. */
@@ -169,11 +169,17 @@ export function coverForm(): HTMLElement {
     });
     return sel;
   };
+  // The title page built from the fields, or one picture the user made
+  // with all its art and lettering.
+  const modeBox = h("div", { class: "cover-mode" });
+  const fieldLabels: HTMLElement[] = [];
   for (const [k, label] of fields) {
     const input = h("input", { class: "field", dataset: { field: k }, value: c[k] as string, oninput: () => save(), onchange: () => save.flush(), "aria-label": label });
     // The place and the year share one line on the page.
     const at = k === "year" ? null : placeSel(pos[k] ?? "", `מיקום ${label} בעמוד`, (v) => (v ? (pos[k] = v) : delete pos[k]));
-    form.append(h("label", { class: "lbl", text: label }, at ? h("div", { class: "row cover-field" }, input, at) : input));
+    const lbl = h("label", { class: "lbl", dataset: { key: k }, text: label }, at ? h("div", { class: "row cover-field" }, input, at) : input);
+    fieldLabels.push(lbl);
+    form.append(lbl);
   }
   const freeBox = h("div", { class: "cover-lines" });
   const drawFree = () => {
@@ -242,6 +248,83 @@ export function coverForm(): HTMLElement {
   };
   drawLib();
   form.append(lib);
+  // Picked "one picture" but no picture yet: the fields stay as they are.
+  let wantImage = !!c.image;
+  const drawMode = () => {
+    const cv = S.st!.cover;
+    const ro = !!S.st?.readonly;
+    const image = wantImage || !!cv.image;
+    const set = async (patch: Partial<typeof cv>) => {
+      save.flush();
+      await mutate(call("set_cover", { cover: { ...S.st!.cover, ...patch } }));
+      drawMode();
+    };
+    const pick = async () => {
+      const path = await call<string | null>("pick_file", { title: "תמונת השער", exts: ["png", "jpg", "jpeg"] });
+      if (!path) return;
+      try {
+        const img = await call<LibImg>("library_use", { path });
+        await set({ image: img });
+        toast("התמונה נקבעה כעמוד השער");
+      } catch (e) {
+        toast((e as Error).message, { error: true });
+      }
+    };
+    const seg = h(
+      "div",
+      { class: "seg wide", role: "group", "aria-label": "איך בנוי השער" },
+      ...([["fields", "משדות"], ["image", "תמונה אחת"]] as const).map(([v, t]) =>
+        h("button", {
+          class: (v === "image") === image ? "on" : "",
+          text: t,
+          disabled: ro,
+          onclick: async () => {
+            if ((v === "image") === image) return;
+            wantImage = v === "image";
+            if (!wantImage && S.st!.cover.image) await set({ image: null });
+            else drawMode();
+          },
+        }),
+      ),
+    );
+    const parts: (HTMLElement | null)[] = [h("div", { class: "lbl", text: "איך בנוי השער" }), h("div", { class: "seg-note" }, seg)];
+    if (image) {
+      const fill = h("select", { class: "field", "aria-label": "מקום התמונה בעמוד", disabled: ro }) as HTMLSelectElement;
+      for (const [v, t] of [["page", "על כל הדף, עד הקצוות"], ["margins", "בתוך השוליים"]]) fill.append(h("option", { value: v, text: t, selected: (cv.image_fill === "margins" ? "margins" : "page") === v }));
+      fill.addEventListener("change", () => void set({ image_fill: fill.value === "margins" ? "margins" : "" }));
+      const stretch = h("input", { type: "checkbox", checked: !!cv.image_stretch, disabled: ro }) as HTMLInputElement;
+      stretch.addEventListener("change", () => void set({ image_stretch: stretch.checked }));
+      parts.push(
+        h(
+          "div",
+          { class: "lib-slot" },
+          h("span", { class: "small strong", text: "תמונה" }),
+          h("span", { class: "muted small ellipsis grow", dir: "auto", text: cv.image ? cv.image.name : "לא נבחרה" }),
+          h("button", { class: "pill small", text: cv.image ? "החלף" : "בחר תמונה…", disabled: ro, onclick: () => void pick() }),
+        ),
+        cv.image
+          ? h(
+              "div",
+              { class: "gen-form" },
+              h("label", { class: "lbl", text: "מקום בעמוד" }, fill),
+              h("label", { class: "chk" }, stretch, "למתוח למילוי המקום (בלי לשמור על היחס בין הרוחב לגובה)"),
+              cv.image.w_px && cv.image.h_px ? h("div", { class: "muted small", text: `רוחב ${cv.image.w_px} פיקסלים, גובה ${cv.image.h_px}` }) : null,
+            )
+          : null,
+        h("p", { class: "muted small", text: "התמונה היא כל עמוד השער, עם שם הספר, המחבר וכל העיטורים שבה. לדפוס כדאי תמונה בגודל הדף וב-300 נקודות לאינץ׳ לפחות (לספר 17 על 24 ס״מ: 2000 פיקסלים ברוחב ו-2835 בגובה). שם הספר והמחבר שלמטה משמשים לכותרת העליונה ולמאפייני ה-PDF בלבד." }),
+      );
+    }
+    modeBox.replaceChildren(...parts.filter((x): x is HTMLElement => !!x));
+    // With a picture, only the book's name and author are still asked for.
+    for (const l of fieldLabels) {
+      l.hidden = image && l.dataset.key !== "title" && l.dataset.key !== "author";
+      l.querySelectorAll<HTMLElement>(".cover-pos").forEach((x) => (x.hidden = image));
+    }
+    freeBox.hidden = image;
+    lib.hidden = image;
+  };
+  form.prepend(modeBox);
+  drawMode();
   return form;
 }
 
@@ -697,7 +780,7 @@ export class Editor {
       return;
     }
     if (part.kind === "cover") {
-      this.el.replaceChildren(h("h3", { text: "שער הספר" }), h("p", { class: "muted", text: "השער נבנה מהשדות האלה. השם והמחבר משמשים גם בכותרת העליונה ובמאפייני ה-PDF." }), coverForm());
+      this.el.replaceChildren(h("h3", { text: "שער הספר" }), h("p", { class: "muted", text: "השער נבנה מהשדות האלה, או מתמונה אחת שהכנת. השם והמחבר משמשים גם בכותרת העליונה ובמאפייני ה-PDF." }), coverForm());
       return;
     }
     if (part.kind === "toc") return this.renderToc(part);

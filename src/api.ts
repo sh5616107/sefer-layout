@@ -23,6 +23,9 @@ export interface Cover {
   frame?: import("./library").LibImg | null; ornament?: import("./library").LibImg | null;
   /** Lines of free text, and where on the page each field goes ("top" | "middle" | "bottom"; none: its usual place). */
   lines?: CoverLine[]; pos?: Record<string, string>;
+  /** The whole title page as one picture of the user's, in place of the lines, frame and ornament:
+   * where it goes ("page": to the edges, "margins": inside them; "" is "page"), and stretched or in proportion. */
+  image?: import("./library").LibImg | null; image_fill?: string; image_stretch?: boolean;
 }
 /** A line of free text on the title page: its place ("": after the author's name) and size in points (0: the usual one). */
 export interface CoverLine { text: string; pos: string; size: number }

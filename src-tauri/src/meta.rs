@@ -106,6 +106,19 @@ pub struct Cover {
     /// (or "") keeps its usual place.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub pos: std::collections::BTreeMap<String, String>,
+    /// The whole title page as one picture the user made, with all its
+    /// art and lettering. When set, it takes the place of the lines, the
+    /// frame and the ornament (the fields still name the book in the
+    /// running head and the PDF).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<crate::library::LibImg>,
+    /// Where the picture goes: "page" (to the edges of the page) or
+    /// "margins" (inside the text block). "" is "page".
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub image_fill: String,
+    /// Stretched to fill its place, instead of kept in proportion.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub image_stretch: bool,
 }
 
 /// A line of free text on the title page.

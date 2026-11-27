@@ -2978,6 +2978,39 @@ mod library_page_tests {
         assert!(n >= 3, "title, author and place ({n})");
     }
 
+    /// The title page as one picture of the user's: the picture alone on
+    /// the page (no lines, frame, running head or number), to the edges of
+    /// the page or inside the margins.
+    #[test]
+    fn cover_as_one_picture() {
+        for fill in ["", "margins"] {
+            let mut b = new_book("שורה ראשונה");
+            b.meta.cover.title = "שם הספר".into();
+            b.meta.cover.author = "המחבר".into();
+            b.meta.cover.frame = Some(LibImg { asset: "images/f.jpg".into(), w_px: 780, h_px: 1000, opening: Some([0.15, 0.15, 0.85, 0.85]), name: "f".into(), inset: None, inset_tb: None });
+            b.meta.cover.image = Some(LibImg { asset: "images/cover.jpg".into(), w_px: 1700, h_px: 2400, opening: None, name: "שער".into(), inset: None, inset_tb: None });
+            b.meta.cover.image_fill = fill.into();
+            b.sync_meta();
+            let lay = b.relayout_now();
+            let cover_id = b.meta.parts.iter().find(|(_, m)| m.kind == "cover").map(|(k, _)| k.clone()).expect("a cover");
+            let first = b.root.sections.iter().position(|s| s.id.to_string() == cover_id).unwrap();
+            let page = lay.pages.iter().filter(|p| !p.is_blank).nth(first).expect("cover page");
+            assert_eq!(page.images.len(), 1, "the picture alone, no frame");
+            assert_eq!(page.images[0].asset_path, "images/cover.jpg");
+            assert!(page.ornaments.is_empty());
+            let glyphs: usize = page.frames.iter().flat_map(|f| f.lines.iter()).map(|l| l.glyphs.len()).sum();
+            assert_eq!(glyphs, 0, "no lines on the picture");
+            let r = page.images[0].rect;
+            let (pw, ph) = (page.dimensions.width, page.dimensions.height);
+            assert!((r.height / r.width - 2400.0 / 1700.0).abs() < 0.01, "kept in proportion");
+            if fill.is_empty() {
+                assert!(r.width >= pw - 0.5 || r.height >= ph - 0.5, "to the edges: {r:?} on {pw}x{ph}");
+            } else {
+                assert!(r.x > 0.0 && r.width < pw - 20.0, "inside the margins: {r:?}");
+            }
+        }
+    }
+
     /// A gate from the program's library on the title page: drawn for the
     /// page, and the lines kept below its head and above its foot.
     #[test]

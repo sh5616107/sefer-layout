@@ -561,6 +561,9 @@ pub fn add_frames(pages: &mut [PageLayoutBox], page_part: &[String], meta: &UiMe
         }
         // The title page's frame.
         let is_cover = page_part.get(i).and_then(|id| meta.parts.get(id)).is_some_and(|m| m.kind == "cover");
+        if is_cover && meta.cover.image.is_some() {
+            continue;
+        }
         if let (true, Some(im)) = (is_cover, meta.cover.frame.as_ref()) {
             let side = if p.page_index % 2 == 0 { SpreadSide::Recto } else { SpreadSide::Verso };
             let r = frame_rect(&engine.content_rect_for_side(side), e);
@@ -846,7 +849,7 @@ pub fn chapter_end_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f
 pub fn frame_cover(doc: &mut DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine) {
     let c = &meta.cover;
     let placed = c.placed();
-    if c.frame.is_none() && c.ornament.is_none() && !placed {
+    if c.image.is_some() || c.frame.is_none() && c.ornament.is_none() && !placed {
         return;
     }
     let Some(i) = doc.sections.iter().position(|s| meta.parts.get(&s.id.to_string()).is_some_and(|m| m.kind == "cover")) else { return };
