@@ -1037,7 +1037,8 @@ function dividerDesign(): HTMLElement {
     "details",
     { class: "sep-more", open: dividerOpen, ontoggle: (e: Event) => { dividerOpen = (e.target as HTMLDetailsElement).open; } },
     h("summary", { text: "חוצץ בין מדור למדור" }),
-    h("div", { class: "muted small", text: "החוצץ נוסף בעורך בכפתור ״חוצץ״. כאן קובעים איך נראה העמוד שלו." }),
+    h("div", { class: "muted small", text: "איך מוסיפים חוצץ: לוחצים בטקסט על הפסקה האחרונה של המדור הקודם, ואז על הכפתור ״חוצץ״ בסרגל שמעל הטקסט (או לחיצה ימנית על הפסקה ← ״חוצץ אחרי הפסקה״). נוספת אחריה שורה חדשה, ובה כותבים את שם המדור. החוצץ יופיע בעמוד משלו, והטקסט שאחריו יתחיל בעמוד חדש." }),
+    h("div", { class: "muted small", text: "כאן קובעים איך נראה עמוד החוצץ." }),
     h("div", { class: "lbl", text: "מה מופיע בעמוד" }),
     segmented([["name", "שם המדור לבד"], ["list", "כל המדורים, הנוכחי מודגש"]], d.divider_mode || "name", (v) => setD({ divider_mode: v }, "עיצוב החוצץ", true)),
     list ? slider("בהירות שאר המדורים", 30, 90, 1, d.divider_dim || 78, (v) => `${v}%`, (v) => setD({ divider_dim: v }, "בהירות בחוצץ"), "%") : null,
@@ -1056,7 +1057,7 @@ function dividerDesign(): HTMLElement {
     d.divider_title ? h("label", { class: "lbl", text: "הכותרת (ריק: שם הספר)" }, titleIn) : null,
     h("div", { class: "lbl", text: "מסגרת" }),
     segmented([["none", "בלי"], ["gate", "שער"], ["soft", "עדין"], ["classic", "קלאסי"], ["rules", "קווים"], ["img", "מהספרייה"]], look, (v) => {
-      if (v === "img" && !st.divider_frame) return void openLibrary("frame").then((img) => img && setImg("frame", img));
+      if (v === "img" && !st.divider_frame) return void openLibrary("frame", false, "gate").then((img) => img && setImg("frame", img));
       setD({ divider_look: v }, "מסגרת החוצץ", true);
     }),
     look === "img" ? h("div", { class: "lib-slots" }, libSlot("מסגרת או שער", "frame", st.divider_frame, (img) => setImg("frame", img)), h("div", { class: "muted small", text: "בספריית כתר הספר, בלשוניות ״שערים״ ו״מסגרות״." })) : null,
