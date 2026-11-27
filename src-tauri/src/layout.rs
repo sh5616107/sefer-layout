@@ -103,6 +103,28 @@ fn new_par(style: &str, text: &str, idx: &mut Option<FractionalIndex>) -> Paragr
     ParagraphNode::new(next, style, text)
 }
 
+/// The title page as one picture the user made: a paragraph holding it on a
+/// page of its own, to the edges of the page or inside the margins
+/// (`place_page_images` puts it in its place).
+fn cover_picture(meta: &UiMeta, engine: &TypesettingEngine, idx: &mut Option<FractionalIndex>) -> ParagraphNode {
+    let c = &meta.cover;
+    let im = c.image.as_ref().expect("a cover picture");
+    let content = engine.content_rect_for_side(SpreadSide::Recto);
+    let fill = if c.image_fill == "margins" { tok_core::model::ImagePageFill::Margins } else { tok_core::model::ImagePageFill::Page };
+    let img = tok_core::model::ImageAttachment {
+        asset_path: im.asset.clone(),
+        width_pt: content.width,
+        height_pt: (content.height * 0.94).max(10.0),
+        intrinsic_width_px: im.w_px,
+        intrinsic_height_px: im.h_px,
+        alignment: tok_core::styles::TextAlignment::Center,
+        caption: None,
+        page_fill: fill,
+        stretch: c.image_stretch,
+    };
+    new_par("cover-sub", "", idx).with_image(img)
+}
+
 /// Replaces the content of generated parts (cover, table of contents).
 fn fill_generated(
     doc: &mut DocumentRoot,
@@ -120,7 +142,9 @@ fn fill_generated(
         }
         let mut idx = None;
         let mut pars: Vec<ParagraphNode> = Vec::new();
-        if pm.kind == "cover" {
+        if pm.kind == "cover" && meta.cover.image.is_some() {
+            pars.push(cover_picture(meta, engine, &mut idx));
+        } else if pm.kind == "cover" {
             let c = &meta.cover;
             if !c.title.is_empty() {
                 pars.push(new_par("cover-title", &c.title, &mut idx));
