@@ -1349,7 +1349,6 @@ function tocStyles(): HTMLElement {
         slider("גודל", 6, 30, 0.5, t.size || d.body_size, (v) => `${v} נק׳`, (v) => later(t, { size: v }), "נק׳"),
         toggle("מודגש", t.bold, (v) => void set(t, { bold: v })),
         slider("הזחה מימין", 0, 80, 1, t.indent >= 0 ? t.indent : 14 * ((st.styles.find((s) => s.id === t.style)?.level ?? 1) - 1), (v) => `${v} נק׳`, (v) => later(t, { indent: v }), "נק׳"),
-        toggle("מעל הכותרת שלפניו (שם הכותב מעל שם המאמר)", t.above, (v) => void set(t, { above: v })),
       ),
     );
   };

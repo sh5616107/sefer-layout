@@ -1809,7 +1809,6 @@ pub struct TocStylePatch {
     page: Option<bool>,
     size: Option<f32>,
     bold: Option<bool>,
-    above: Option<bool>,
     indent: Option<f32>,
 }
 
@@ -1838,9 +1837,6 @@ fn apply_toc_style(d: &mut Design, style: &str, p: &TocStylePatch) {
     }
     if let Some(v) = p.bold {
         t.bold = v;
-    }
-    if let Some(v) = p.above {
-        t.above = v;
     }
     if let Some(v) = p.indent {
         t.indent = v.min(200.0);
@@ -3727,7 +3723,7 @@ mod toc_style_tests {
     }
 
     #[test]
-    fn author_line_over_its_title_without_page() {
+    fn author_line_in_book_order_without_page() {
         let mut b = book();
         let aid = b.meta.design.extra_heads[1].id.clone();
         // Left out until the user lists it.
@@ -3740,9 +3736,10 @@ mod toc_style_tests {
         let texts: Vec<&str> = lines.iter().map(|(t, _)| t.as_str()).collect();
         let at = |w: &str| texts.iter().position(|t| t.contains(w)).unwrap_or_else(|| panic!("{w} in {texts:?}"));
         assert!(at("תוכן") < at("באר מים"));
-        assert!(at("באר מים") < at("רבי אשר"));
-        assert!(at("רבי אשר") + 1 == at("צירוף"), "author right over the title: {texts:?}");
-        assert!(at("נטע") + 1 == at("החוטף"), "{texts:?}");
+        assert!(at("באר מים") < at("צירוף"));
+        // In the order of the book: the author's line right where it is, after its title.
+        assert!(at("צירוף") + 1 == at("רבי אשר"), "author in book order: {texts:?}");
+        assert!(at("החוטף") + 1 == at("נטע"), "{texts:?}");
         assert!(!texts[at("רבי אשר")].contains('.'), "no leader on the author's line");
         assert!(!texts[at("באר מים")].contains('.'), "no page number on the section line");
         assert!(texts[at("צירוף")].contains(".."), "the title keeps its leader");
@@ -3750,6 +3747,12 @@ mod toc_style_tests {
         assert!(lay.headings.iter().any(|h| h.style == aid && h.toc));
         // Every titled line fits on one line (none breaks in two).
         assert_eq!(texts.iter().filter(|t| t.contains("..")).count(), 3, "{texts:?}");
+    }
+
+    #[test]
+    fn old_files_with_above_still_load() {
+        let t: crate::design::TocStyle = serde_json::from_str(r#"{"style":"h1","show":true,"page":false,"above":true,"indent":4}"#).expect("loads");
+        assert_eq!((t.style.as_str(), t.page, t.indent), ("h1", false, 4.0));
     }
 
     /// Writes the table of contents page as SVG, to look at by eye:

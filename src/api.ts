@@ -38,9 +38,8 @@ export interface HeadStyle {
   font: string; size: number; align: string; bold: boolean; space_before: number; space_after: number; span: boolean;
 }
 /** How the headings of one style show in the table of contents: listed, with
- * leader and page number, size (0: the body's), bold, set above the heading
- * just before it (an author's name over his title), indent (negative: by level). */
-export interface TocStyle { style: string; show: boolean; page: boolean; size: number; bold: boolean; above: boolean; indent: number }
+ * leader and page number, size (0: the body's), bold, indent (negative: by level). */
+export interface TocStyle { style: string; show: boolean; page: boolean; size: number; bold: boolean; indent: number }
 export interface Waiver { id: string; code: string; scope: string; reason: string; created: string; anchor_paragraph: string | null; part_id: string | null }
 
 export interface Design {
