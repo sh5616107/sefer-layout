@@ -1,6 +1,7 @@
 import { call, CoverLine, Para, ParaImage, ParaIn, Part, Span } from "./api";
 import { emit, goTo, mutate, S } from "./state";
-import { confirmBox, debounce, h, menu, menuAt, selectionBar, toast } from "./ui";
+import { askName, confirmBox, debounce, h, menu, menuAt, selectionBar, toast } from "./ui";
+import { openStyleDesign } from "./design";
 import { dedicationForm, offerTemplates } from "./dedication";
 import { libSlot, type LibImg } from "./library";
 import { tip } from "./help";
@@ -1088,7 +1089,17 @@ export class Editor {
     const style = blk.dataset.style ?? "body";
     const empty = !blk.dataset.image && !readText(blk.querySelector(".blk-text") as HTMLElement).text;
     menu(anchor, [
-      ...(S.st?.styles ?? []).map((s) => ({ label: s.name, hint: s.base ? "" : s.level ? `כותרת ${s.level}` : "מותאם", onClick: () => void this.setStyle(blk, s.id) })),
+      // Headings first, then text; the opening paragraph is set by the layout, not picked here.
+      ...[...(S.st?.styles ?? [])]
+        .filter((s) => s.id !== "opening" || s.id === style)
+        .sort((a, b) => Number(a.level === null) - Number(b.level === null))
+        .flatMap((s, i, all) => [
+          ...(i > 0 && s.level === null && all[i - 1].level !== null ? [{ label: "", sep: true, onClick: () => {} }] : []),
+          { label: s.name, hint: s.level ? (s.base ? "" : `כותרת ${s.level}`) : s.word ? "מ-Word" : "", onClick: () => void this.setStyle(blk, s.id) },
+        ]),
+      { label: "", sep: true, onClick: () => {} },
+      { label: `עיצוב הסגנון ״${this.styleName(style)}״`, onClick: () => openStyleDesign(style) },
+      { label: "סגנון חדש מהפסקה הזו…", disabled: ro || !!S.st?.styles.find((s) => s.id === style)?.level, onClick: () => void this.newStyleFrom(blk, style) },
       { label: "", sep: true, onClick: () => {} },
       { label: "מחק את הפסקה", disabled: ro, onClick: () => void this.deleteBlock(blk) },
       { label: "בחר פסקאות מכאן", hint: "Shift+לחיצה", disabled: ro, onClick: () => this.pickRange(blk.dataset.id!, blk.dataset.id!) },
@@ -1097,6 +1108,18 @@ export class Editor {
         ? [{ label: `מחק את כל הפסקאות הריקות בסגנון ״${this.styleName(style)}״ בספר`, disabled: ro, onClick: () => void this.deleteEmptyOfStyle(style) }]
         : []),
     ]);
+  }
+
+  /** Asks for a name, makes a text style like the paragraph's and puts the paragraph in it. */
+  private async newStyleFrom(blk: HTMLElement, style: string) {
+    const name = await askName("סגנון טקסט חדש", "שם הסגנון, למשל ״תוספת״");
+    if (!name) return;
+    await this.flushAll();
+    const id = await mutate(call<string>("add_text_style", { name, from: style === "opening" ? "body" : style, partId: this.partId, ids: [blk.dataset.id] }));
+    blk.className = `blk cur s-${id}`;
+    blk.dataset.style = id;
+    (blk.querySelector(".blk-style") as HTMLElement).textContent = name;
+    openStyleDesign(id);
   }
 
   /** Deletes a whole paragraph (or picture), whatever is in it. */

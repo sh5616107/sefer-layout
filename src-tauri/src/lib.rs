@@ -125,6 +125,8 @@ pub fn run() {
             cmds::add_head_style,
             cmds::set_head_level,
             cmds::remove_head_style,
+            cmds::add_text_style,
+            cmds::remove_text_style,
             cmds::apply_template,
             cmds::set_cover,
             cmds::list_fonts,

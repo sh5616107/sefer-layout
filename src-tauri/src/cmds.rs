@@ -609,6 +609,10 @@ pub struct StyleInfo {
     font: String,
     /// The heading level, for headings (1 to 4).
     level: Option<u8>,
+    /// A text style that came from a Word file.
+    word: bool,
+    /// Paragraphs of the book in this style.
+    count: usize,
 }
 
 #[derive(Serialize)]
@@ -665,6 +669,10 @@ pub fn structure(st: State<'_, AppState>) -> Res<Structure> {
 }
 
 fn structure_of(b: &Book) -> Structure {
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for p in b.root.sections.iter().flat_map(|s| s.flows.iter()).flat_map(|f| f.paragraphs.iter()) {
+        *counts.entry(p.style_id.as_str()).or_default() += 1;
+    }
     let parts = b
         .root
         .sections
@@ -727,6 +735,8 @@ fn structure_of(b: &Book) -> Structure {
                 size: s.font_size_pt,
                 font: s.font_family.clone(),
                 level: heading_depth(&s.id),
+                word: b.meta.design.text_style(&s.id).is_some_and(|t| t.word),
+                count: counts.get(s.id.as_str()).copied().unwrap_or(0),
             })
             .collect(),
         design: b.meta.design.clone(),
@@ -1194,6 +1204,71 @@ pub fn remove_head_style(id: String, app: AppHandle, st: State<'_, AppState>) ->
     Ok(())
 }
 
+/// Adds a text style of the user's own, called `name`, looking at first like
+/// the style `from` (the body text when it is none or "body"). The
+/// paragraphs `ids` of the part `part_id`, if given, move into it. Returns
+/// its id.
+#[tauri::command]
+pub fn add_text_style(
+    name: String,
+    from: Option<String>,
+    part_id: Option<String>,
+    ids: Option<Vec<String>>,
+    app: AppHandle,
+    st: State<'_, AppState>,
+) -> Res<String> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("לסגנון צריך שם".into());
+    }
+    let id = with_book(&st, |b| {
+        if b.root.paragraph_styles.iter().any(|s| s.name == name) {
+            return Err(format!("כבר יש סגנון בשם ״{name}״"));
+        }
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let id = format!("t-{:x}", hash(&format!("{name}{nanos}")) & 0xff_ffff);
+        let source = from.as_deref().filter(|f| *f != "body").and_then(|f| b.meta.design.text_style(f).cloned());
+        Ok(b.edit("סגנון טקסט חדש", |root, meta| {
+            let t = match source {
+                // Its own from here on: what the source holds over the body, and no Word mark.
+                Some(src) => crate::design::TextStyle { id: id.clone(), name: name.clone(), word: false, ..src },
+                None => crate::design::TextStyle::plain(&id, &name),
+            };
+            meta.design.text_styles.push(t);
+            if let (Some(part), Some(ids)) = (&part_id, &ids) {
+                if let Some(f) = root.sections.iter_mut().find(|s| &s.id.to_string() == part).and_then(|s| s.main_flow_mut()) {
+                    for p in f.paragraphs.iter_mut().filter(|p| ids.contains(&p.id.to_string())) {
+                        p.style_id = id.clone();
+                        p.heading_level = None;
+                    }
+                }
+            }
+            id.clone()
+        }))
+    })?;
+    schedule(&app, &st.0);
+    Ok(id)
+}
+
+/// Removes a text style of the user's own or Word's; its paragraphs become
+/// body text.
+#[tauri::command]
+pub fn remove_text_style(id: String, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        if !b.meta.design.text_styles.iter().any(|t| t.id == id) {
+            return Err("הסגנון לא נמצא".into());
+        }
+        b.edit("מחיקת סגנון טקסט", |root, meta| {
+            meta.design.text_styles.retain(|t| t.id != id);
+            root.paragraph_styles.retain(|s| s.id != id);
+            restyle_all(root, &id, "body");
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
 // ----------------------------------------------------------------- images
 
 /// Puts a picture (PNG or JPEG) from a file into a part, as a paragraph of
@@ -1609,12 +1684,15 @@ pub fn apply_template(id: String, app: AppHandle, st: State<'_, AppState>) -> Re
         b.edit("החלפת תבנית", |_, meta| {
             let keep_size = (meta.design.page_w, meta.design.page_h);
             let extra = std::mem::take(&mut meta.design.extra_heads);
+            // Text styles hold only what differs from the body: they stay, over the new body.
+            let texts = std::mem::take(&mut meta.design.text_styles);
             let toc = (
                 std::mem::take(&mut meta.design.toc_styles),
                 std::mem::take(&mut meta.design.toc_title),
                 meta.design.toc_title_size,
             );
             meta.design = Design::preset(&id);
+            meta.design.text_styles = texts;
             (meta.design.toc_styles, meta.design.toc_title, meta.design.toc_title_size) = toc;
             // The user's own heading styles stay; they follow the new look of their level.
             meta.design.extra_heads = extra

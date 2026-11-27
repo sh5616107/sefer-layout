@@ -91,6 +91,9 @@ function commands(): Cmd[] {
   for (const e of S.st!.design.extra_heads ?? []) {
     list.push({ label: `סגנון: ${e.name}`, words: `סגנון כותרת ${e.name}`, run: () => (setTab("text"), editor.setCurrentStyle(e.id)) });
   }
+  for (const t of S.st!.design.text_styles ?? []) {
+    list.push({ label: `סגנון: ${t.name}`, words: `סגנון טקסט ${t.name}`, run: () => (setTab("text"), editor.setCurrentStyle(t.id)) });
+  }
   for (const [id, name] of S.st!.templates) {
     list.push({ label: `תבנית: ${name}`, words: "תבנית עיצוב " + name, run: () => void mutate(call("apply_template", { id })) });
   }

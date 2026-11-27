@@ -516,7 +516,8 @@ pub fn par_number_text(d: &Design, n: usize) -> String {
 /// parts), counting again from one at every chapter, every heading or never,
 /// as the design says, and at every part unless the count runs through the
 /// book. A paragraph of plain text gets its number, and a space, before its
-/// first word; headings, quotes, pictures and empty paragraphs are skipped.
+/// first word; headings, pictures, empty paragraphs and the text styles not
+/// counted (`TextStyle::numbered`, off for the quote) are skipped.
 fn number_paragraphs(doc: &mut DocumentRoot, meta: &UiMeta) {
     let d = &meta.design;
     if !numbers_paragraphs(d) {
@@ -541,7 +542,8 @@ fn number_paragraphs(doc: &mut DocumentRoot, meta: &UiMeta) {
                 }
                 continue;
             }
-            if !matches!(p.style_id.as_str(), "body" | "opening") || p.image.is_some() || p.ornament.is_some() || p.text.trim().is_empty() {
+            let text = matches!(p.style_id.as_str(), "body" | "opening") || d.text_style(&p.style_id).is_some_and(|t| t.numbered);
+            if !text || p.image.is_some() || p.ornament.is_some() || p.text.trim().is_empty() {
                 continue;
             }
             if marked.as_ref().is_some_and(|m| !m.contains(p.id.to_string().as_str())) {

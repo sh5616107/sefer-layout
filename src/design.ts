@@ -1,4 +1,4 @@
-import { call, Design, FontInfo, HeadStyle, TocStyle } from "./api";
+import { call, Design, FontInfo, HeadStyle, TextStyle, TocStyle } from "./api";
 import { coverForm } from "./editor";
 import { LibImg, libSlot, openLibrary } from "./library";
 import { hidePreview, showPreview } from "./pages";
@@ -14,7 +14,7 @@ const STEPS: [string, string][] = [
   ["page", "עמוד"],
   ["running", "כותרת עליונה"],
   ["fonts", "גופנים"],
-  ["heads", "כותרות"],
+  ["heads", "סגנונות"],
   ["notes", "הערות"],
   ["cover", "שער"],
   ["toc", "תוכן"],
@@ -140,6 +140,9 @@ const TIP = {
   parNumbers: "מספר לפני כל פסקה בגוף הספר (א. ב. ג. או 1. 2. 3.). אפשר למספר את כל הפסקאות, או רק פסקאות שמסמנים בעורך.",
   parRestart: "מתי מספור הפסקאות חוזר להתחלה: בכל פרק, אחרי כל כותרת, או ברצף לאורך הספר. בתחילת כל חלק הוא מתחיל מחדש בכל מקרה.",
   headLevels: "כל הכותרות שבספר: כותרת 1 (בדרך כלל שם הפרק), כותרות 2 עד 4, וסגנונות כותרת שהגיעו מוורד או שהוספת. החץ פותח את ההגדרות של כל כותרת. בתוך כל כותרת אפשר לבחור מראה מוכן, והוא משנה רק אותה.",
+  textStyles: "סגנונות של פסקאות טקסט, כמו ציטוט או תוספת. כל מה שלא משנים בסגנון נלקח מגוף הטקסט, ומשתנה איתו.",
+  styleSpan: "בספר עם כמה טורים: הפסקה נפרשת מעל כל הטורים, והטקסט שאחריה ממשיך בטורים מתחתיה.",
+  styleNumbered: "כשהספר ממספר פסקאות: האם גם פסקאות בסגנון הזה מקבלות מספר.",
   headSpan: "בספר עם כמה טורים: הכותרת נפרשת מעל כל הטורים, והטקסט שאחריה ממשיך בטורים מתחתיה.",
   chapterSide: "בספרים רבים פרק חדש נפתח תמיד באותו צד של הפריסה. כשהפרק הקודם נגמר באותו צד, נוסף לפניו עמוד ריק.",
   noteRestart: "מתי מספור הערות השוליים חוזר להתחלה: בכל עמוד, בכל פרק, או ברצף לאורך הספר.",
@@ -736,10 +739,7 @@ function stepFonts(b: HTMLElement) {
   b.append(
     fontSelect("גופן הטקסט", d.body_font, (v) => setD({ body_font: v }, "גופן", true)),
     fontSelect("גופן הכותרות", d.head_font, (v) => setD({ head_font: v }, "גופן", true)),
-    slider("גודל אותיות", 8, 16, 0.5, d.body_size, (v) => `${v} נק׳`, (v) => setD({ body_size: v, leading: round1(v * (d.leading / d.body_size)) }, "גודל אותיות"), "נק׳"),
-    withTip(slider("גובה שורה (מרווח בין שורות)", 8, 30, 0.5, d.leading, (v) => `${v} נק׳`, (v) => setD({ leading: v }, "מרווח שורות"), "נק׳"), TIP.leading),
-    slider("מרווח בין פסקאות", 0, 14, 0.5, d.para_space, (v) => `${v} נק׳`, (v) => setD({ para_space: v }, "מרווח פסקאות"), "נק׳"),
-    slider("הזחת שורה ראשונה", 0, 30, 1, d.indent, (v) => `${v} נק׳`, (v) => setD({ indent: v }, "הזחה"), "נק׳"),
+    ...bodySliders(),
     h("div", { class: "lbl", text: "יישור" }),
     segmented([["justify", "מיושר"], ["right", "לימין"]], d.align, (v) => setD({ align: v }, "יישור", true)),
     bracketButtons(),
@@ -813,9 +813,9 @@ function stepHeads(b: HTMLElement) {
   const d = D();
   const names = ["כותרת 1 (פרק)", "כותרת 2", "כותרת 3", "כותרת 4"];
   const extras = d.extra_heads ?? [];
-  if (headOpen && !/^[0-3]$/.test(headOpen) && !extras.some((e) => e.id === headOpen)) headOpen = "";
+  if (headOpen && !/^[0-3]$/.test(headOpen) && !extras.some((e) => e.id === headOpen) && !isTextKey(headOpen)) headOpen = "";
   b.append(
-    lbl("הכותרות בספר", TIP.headLevels),
+    lbl("כותרות", TIP.headLevels),
     h("div", { class: "toc-lvls head-lvls" },
       ...[0, 1, 2, 3].map((k) => headRow(String(k), names[k], levelSummary(k), () => levelControls(k))),
       ...extras.map((e) => {
@@ -824,8 +824,227 @@ function stepHeads(b: HTMLElement) {
       }),
       newHead ? newHeadCard(newHead) : null,
     ),
-    newHead ? "" : h("button", { class: "link small head-add", text: "+ הוספת כותרת", title: "סגנון כותרת בשם משלו, למשל ״שם הכותב״", onclick: () => { newHead = draftHead(); headOpen = ""; draw(); } }),
+    newHead ? "" : h("button", { class: "link small head-add", text: "+ הוספת כותרת", title: "סגנון כותרת בשם משלו, למשל ״שם הכותב״", onclick: () => { newHead = draftHead(); newText = null; headOpen = ""; draw(); } }),
+    ...textStylesList(),
     dividerDesign(),
+  );
+}
+
+// ------------------------------------------------------------- text styles
+
+/** The keys of the text group's rows in the list: the body, the quote, the notes, and the styles of the user's own and Word's. */
+const isTextKey = (k: string) => k === "body" || k === "quote" || k === "note" || (D().text_styles ?? []).some((t) => t.id === k);
+/** A text style being added: its name and the style it starts from, made only when confirmed. */
+let newText: { name: string; from: string } | null = null;
+
+/** Opens one style's settings in the styles step, from outside the panel (the editor's style menu). */
+export function openStyleDesign(id: string) {
+  const extra = (D().extra_heads ?? []).some((e) => e.id === id);
+  const lvl = /^h[1-4]$/.exec(id);
+  headOpen = lvl ? String(Number(id.charAt(1)) - 1) : extra || isTextKey(id) ? id : "";
+  if (id === "opening") headOpen = "body";
+  view = "steps";
+  step = "heads";
+  S.leftPanel = "design";
+  document.body.classList.remove("hide-design");
+  emit("panel");
+  draw();
+  requestAnimationFrame(() => panel.querySelector(".toc-lvl.open")?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+}
+
+const ALIGN_TEXT: Record<string, string> = { justify: "מיושר", right: "ימין", center: "מרכז", left: "שמאל" };
+
+/** What a text style changes from the body, in a few words. */
+function textSummary(t: TextStyle): string {
+  const d = D();
+  const parts: string[] = [];
+  if (t.size > 0) parts.push(`${t.size} נק׳`);
+  if (t.font) parts.push(`⁨${t.font}⁩`);
+  if (t.bold) parts.push("מודגש");
+  if (t.indent_start || t.indent_end) parts.push(t.indent_start && t.indent_end ? "הזחה משני הצדדים" : "הזחה מהצד");
+  if (t.align && t.align !== d.align) parts.push(ALIGN_TEXT[t.align] ?? t.align);
+  if (t.space_before !== null || t.space_after !== null || t.leading > 0) parts.push("מרווחים משלו");
+  return parts.length ? parts.join(" · ") : "כמו גוף הטקסט";
+}
+function countNote(id: string): string {
+  const n = S.st?.styles.find((s) => s.id === id)?.count ?? 0;
+  return n ? `${n.toLocaleString("he-IL")} פסקאות` : "לא בשימוש";
+}
+
+/** The second group of the styles step: the body text, the quote, the notes, and the styles of the user's own and Word's. */
+function textStylesList(): (HTMLElement | string)[] {
+  const d = D();
+  const texts = d.text_styles ?? [];
+  const look = (t: { font: string; size: number; bold?: boolean }) => ({ fontFamily: `"${t.font || d.body_font}"`, fontSize: `${Math.min(16, (t.size || d.body_size) * 1.2)}px`, fontWeight: t.bold ? "700" : "400" });
+  return [
+    lbl("טקסט", TIP.textStyles),
+    h("div", { class: "toc-lvls head-lvls text-lvls" },
+      headRow("body", "גוף הטקסט", `${d.body_size} נק׳ · ⁨${d.body_font}⁩`, () => bodyControls(), "", look({ font: d.body_font, size: d.body_size })),
+      headRow("quote", "ציטוט", `${textSummary(d.quote)} · ${countNote("quote")}`, () => textStyleControls(d.quote, false), "", look(d.quote)),
+      headRow("note", "הערה", `${d.note_size} נק׳${d.note_font ? ` · ⁨${d.note_font}⁩` : ""}`, () => noteControls(), "", look({ font: d.note_font, size: d.note_size })),
+      ...texts.map((t) => headRow(t.id, t.name, `${textSummary(t)} · ${countNote(t.id)}`, () => textStyleControls(t, true), t.word ? "מ-Word" : "", look(t))),
+      newText ? newTextCard(newText) : null,
+    ),
+    newText ? "" : h("button", { class: "link small head-add", text: "+ הוספת סגנון טקסט", title: "סגנון פסקה בשם משלו, למשל ״תוספת״ או ״חתימה״", onclick: () => { newText = { name: "", from: "body" }; newHead = null; headOpen = ""; draw(); } }),
+  ];
+}
+
+/** The body text's settings: the same ones as in the fonts step. */
+function bodyControls(): HTMLElement {
+  const d = D();
+  return h("div", { class: "head-level" },
+    fontSelect("גופן", d.body_font, (v) => setD({ body_font: v }, "גופן", true)),
+    ...bodySliders(),
+    h("div", { class: "lbl", text: "יישור" }),
+    segmented([["justify", "מיושר"], ["right", "לימין"]], d.align, (v) => setD({ align: v }, "יישור", true)),
+  );
+}
+/** Size, line, space and indent of the body text (the fonts step and the body's row in the styles step). */
+function bodySliders(): HTMLElement[] {
+  const d = D();
+  return [
+    slider("גודל אותיות", 8, 16, 0.5, d.body_size, (v) => `${v} נק׳`, (v) => setD({ body_size: v, leading: round1(v * (d.leading / d.body_size)) }, "גודל אותיות"), "נק׳"),
+    withTip(slider("גובה שורה (מרווח בין שורות)", 8, 30, 0.5, d.leading, (v) => `${v} נק׳`, (v) => setD({ leading: v }, "מרווח שורות"), "נק׳"), TIP.leading),
+    slider("מרווח בין פסקאות", 0, 14, 0.5, d.para_space, (v) => `${v} נק׳`, (v) => setD({ para_space: v }, "מרווח פסקאות"), "נק׳"),
+    slider("הזחת שורה ראשונה", 0, 30, 1, d.indent, (v) => `${v} נק׳`, (v) => setD({ indent: v }, "הזחה"), "נק׳"),
+  ];
+}
+
+/** The notes' font, size and line: the same values as in the notes step. */
+function noteControls(): HTMLElement {
+  const d = D();
+  return h("div", { class: "head-level" },
+    fontOrBody("גופן", d.note_font, (v) => setD({ note_font: v }, "גופן הערות", true)),
+    slider("גודל אותיות", 7, 12, 0.5, d.note_size, (v) => `${v} נק׳`, (v) => setD({ note_size: v, note_leading: round1(v * 1.28) }, "גודל הערות"), "נק׳"),
+    slider("גובה שורה", 7, 20, 0.5, d.note_leading, (v) => `${v} נק׳`, (v) => setD({ note_leading: v }, "גובה שורה בהערות"), "נק׳"),
+  );
+}
+
+/** A font list whose first choice is the body's font, left open (""). */
+function fontOrBody(label: string, value: string, onPick: (v: string) => void): HTMLElement {
+  const el = fontSelect(label, value || D().body_font, onPick);
+  const sel = el.querySelector("select") as HTMLSelectElement;
+  sel.prepend(h("option", { value: "", text: "כמו גוף הטקסט", selected: !value }));
+  if (!value) sel.value = "";
+  return el;
+}
+
+/** Ready looks for a text style; picking one sets only that style. */
+const TEXT_PRESETS: [string, string, Partial<TextStyle>][] = [
+  ["ציטוט מוזח", "מוזח משני הצדדים", { indent_start: 18, indent_end: 18, align: "" }],
+  ["אותיות קטנות", "לתוספת או ביאור", { indent_start: 0, indent_end: 0 }],
+  ["שורה במרכז", "פסוק, חתימה", { align: "center", indent: 0, indent_start: 0, indent_end: 0 }],
+];
+
+/** The design of one text style: its look over the body, and for one of the user's own its name and removal. */
+function textStyleControls(t: TextStyle, own: boolean): HTMLElement {
+  const d = D();
+  const save = (label: string, redraw: boolean) => {
+    if (t.id === "quote") setD({ quote: { ...t } }, label, redraw);
+    else setD({ text_styles: [...D().text_styles] }, label, redraw);
+  };
+  const set = (patch: Partial<TextStyle>, label: string, redraw = false) => {
+    Object.assign(t, patch);
+    save(label, redraw);
+    if (!redraw) refreshTextSummary(t);
+  };
+  const presets = h("div", { class: "cards three head-presets" });
+  for (const [n, sub, patch] of TEXT_PRESETS) {
+    const small = n === "אותיות קטנות" ? { size: Math.max(7, d.body_size - 1.5) } : {};
+    const sel = Object.entries({ ...patch, ...small }).every(([k, v]) => (t as unknown as Record<string, unknown>)[k] === v);
+    const vis = h("div", { class: "head-vis", style: { textAlign: patch.align === "center" ? "center" : "right", paddingInline: patch.indent_start ? "18%" : "", fontSize: n === "אותיות קטנות" ? "9px" : "" } }, "טקסט");
+    presets.append(card(n, sub, sel, () => set({ ...patch, ...small }, "סגנון טקסט", true), vis));
+  }
+  const remove = async () => {
+    const n = S.st?.styles.find((s) => s.id === t.id)?.count ?? 0;
+    const msg = n ? `למחוק את הסגנון ״${t.name}״? ${n.toLocaleString("he-IL")} הפסקאות שבו יהפכו לגוף הטקסט.` : `למחוק את הסגנון ״${t.name}״?`;
+    if (!(await confirmBox(msg, "מחק", "ביטול", true))) return;
+    await mutate(call("remove_text_style", { id: t.id }));
+    headOpen = "";
+    draw();
+  };
+  let name: HTMLInputElement | null = null;
+  if (own) {
+    name = h("input", { class: "field", dir: "rtl", value: t.name, "aria-label": "שם הסגנון" }) as HTMLInputElement;
+    name.addEventListener("change", () => {
+      const v = name!.value.trim();
+      if (!v) return void (name!.value = t.name);
+      set({ name: v }, "שם סגנון", true);
+    });
+  }
+  const changed = !!(t.font || t.size || t.bold || t.leading || t.space_before !== null || t.space_after !== null || t.indent !== null || t.indent_start || t.indent_end || t.align || t.center_last !== null || t.span);
+  return h("div", { class: "head-level" },
+    name ? h("label", { class: "lbl", text: "שם" }, name) : null,
+    presets,
+    fontOrBody("גופן", t.font, (v) => set({ font: v }, "גופן סגנון", true)),
+    slider(inherit("גודל", !t.size), 6, 24, 0.5, t.size || d.body_size, (v) => `${v} נק׳`, (v) => set({ size: v }, "גודל סגנון"), "נק׳"),
+    toggle("מודגש", t.bold, (v) => set({ bold: v }, "הדגשת סגנון", true)),
+    slider(inherit("גובה שורה", !t.leading), 6, 30, 0.5, t.leading || round1(Math.round(((d.leading * (t.size || d.body_size)) / d.body_size) * 2) / 2), (v) => `${v} נק׳`, (v) => set({ leading: v }, "גובה שורה בסגנון"), "נק׳"),
+    slider(inherit("רווח מעל", t.space_before === null), 0, 40, 0.5, t.space_before ?? 0, (v) => `${v} נק׳`, (v) => set({ space_before: v }, "רווח בסגנון"), "נק׳"),
+    slider(inherit("רווח מתחת", t.space_after === null), 0, 40, 0.5, t.space_after ?? d.para_space, (v) => `${v} נק׳`, (v) => set({ space_after: v }, "רווח בסגנון"), "נק׳"),
+    slider(inherit("הזחת שורה ראשונה", t.indent === null), 0, 30, 1, t.indent ?? d.indent, (v) => `${v} נק׳`, (v) => set({ indent: v }, "הזחה בסגנון"), "נק׳"),
+    slider("הזחה מימין", 0, 80, 1, t.indent_start, (v) => `${v} נק׳`, (v) => set({ indent_start: v }, "הזחה בסגנון"), "נק׳"),
+    slider("הזחה משמאל", 0, 80, 1, t.indent_end, (v) => `${v} נק׳`, (v) => set({ indent_end: v }, "הזחה בסגנון"), "נק׳"),
+    h("div", { class: "lbl", text: "יישור" }),
+    segmented([["", "כמו הגוף"], ["right", "ימין"], ["center", "מרכז"]], t.align, (v) => set({ align: v }, "יישור סגנון", true)),
+    toggle("שורה אחרונה בפסקה ממורכזת", t.center_last ?? d.last_line_center, (v) => set({ center_last: v }, "שורה אחרונה בסגנון", true)),
+    withTip(toggle("לרוחב כל הטורים", t.span, (v) => set({ span: v }, "סגנון לרוחב העמוד", true)), TIP.styleSpan),
+    withTip(toggle("נכלל במספור הפסקאות", t.numbered, (v) => set({ numbered: v }, "מספור בסגנון", true)), TIP.styleNumbered),
+    h("div", { class: "row between" },
+      changed
+        ? h("button", { class: "link small", text: "החזרה לגוף הטקסט", title: "כל ההגדרות של הסגנון יחזרו להיות כמו גוף הטקסט", onclick: () => set({ font: "", size: 0, bold: false, leading: 0, space_before: null, space_after: null, indent: null, indent_start: 0, indent_end: 0, align: "", center_last: null, span: false }, "סגנון כמו גוף הטקסט", true) })
+        : h("span"),
+      own ? h("button", { class: "link small danger", text: "מחק את הסגנון", onclick: () => void remove() }) : null,
+    ),
+  );
+}
+
+/** A setting's label, marked when its value is the body text's. */
+const inherit = (label: string, open: boolean) => (open ? `${label} (כמו הגוף)` : label);
+
+/** A slider moves without redrawing the panel, so the open text style's summary is brought up to date by hand. */
+function refreshTextSummary(t: TextStyle) {
+  const sum = panel.querySelector(".text-lvls .toc-lvl.open .toc-lvl-sum");
+  if (sum) sum.textContent = `${textSummary(t)} · ${countNote(t.id)}`;
+}
+
+/** The card of a text style being added: its name and the style it starts from. */
+function newTextCard(n: { name: string; from: string }): HTMLElement {
+  const name = h("input", { class: "field", dir: "rtl", value: n.name, placeholder: "שם הסגנון, למשל ״תוספת״", "aria-label": "שם הסגנון החדש" }) as HTMLInputElement;
+  name.addEventListener("input", () => (n.name = name.value));
+  const from = h("select", { class: "field", "aria-label": "מתחיל כמו" }) as HTMLSelectElement;
+  for (const [v, t] of [["body", "גוף הטקסט"], ["quote", "ציטוט"], ...(D().text_styles ?? []).map((x) => [x.id, x.name])]) from.append(h("option", { value: v, text: t, selected: v === n.from }));
+  from.addEventListener("change", () => (n.from = from.value));
+  const cancel = () => { newText = null; draw(); };
+  const add = async () => {
+    const nm = name.value.trim();
+    if (!nm) return void name.focus();
+    let id: string;
+    try {
+      id = await mutate(call<string>("add_text_style", { name: nm, from: n.from, partId: null, ids: null }));
+    } catch {
+      return;
+    }
+    newText = null;
+    headOpen = id;
+    draw();
+  };
+  name.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") void add();
+    if (ev.key === "Escape") cancel();
+  });
+  if (!n.name) setTimeout(() => name.focus(), 0);
+  return h("div", { class: "toc-lvl open head-new" },
+    h("div", { class: "toc-lvl-head" }, h("span", { class: "toc-lvl-open" }, h("span", { class: "toc-lvl-label" }, h("span", { class: "toc-lvl-name", text: "סגנון טקסט חדש" })))),
+    h("div", { class: "toc-lvl-body" },
+      h("div", { class: "head-level" },
+        h("label", { class: "lbl", text: "שם" }, name),
+        h("label", { class: "lbl", text: "מתחיל כמו" }, from),
+        h("div", { class: "row head-new-actions" },
+          h("button", { class: "pill", text: "אישור והוספה", onclick: () => void add() }),
+          h("button", { class: "link small", text: "ביטול", onclick: cancel })),
+      ),
+    ),
   );
 }
 
@@ -872,7 +1091,7 @@ function extraSummary(e: HeadStyle): string {
 
 /** One heading in the list, like a level of the table of contents: its name
  *  and a summary of its look, and an arrow that opens its settings in the card. */
-function headRow(key: string, name: string, sum: string, body: () => HTMLElement, tag = ""): HTMLElement {
+function headRow(key: string, name: string, sum: string, body: () => HTMLElement, tag = "", nameLook?: Partial<CSSStyleDeclaration>): HTMLElement {
   const open = headOpen === key;
   const head = h(
     "div",
@@ -889,7 +1108,7 @@ function headRow(key: string, name: string, sum: string, body: () => HTMLElement
         },
       },
       h("span", { class: "toc-lvl-label" },
-        h("span", { class: "toc-lvl-name" }, name, tag ? h("span", { class: "head-lvl-tag", text: tag }) : null),
+        h("span", { class: "toc-lvl-name" }, nameLook ? h("span", { dir: "auto", style: nameLook, text: name }) : name, tag ? h("span", { class: "head-lvl-tag", text: tag }) : null),
         h("span", { class: "toc-lvl-sum", text: sum })),
       h("span", { class: "toc-lvl-chev" }, icon("next", 14)),
     ),
@@ -1574,6 +1793,16 @@ function settingsView(): HTMLElement {
       placeMoved();
     });
     for (const f of shown) det.append(fieldRow(f, d, unit));
+    root.append(det);
+  }
+  // The text styles, as in the styles step (each opens in its row).
+  if (!search || "סגנונות טקסט ציטוט".includes(search)) {
+    const det = h("details", { class: "group", open: open.has("text-styles") || !!search }, h("summary", { text: "סגנונות טקסט" }), ...textStylesList().slice(1));
+    det.addEventListener("toggle", () => {
+      if (det.open) open.add("text-styles");
+      else open.delete("text-styles");
+      placeMoved();
+    });
     root.append(det);
   }
   root.append(
