@@ -121,6 +121,7 @@ impl Book {
     /// undo snapshots carry them.
     pub fn sync_meta(&mut self) {
         self.meta.design.adopt_lost_heads(&self.root);
+        self.meta.design.adopt_text_styles(&self.root);
         self.meta.design.apply(&mut self.root);
         meta::store(&mut self.root.metadata.document_settings, &self.meta);
         let key = engine_key(&self.meta.design);

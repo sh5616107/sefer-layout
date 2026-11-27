@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tok_core::id::FractionalIndex;
 use tok_core::model::{DocumentRoot, ParagraphNode, SectionNode};
 use tok_core::spans::{normalize_spans, TextSpan};
-use tok_core::styles::{CharacterFormat, ParagraphStyle};
+use tok_core::styles::CharacterFormat;
 
 use crate::book::{heading_level_of_style, next_index};
 use crate::meta::{PartMeta, UiMeta};
@@ -646,16 +646,16 @@ fn add_styles(root: &mut DocumentRoot, meta: &mut UiMeta, imp: &Imported, reuse:
         meta.design.extra_heads.retain(|x| x.id != e.id);
         meta.design.extra_heads.push(e);
     }
-    meta.design.apply(root);
-
-    // Free styles for custom Word styles.
+    // Each free Word style a text style of the book, under its name, looking
+    // at first like the body text (designed later in the styles step). One
+    // the book already has stays as it is.
     for name in &imp.custom_styles {
-        if root.paragraph_styles.iter().any(|s| s.id == slug(name)) {
-            continue;
+        let id = slug(name);
+        if !meta.design.text_styles.iter().any(|t| t.id == id) {
+            meta.design.text_styles.push(crate::design::TextStyle { word: true, numbered: false, ..crate::design::TextStyle::plain(&id, name) });
         }
-        let base = root.paragraph_styles.iter().find(|s| s.id == "body").cloned().unwrap_or_default();
-        root.paragraph_styles.push(ParagraphStyle { id: slug(name), name: name.clone(), ..base });
     }
+    meta.design.apply(root);
     head_ids
 }
 

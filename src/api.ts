@@ -31,7 +31,16 @@ export interface Cover {
 export interface CoverLine { text: string; pos: string; size: number }
 export interface Notice { kind: string; text: string }
 /** `level`: the heading level (1 to 4) of a heading style. */
-export interface StyleInfo { id: string; name: string; base: boolean; size: number; font: string; level: number | null }
+export interface StyleInfo { id: string; name: string; base: boolean; size: number; font: string; level: number | null; word: boolean; count: number }
+/** A style of running text: the quote, or one of the user's own or Word's.
+ *  Every setting left empty, 0 or null is the body text's, whenever the book is laid out. */
+export interface TextStyle {
+  id: string; name: string; word: boolean;
+  font: string; size: number; bold: boolean; leading: number;
+  space_before: number | null; space_after: number | null; indent: number | null;
+  indent_start: number; indent_end: number; align: string; center_last: boolean | null;
+  span: boolean; numbered: boolean;
+}
 /** A heading style of the user's own (from Word, or added in the headings step). Its id starts with its level: "h1-…". */
 export interface HeadStyle {
   id: string; name: string; chapter: boolean; in_toc: boolean;
@@ -64,6 +73,8 @@ export interface Design {
   /** How heading styles show in the table of contents, as the user set them. */
   toc_styles: TocStyle[];
   extra_heads: HeadStyle[];
+  /** The quote, and the text styles of the user's own and Word's; the font of the notes ("": the body's). */
+  quote: TextStyle; text_styles: TextStyle[]; note_font: string;
   /** The divider (חוצץ) page: the section's name alone ("name") or all the book's sections with this one in full ink ("list"),
    * a title over them, a frame (drawn look or "img" from the library) of some width that may run off the foot of the page,
    * what goes between the names and its width (%), how faded the other names are (%), and their size (0: auto). */

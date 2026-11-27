@@ -184,6 +184,143 @@ pub struct Design {
     /// Size of the names in the list, in points (0: by the divider's style,
     /// made smaller if they do not fit).
     pub divider_list_size: f32,
+    /// Text styles: the quote, and the user's own and Word's beside it. Each
+    /// holds only what differs from the body text (see `TextStyle`).
+    #[serde(default = "TextStyle::legacy_quote")]
+    pub quote: TextStyle,
+    pub text_styles: Vec<TextStyle>,
+    /// 0: a book from before text styles could be designed; on opening, its
+    /// quote gets the look it had and its Word styles enter the list
+    /// (`adopt_text_styles`).
+    #[serde(default)]
+    pub text_styles_v: u8,
+    /// The font of the notes ("": the body font).
+    pub note_font: String,
+}
+
+/// A style of running text (not a heading). Every setting left empty, zero
+/// or `None` is taken from the body text whenever the book is laid out, so
+/// a change in the body reaches it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct TextStyle {
+    pub id: String,
+    pub name: String,
+    /// Came from a Word file.
+    pub word: bool,
+    pub font: String,
+    /// Points; 0: the body's size. A fixed number, it does not follow the body.
+    pub size: f32,
+    pub bold: bool,
+    /// Points; 0: by the size, as the body's line is to its size.
+    pub leading: f32,
+    pub space_before: Option<f32>,
+    pub space_after: Option<f32>,
+    pub indent: Option<f32>,
+    /// Indents from the right and the left, in points.
+    pub indent_start: f32,
+    pub indent_end: f32,
+    /// "": the body's; "justify" | "right" | "center" | "left".
+    pub align: String,
+    pub center_last: Option<bool>,
+    /// Spans all the columns of a part set in several.
+    pub span: bool,
+    /// Counted in the numbering of paragraphs, like the body.
+    pub numbered: bool,
+}
+
+impl TextStyle {
+    /// The quote as books had it before it could be designed; its size and
+    /// line are filled in from the body on opening.
+    pub fn legacy_quote() -> Self {
+        Self {
+            id: "quote".into(),
+            name: "ציטוט".into(),
+            space_before: Some(2.0),
+            space_after: Some(6.0),
+            indent: Some(0.0),
+            indent_start: 18.0,
+            indent_end: 18.0,
+            center_last: Some(false),
+            ..Default::default()
+        }
+    }
+
+    /// The quote of a new design: a little smaller than its body.
+    pub fn quote_for(body_size: f32, leading: f32) -> Self {
+        Self { size: body_size - 0.5, leading: leading - 1.0, ..Self::legacy_quote() }
+    }
+
+    /// A new style of the user's own that looks like the body text.
+    pub fn plain(id: &str, name: &str) -> Self {
+        Self { id: id.into(), name: name.into(), numbered: true, ..Default::default() }
+    }
+
+    /// The paragraph style it makes over the body text `body`.
+    pub fn style(&self, body: &ParagraphStyle) -> ParagraphStyle {
+        let size = if self.size > 0.0 { self.size } else { body.font_size_pt };
+        let line = if self.leading > 0.0 {
+            self.leading
+        } else if (size - body.font_size_pt).abs() < 0.01 {
+            body.line_height_pt
+        } else {
+            (body.line_height_pt * size / body.font_size_pt.max(1.0) * 2.0).round() / 2.0
+        };
+        ParagraphStyle {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            font_family: if self.font.is_empty() { body.font_family.clone() } else { self.font.clone() },
+            font_weight: if self.bold { FONT_WEIGHT_BOLD } else { body.font_weight },
+            font_size_pt: size,
+            line_height_pt: line,
+            space_before_pt: self.space_before.unwrap_or(body.space_before_pt),
+            space_after_pt: self.space_after.unwrap_or(body.space_after_pt),
+            first_line_indent_pt: self.indent.unwrap_or(body.first_line_indent_pt),
+            indent_start_pt: self.indent_start,
+            indent_end_pt: self.indent_end,
+            alignment: if self.align.is_empty() { body.alignment } else { Design::align(&self.align) },
+            center_last_line: self.center_last.unwrap_or(body.center_last_line),
+            column_span: if self.span {
+                tok_core::styles::ColumnSpanMode::SpanAllColumns
+            } else {
+                tok_core::styles::ColumnSpanMode::SingleColumn
+            },
+            ..body.clone()
+        }
+    }
+
+    /// What `s` holds beyond the body `body`, as a text style.
+    pub fn differences(s: &ParagraphStyle, body: &ParagraphStyle) -> Self {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        let mut t = Self { id: s.id.clone(), name: if s.name.trim().is_empty() { s.id.clone() } else { s.name.clone() }, ..Default::default() };
+        if s.font_family != body.font_family {
+            t.font = s.font_family.clone();
+        }
+        if !near(s.font_size_pt, body.font_size_pt) {
+            t.size = s.font_size_pt;
+        }
+        t.bold = s.font_weight >= FONT_WEIGHT_BOLD && body.font_weight < FONT_WEIGHT_BOLD;
+        if !near(t.style(body).line_height_pt, s.line_height_pt) {
+            t.leading = s.line_height_pt;
+        }
+        t.space_before = (!near(s.space_before_pt, body.space_before_pt)).then_some(s.space_before_pt);
+        t.space_after = (!near(s.space_after_pt, body.space_after_pt)).then_some(s.space_after_pt);
+        t.indent = (!near(s.first_line_indent_pt, body.first_line_indent_pt)).then_some(s.first_line_indent_pt);
+        t.indent_start = s.indent_start_pt;
+        t.indent_end = s.indent_end_pt;
+        if s.alignment != body.alignment {
+            t.align = match s.alignment {
+                TextAlignment::Center => "center",
+                TextAlignment::Right => "right",
+                TextAlignment::Left => "left",
+                TextAlignment::Justified => "justify",
+            }
+            .into();
+        }
+        t.center_last = (s.center_last_line != body.center_last_line).then_some(s.center_last_line);
+        t.span = s.column_span == tok_core::styles::ColumnSpanMode::SpanAllColumns;
+        t
+    }
 }
 
 /// How the headings of one style show in the table of contents.
@@ -401,6 +538,10 @@ impl Design {
             divider_sep_size: 55.0,
             divider_dim: 78.0,
             divider_list_size: 0.0,
+            quote: TextStyle::legacy_quote(),
+            text_styles: Vec::new(),
+            text_styles_v: 1,
+            note_font: String::new(),
         };
         match id {
             "shut" => {
@@ -459,6 +600,7 @@ impl Design {
             }
             _ => {}
         }
+        d.quote = TextStyle::quote_for(d.body_size, d.leading);
         d
     }
 
@@ -586,25 +728,16 @@ impl Design {
             styles.push(h);
         }
 
-        styles.push(ParagraphStyle {
-            id: "quote".into(),
-            name: "ציטוט".into(),
-            font_family: self.body_font.clone(),
-            font_size_pt: self.body_size - 0.5,
-            line_height_pt: self.leading - 1.0,
-            space_before_pt: 2.0,
-            space_after_pt: 6.0,
-            indent_start_pt: 18.0,
-            indent_end_pt: 18.0,
-            alignment: Self::align(&self.align),
-            orphan_control: ctl,
-            widow_control: ctl,
-            ..Default::default()
-        });
+        // Text styles: what they hold over the body, the rest from it.
+        let body = styles[0].clone();
+        styles.push(TextStyle { id: "quote".into(), name: "ציטוט".into(), ..self.quote.clone() }.style(&body));
+        for t in &self.text_styles {
+            styles.push(t.style(&body));
+        }
         styles.push(ParagraphStyle {
             id: "note".into(),
             name: "הערה".into(),
-            font_family: self.body_font.clone(),
+            font_family: if self.note_font.is_empty() { self.body_font.clone() } else { self.note_font.clone() },
             font_size_pt: self.note_size,
             line_height_pt: self.note_leading,
             space_after_pt: 1.0,
@@ -820,6 +953,49 @@ impl Design {
         any
     }
 
+    pub fn text_style(&self, id: &str) -> Option<&TextStyle> {
+        if id == "quote" {
+            return Some(&self.quote);
+        }
+        self.text_styles.iter().find(|t| t.id == id)
+    }
+
+    /// Brings a book's text styles into the design. A book from before they
+    /// could be designed: the quote keeps the size and line it had (a little
+    /// below the body). Any free style the document has and the design does
+    /// not (one from a Word file) enters the list with the look it has now,
+    /// held as what differs from the body, so nothing on the page moves.
+    /// Returns whether anything changed.
+    pub fn adopt_text_styles(&mut self, root: &DocumentRoot) -> bool {
+        let mut any = false;
+        if self.text_styles_v == 0 {
+            if self.quote.size <= 0.0 {
+                self.quote.size = self.body_size - 0.5;
+            }
+            if self.quote.leading <= 0.0 {
+                self.quote.leading = self.leading - 1.0;
+            }
+            self.text_styles_v = 1;
+            any = true;
+        }
+        let base = self.base_styles();
+        let body = base[0].clone();
+        let known: std::collections::HashSet<&str> = base.iter().map(|s| s.id.as_str()).collect();
+        let lost: Vec<TextStyle> = root
+            .paragraph_styles
+            .iter()
+            .filter(|s| !known.contains(s.id.as_str()) && s.id != "default-body" && crate::book::heading_depth(&s.id).is_none())
+            .map(|s| TextStyle { word: s.id.starts_with("imp-"), ..TextStyle::differences(s, &body) })
+            .collect();
+        for t in lost {
+            if !self.text_styles.iter().any(|x| x.id == t.id) {
+                self.text_styles.push(t);
+                any = true;
+            }
+        }
+        any
+    }
+
     /// A new extra heading style at `level`, looking like that level does now.
     pub fn new_extra_head(&self, name: &str, level: u8, key: &str) -> HeadStyle {
         let i = usize::from(level.clamp(1, 4) - 1);
@@ -878,4 +1054,66 @@ pub const TEMPLATES: &[(&str, &str, &str)] = &[
 
 pub fn mm_to_pt(mm: f32) -> f32 {
     mm * 72.0 / 25.4
+}
+
+#[cfg(test)]
+mod text_style_tests {
+    use super::*;
+
+    fn style<'a>(root: &'a DocumentRoot, id: &str) -> &'a ParagraphStyle {
+        root.paragraph_styles.iter().find(|s| s.id == id).expect(id)
+    }
+
+    /// A book saved before text styles: its design has no quote entry and
+    /// its Word style is a copy of the body as it was then. Opened, nothing
+    /// on the page changes, and the Word style enters the list.
+    #[test]
+    fn old_book_keeps_its_look() {
+        let mut old = Design::preset("iyun");
+        old.body_size = 12.0;
+        old.leading = 16.0;
+        let mut v = serde_json::to_value(&old).unwrap();
+        for k in ["quote", "text_styles", "text_styles_v", "note_font"] {
+            v.as_object_mut().unwrap().remove(k);
+        }
+        let mut d: Design = serde_json::from_value(v).unwrap();
+        assert_eq!(d.text_styles_v, 0);
+        let mut root = DocumentRoot::new("ספר");
+        // The Word style was copied from a body of another font and size.
+        let mut word = d.base_styles()[0].clone();
+        word.id = "imp-1a2b".into();
+        word.name = "תוספת".into();
+        word.font_family = "David Libre".into();
+        word.font_size_pt = 11.0;
+        root.paragraph_styles.push(word.clone());
+
+        assert!(d.adopt_text_styles(&root));
+        d.apply(&mut root);
+        let q = style(&root, "quote");
+        assert_eq!((q.font_size_pt, q.line_height_pt, q.space_before_pt, q.space_after_pt), (11.5, 15.0, 2.0, 6.0));
+        assert_eq!((q.indent_start_pt, q.indent_end_pt, q.first_line_indent_pt), (18.0, 18.0, 0.0));
+        let w = style(&root, "imp-1a2b");
+        assert_eq!((w.font_family.as_str(), w.font_size_pt, w.line_height_pt), ("David Libre", 11.0, word.line_height_pt));
+        let t = d.text_style("imp-1a2b").unwrap();
+        assert!(t.word && !t.numbered);
+        assert_eq!(t.name, "תוספת");
+        // A second opening changes nothing more.
+        assert!(!d.adopt_text_styles(&root));
+    }
+
+    /// What a text style leaves open follows the body; what it sets stays.
+    #[test]
+    fn follows_the_body_where_left_open() {
+        let mut d = Design::preset("iyun");
+        d.text_styles.push(TextStyle { size: 10.0, ..TextStyle::plain("t-1", "חתימה") });
+        let mut root = DocumentRoot::new("ספר");
+        d.body_font = "David Libre".into();
+        d.body_size = 13.0;
+        d.apply(&mut root);
+        let t = style(&root, "t-1");
+        assert_eq!((t.font_family.as_str(), t.font_size_pt), ("David Libre", 10.0));
+        assert_eq!(t.space_after_pt, d.para_space);
+        // The quote of a new book is fixed too, half a point under its body then.
+        assert_eq!(style(&root, "quote").font_size_pt, Design::preset("iyun").body_size - 0.5);
+    }
 }

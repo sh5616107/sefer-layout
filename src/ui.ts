@@ -136,6 +136,25 @@ export function confirmBox(text: string, ok = "אישור", cancel = "ביטול
   });
 }
 
+/** Asks for a short name in a small box; resolves to it, or to null when cancelled. */
+export function askName(title: string, placeholder: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    let done = false;
+    const m = modal(title, { width: 380, onClose: () => { if (!done) resolve(null); } });
+    const inp = h("input", { class: "field", dir: "rtl", placeholder, "aria-label": title }) as HTMLInputElement;
+    const ok = () => {
+      const v = inp.value.trim();
+      if (!v) return void inp.focus();
+      done = true;
+      m.close();
+      resolve(v);
+    };
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") ok(); });
+    m.body.append(inp, h("div", { class: "row end" }, h("button", { class: "pill", text: "ביטול", onclick: () => m.close() }), h("button", { class: "pill primary", text: "אישור", onclick: ok })));
+    setTimeout(() => inp.focus(), 0);
+  });
+}
+
 export function menu(anchor: HTMLElement, items: { label: string; hint?: string; onClick: () => void; disabled?: boolean; sep?: boolean }[]) {
   document.querySelectorAll(".menu").forEach((m) => m.remove());
   const r = anchor.getBoundingClientRect();
