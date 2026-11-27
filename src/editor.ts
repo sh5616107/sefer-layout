@@ -551,6 +551,7 @@ export class Editor {
             : { label: "מספר את הפסקה", disabled: ro, onClick: () => void this.numberPicked(true, [id]) }]
         : []),
       { label: "הוסף כאן מקובץ Word…", disabled: ro, onClick: () => void this.insertWord(undefined, id) },
+      { label: "חוצץ אחרי הפסקה (מדור חדש)", disabled: ro, onClick: () => { this.placeCaret(id, 0); void this.insertDivider(); } },
       { label: "", sep: true, onClick: () => {} },
       { label: "בחר פסקאות מכאן", hint: "Shift+לחיצה", onClick: () => this.pickRange(id, id) },
       { label: "בחר מכאן עד סוף החלק", onClick: () => this.pickAll(id) },

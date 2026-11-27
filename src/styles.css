@@ -451,7 +451,7 @@ body.readonly .float-top { display: none; }
 /* On screen the hairline strokes of a high-contrast serif fall between pixels
    and look broken. A constant 0.45px stroke (independent of zoom) keeps every
    stroke whole. The PDF is untouched. */
-.page .gp { stroke: #000; stroke-width: 0.45px; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.page .gp { stroke: inherit; stroke-width: 0.45px; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
 .grid .page .gp { stroke-width: 0.15px; }
 .page svg { shape-rendering: geometricPrecision; }
 

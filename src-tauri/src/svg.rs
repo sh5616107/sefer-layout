@@ -108,11 +108,16 @@ pub fn page_svg(page: &PageLayoutBox, fm: &FontManager, cache: &mut GlyphCache, 
                 // Bold asked for in a font without a bold face: strike the glyph
                 // twice, a little apart, as a thickened outline (the PDF strokes it).
                 let offsets: &[f32] = if g.fake_bold { &[-0.015, 0.015] } else { &[0.0] };
+                // Text in a color of its own (a faded name on a divider page).
+                let fill = match line.color_of(g).map(|c| c.to_css_rgb()) {
+                    Some(c) if c != "#000000" => format!(r#" fill="{c}" stroke="{c}""#),
+                    _ => String::new(),
+                };
                 for off in offsets {
                     let xx = x + off * size;
                     let _ = write!(
                         body,
-                        r##"<use href="#{}" transform="translate({xx:.3} {y:.3}) scale({s:.6} {:.6})"/>"##,
+                        r##"<use href="#{}"{fill} transform="translate({xx:.3} {y:.3}) scale({s:.6} {:.6})"/>"##,
                         glyph.id, -s
                     );
                 }
@@ -164,7 +169,7 @@ pub fn page_svg(page: &PageLayoutBox, fm: &FontManager, cache: &mut GlyphCache, 
     }
 
     format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}pt" height="{h}pt"><rect width="{w}" height="{h}" fill="#fff"/><defs>{defs}</defs>{pics}<g fill="#000">{body}</g></svg>"##
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}pt" height="{h}pt"><rect width="{w}" height="{h}" fill="#fff"/><defs>{defs}</defs>{pics}<g fill="#000" stroke="#000" stroke-width="0">{body}</g></svg>"##
     )
 }
 

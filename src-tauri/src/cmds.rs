@@ -4054,6 +4054,10 @@ mod toc_style_tests {
         let own = lines.iter().find(|l| l.paragraph_id == Some(ids[2])).expect("its own name");
         let other = lines.iter().find(|l| l.text.contains("בשר בחלב")).expect("another name");
         assert_ne!(colour(own), colour(other), "the other names are faded");
+        // The faded names are faded on screen too, not only in the PDF.
+        let svg = crate::svg::page_svg(page, &b.engine.font_manager, &mut crate::svg::GlyphCache::default(), &std::collections::HashMap::new());
+        let grey = other.colors.iter().map(|c| c.to_css_rgb()).find(|c| c != "#000000").expect("a grey");
+        assert!(svg.contains(&format!("fill=\"{grey}\"")), "{grey} in the page shown on screen");
         let seps = page.ornaments.iter().filter(|o| o.ornament_id == "divider-sep").count();
         assert_eq!(seps, 6, "a line between each two names");
         let frame = page.ornaments.first().expect("the gate");
