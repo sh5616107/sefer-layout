@@ -139,7 +139,7 @@ const TIP = {
   opening: "המילה שפותחת פסקה מודגשת, ואפשר גם להגדיל אותה ולהשאיר מתחתיה חלון ריק: השורות שמתחתיה מוזחות כדי לפנות לה מקום.",
   parNumbers: "מספר לפני כל פסקה בגוף הספר (א. ב. ג. או 1. 2. 3.). אפשר למספר את כל הפסקאות, או רק פסקאות שמסמנים בעורך.",
   parRestart: "מתי מספור הפסקאות חוזר להתחלה: בכל פרק, אחרי כל כותרת, או ברצף לאורך הספר. בתחילת כל חלק הוא מתחיל מחדש בכל מקרה.",
-  headLevels: "כל הכותרות שבספר: כותרת 1 (בדרך כלל שם הפרק), כותרות 2 עד 4, וסגנונות כותרת שהגיעו מוורד או שהוספת. החץ פותח את ההגדרות של כל כותרת. סגנון מוכן שלמעלה קובע את ארבע הרמות יחד.",
+  headLevels: "כל הכותרות שבספר: כותרת 1 (בדרך כלל שם הפרק), כותרות 2 עד 4, וסגנונות כותרת שהגיעו מוורד או שהוספת. החץ פותח את ההגדרות של כל כותרת. בתוך כל כותרת אפשר לבחור מראה מוכן, והוא משנה רק אותה.",
   headSpan: "בספר עם כמה טורים: הכותרת נפרשת מעל כל הטורים, והטקסט שאחריה ממשיך בטורים מתחתיה.",
   chapterSide: "בספרים רבים פרק חדש נפתח תמיד באותו צד של הפריסה. כשהפרק הקודם נגמר באותו צד, נוסף לפניו עמוד ריק.",
   noteRestart: "מתי מספור הערות השוליים חוזר להתחלה: בכל עמוד, בכל פרק, או ברצף לאורך הספר.",
@@ -811,23 +811,10 @@ function parNumberControls(b: HTMLElement) {
 // 4. headings
 function stepHeads(b: HTMLElement) {
   const d = D();
-  const styles: [string, string, Partial<Design>][] = [
-    ["מרכזי וגדול", "כותרת באמצע", { head_align: "center", head_sizes: [20, 15, 12.5, 11] }],
-    ["מימין", "פשוט ונקי", { head_align: "right", head_sizes: [17, 13.5, 12, 11] }],
-    ["קטן ושקט", "לספר צפוף", { head_align: "right", head_sizes: [14, 12, 11, 10] }],
-  ];
-  const grid = h("div", { class: "cards three" });
-  for (const [n, sub, patch] of styles) {
-    const sel = !d.head_aligns.some(Boolean) && d.head_align === patch.head_align && d.head_sizes[0] === (patch.head_sizes as number[])[0];
-    const vis = h("div", { class: "head-vis", style: { textAlign: patch.head_align === "center" ? "center" : "right", fontSize: `${(patch.head_sizes as number[])[0] * 0.7}px` } }, "פרק א׳");
-    // A preset sets every level alike: per-level choices are cleared.
-    grid.append(card(n, sub, sel, () => setD({ ...patch, head_aligns: [], head_fonts: [], head_bold: [] }, "סגנון כותרות", true), vis));
-  }
   const names = ["כותרת 1 (פרק)", "כותרת 2", "כותרת 3", "כותרת 4"];
   const extras = d.extra_heads ?? [];
   if (headOpen && !/^[0-3]$/.test(headOpen) && !extras.some((e) => e.id === headOpen)) headOpen = "";
   b.append(
-    grid,
     lbl("הכותרות בספר", TIP.headLevels),
     h("div", { class: "toc-lvls head-lvls" },
       ...[0, 1, 2, 3].map((k) => headRow(String(k), names[k], levelSummary(k), () => levelControls(k))),
@@ -846,6 +833,23 @@ function stepHeads(b: HTMLElement) {
 let headOpen = "";
 /** A heading being added: set up first, made only when confirmed. */
 let newHead: (HeadStyle & { level: number }) | null = null;
+
+/** Ready looks for one heading: its alignment, and its size by its level. */
+const HEAD_PRESETS: [string, string, string, number[]][] = [
+  ["מרכזי וגדול", "כותרת באמצע", "center", [20, 15, 12.5, 11]],
+  ["מימין", "פשוט ונקי", "right", [17, 13.5, 12, 11]],
+  ["קטן ושקט", "לספר צפוף", "right", [14, 12, 11, 10]],
+];
+/** The ready looks inside a heading's card: picking one sets only that heading. */
+function headPresets(i: number, align: string, size: number, pick: (align: string, size: number) => void): HTMLElement {
+  const grid = h("div", { class: "cards three head-presets" });
+  for (const [n, sub, al, sizes] of HEAD_PRESETS) {
+    const sel = align === al && size === sizes[i];
+    const vis = h("div", { class: "head-vis", style: { textAlign: al === "center" ? "center" : "right", fontSize: `${sizes[i] * 0.7}px` } }, i === 0 ? "פרק א׳" : "כותרת");
+    grid.append(card(n, sub, sel, () => pick(al, sizes[i]), vis));
+  }
+  return grid;
+}
 
 const ALIGNS: Record<string, string> = { right: "ימין", center: "מרכז", left: "שמאל" };
 function headSummary(font: string, size: number, align: string, bold: boolean): string {
@@ -909,7 +913,15 @@ function levelControls(i: number): HTMLElement {
     setD({ [key]: cur } as Partial<Design>, label);
     if (key === "head_sizes") refreshSummary();
   };
+  const pickPreset = (al: string, size: number) => {
+    const aligns = [0, 1, 2, 3].map((k) => atLevel(D().head_aligns, k, D().head_align));
+    aligns[i] = al;
+    const sizes = [...D().head_sizes];
+    sizes[i] = size;
+    setD({ head_aligns: aligns, head_sizes: sizes }, "סגנון כותרת", true);
+  };
   return h("div", { class: "head-level" },
+    headPresets(i, atLevel(d.head_aligns, i, d.head_align), d.head_sizes[i], pickPreset),
     fontSelect("גופן", atLevel(d.head_fonts, i, d.head_font), (v) => setAt("head_fonts", d.head_font, v, "גופן כותרת")),
     slider("גודל", 8, 40, 0.5, d.head_sizes[i], (v) => `${v} נק׳`, (v) => setNum("head_sizes", v, "גודל כותרת"), "נק׳"),
     h("div", { class: "lbl", text: "יישור" }),
@@ -957,6 +969,7 @@ function draftHead(): HeadStyle & { level: number } {
 function headStyleFields(e: HeadStyle, lvl: number, set: (patch: Partial<HeadStyle>, label: string, redraw?: boolean) => void): (HTMLElement | null)[] {
   const d = D();
   return [
+    headPresets(lvl - 1, e.align || d.head_align, e.size || d.head_sizes[lvl - 1], (align, size) => set({ align, size }, "סגנון כותרת", true)),
     lvl === 1 ? toggle("פותח פרק (עמוד חדש, עיטור פרק, כותרת עליונה)", e.chapter, (v) => set({ chapter: v }, "כותרת פותחת פרק", true)) : null,
     toggle("נכלל בתוכן העניינים ובכותרת העליונה", e.in_toc, (v) => set({ in_toc: v }, "כותרת בתוכן העניינים", true)),
     fontSelect("גופן", e.font || d.head_font, (v) => set({ font: v }, "גופן כותרת", true)),

@@ -672,3 +672,4 @@ body[data-mode="writing"] .w-center { background: var(--canvas); padding: 32px 1
 .head-new .toc-lvl-name { color: var(--accent); }
 .head-new-actions { gap: 10px; margin-top: 8px; }
 .head-add { margin-top: 6px; align-self: flex-start; }
+.head-lvls .head-presets { margin-bottom: 6px; }
