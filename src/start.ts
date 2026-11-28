@@ -265,7 +265,7 @@ export function newBookWizard(wordFirst = false, dropped: string[] = []) {
   // whether it goes into the table of contents.
   const headsTable = () => {
     const box = h("div", { class: "map heads-map" });
-    box.append(h("div", { class: "muted small", text: "סגנונות כותרת מהקובץ. כל סגנון נשמר בשמו, ואפשר לעצב אותו בנפרד בשלב ״כותרות״:" }));
+    box.append(h("div", { class: "muted small", text: "סגנונות כותרת מהקובץ. כל סגנון נשמר בשמו, ואפשר לעצב אותו בנפרד בשלב ״סגנונות״:" }));
     st.heads.forEach((hd) => {
       const lvl = h("select", { class: "field sel", "aria-label": `רמה עבור ${hd.name}` }) as HTMLSelectElement;
       for (const n of [1, 2, 3, 4]) lvl.append(h("option", { value: String(n), text: `רמה ${n}`, selected: hd.level === n }));
