@@ -198,6 +198,12 @@ pub struct Design {
     pub note_font: String,
 }
 
+/// A style the design makes for the pages it builds (title page, table of
+/// contents, running head, dividers), never one the text is written in.
+pub fn is_generated_style(id: &str) -> bool {
+    id.starts_with("toc-") || id.starts_with("cover-") || matches!(id, "header" | "part-title" | "divider" | "copyright")
+}
+
 /// A style of running text (not a heading). Every setting left empty, zero
 /// or `None` is taken from the body text whenever the book is laid out, so
 /// a change in the body reaches it.
@@ -981,10 +987,16 @@ impl Design {
         let base = self.base_styles();
         let body = base[0].clone();
         let known: std::collections::HashSet<&str> = base.iter().map(|s| s.id.as_str()).collect();
+        // A style the layout makes for a page of its own (a line of the table
+        // of contents of a heading style since removed) is not a text style;
+        // one taken in as such before is let go.
+        let before = self.text_styles.len();
+        self.text_styles.retain(|t| !is_generated_style(&t.id));
+        any |= self.text_styles.len() != before;
         let lost: Vec<TextStyle> = root
             .paragraph_styles
             .iter()
-            .filter(|s| !known.contains(s.id.as_str()) && s.id != "default-body" && crate::book::heading_depth(&s.id).is_none())
+            .filter(|s| !known.contains(s.id.as_str()) && s.id != "default-body" && !is_generated_style(&s.id) && crate::book::heading_depth(&s.id).is_none())
             .map(|s| TextStyle { word: s.id.starts_with("imp-"), ..TextStyle::differences(s, &body) })
             .collect();
         for t in lost {
@@ -1021,7 +1033,7 @@ impl Design {
         let base_ids: Vec<String> = base.iter().map(|s| s.id.clone()).collect();
         let mut styles = base;
         for s in root.paragraph_styles.drain(..) {
-            if !base_ids.contains(&s.id) && s.id != "default-body" {
+            if !base_ids.contains(&s.id) && s.id != "default-body" && !is_generated_style(&s.id) {
                 styles.push(s);
             }
         }
@@ -1099,6 +1111,18 @@ mod text_style_tests {
         assert_eq!(t.name, "תוספת");
         // A second opening changes nothing more.
         assert!(!d.adopt_text_styles(&root));
+
+        // A line style of the table of contents left from a heading style
+        // since removed is not a text style, and one taken in before goes.
+        let mut gone = d.base_styles()[0].clone();
+        gone.id = "toc-h2-old".into();
+        gone.name = "תוכן עניינים: ישן".into();
+        root.paragraph_styles.push(gone);
+        d.text_styles.push(TextStyle::plain("toc-h1-x", "תוכן עניינים: x"));
+        assert!(d.adopt_text_styles(&root));
+        assert!(d.text_styles.iter().all(|t| !t.id.starts_with("toc-")));
+        d.apply(&mut root);
+        assert!(!root.paragraph_styles.iter().any(|s| s.id == "toc-h2-old"));
     }
 
     /// What a text style leaves open follows the body; what it sets stays.
