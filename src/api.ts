@@ -70,6 +70,8 @@ export interface Design {
   toc_depth: number; toc_leader: string; toc_columns: number; profile: string;
   /** The words at the head of the table of contents ("": "תוכן העניינים") and their size (0: 20pt). */
   toc_title: string; toc_title_size: number;
+  /** Fonts of the table of contents: its lines ("": the body's) and its title ("": the headings'). */
+  toc_font: string; toc_title_font: string;
   /** How heading styles show in the table of contents, as the user set them. */
   toc_styles: TocStyle[];
   extra_heads: HeadStyle[];
