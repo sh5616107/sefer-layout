@@ -430,6 +430,7 @@ body.readonly .float-top { display: none; }
 .pf { display: flex; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); }
 .pf-mark { width: 18px; height: 18px; border-radius: 50%; text-align: center; font-size: 11px; line-height: 18px; color: #fff; flex-shrink: 0; }
 .pf.ok .pf-mark { background: var(--ok); } .pf.warn .pf-mark { background: #d9a441; } .pf.bad .pf-mark { background: var(--danger); }
+.pf.blocker { border: 2px solid var(--danger); border-radius: var(--radius); background: var(--danger-soft); color: var(--danger); font-weight: 700; padding: 6px 8px; margin-bottom: 6px; }
 .exp-status { margin-top: 14px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; } .lock-box { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .progress-bar { width: 220px; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
 .bar.indeterminate { width: 40%; height: 100%; background: var(--accent); animation: slide 1.1s infinite ease-in-out; }
