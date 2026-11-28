@@ -13,7 +13,7 @@ const STEPS: [string, string][] = [
   ["template", "עיצוב"],
   ["page", "עמוד"],
   ["running", "כותרת עליונה"],
-  ["fonts", "גופנים"],
+  ["fonts", "פסקאות"],
   ["heads", "סגנונות"],
   ["notes", "הערות"],
   ["cover", "שער"],
@@ -198,7 +198,7 @@ function stepSummary(id: string): string {
     case "running":
       return d.header_on ? "מופעלת" : "כבויה";
     case "fonts":
-      return `${d.body_font} · ${d.body_size} נק׳`;
+      return d.opening === "off" ? "מילה ראשונה רגילה" : "מילה ראשונה מודגשת";
     case "notes":
       return `${d.note_size} נק׳`;
     case "cover":
@@ -736,12 +736,8 @@ function bracketButtons() {
 }
 function stepFonts(b: HTMLElement) {
   const d = D();
+  // The fonts, sizes and spaces of the text are set in the styles step, under "גוף הטקסט".
   b.append(
-    fontSelect("גופן הטקסט", d.body_font, (v) => setD({ body_font: v }, "גופן", true)),
-    fontSelect("גופן הכותרות", d.head_font, (v) => setD({ head_font: v }, "גופן", true)),
-    ...bodySliders(),
-    h("div", { class: "lbl", text: "יישור" }),
-    segmented([["justify", "מיושר"], ["right", "לימין"]], d.align, (v) => setD({ align: v }, "יישור", true)),
     bracketButtons(),
     lbl("פרופיל עימוד", TIP.profile),
     segmented([["strict", "קפדני"], ["balanced", "מאוזן"], ["loose", "גמיש"]], d.profile, (v) => setD({ profile: v }, "פרופיל עימוד", true)),
@@ -1190,7 +1186,10 @@ function headStyleFields(e: HeadStyle, lvl: number, set: (patch: Partial<HeadSty
   return [
     headPresets(lvl - 1, e.align || d.head_align, e.size || d.head_sizes[lvl - 1], (align, size) => set({ align, size }, "סגנון כותרת", true)),
     lvl === 1 ? toggle("פותח פרק (עמוד חדש, עיטור פרק, כותרת עליונה)", e.chapter, (v) => set({ chapter: v }, "כותרת פותחת פרק", true)) : null,
-    toggle("נכלל בתוכן העניינים ובכותרת העליונה", e.in_toc, (v) => set({ in_toc: v }, "כותרת בתוכן העניינים", true)),
+    toggle("מופיע בכותרת העליונה", e.in_toc, (v) => {
+      pinToc(e.id);
+      set({ in_toc: v }, "כותרת בכותרת העליונה", true);
+    }),
     fontSelect("גופן", e.font || d.head_font, (v) => set({ font: v }, "גופן כותרת", true)),
     slider("גודל", 8, 40, 0.5, e.size || d.head_sizes[lvl - 1], (v) => `${v} נק׳`, (v) => set({ size: v }, "גודל כותרת"), "נק׳"),
     h("div", { class: "lbl", text: "יישור" }),
@@ -1200,6 +1199,16 @@ function headStyleFields(e: HeadStyle, lvl: number, set: (patch: Partial<HeadSty
     slider("רווח מתחת", 0, 40, 0.5, e.space_after, (v) => `${v} נק׳`, (v) => set({ space_after: v }, "רווח כותרת"), "נק׳"),
     toggle("לרוחב כל הטורים (טור אחד מעל הטקסט)", e.span, (v) => set({ span: v }, "כותרת לרוחב העמוד", true)),
   ];
+}
+
+/** Keeps a heading style's place in the table of contents as it is now. Its
+ *  default there follows the running-head switch, which the contents step, not
+ *  this one, decides. */
+function pinToc(id: string) {
+  const d = D();
+  if (!id || (d.toc_styles ?? []).some((t) => t.style === id)) return;
+  const now = (S.st?.toc_styles ?? []).find((t) => t.style === id);
+  if (now) d.toc_styles = [...(d.toc_styles ?? []), { ...now }];
 }
 
 /** The card of a heading being added, at the end of the list: its name, level
