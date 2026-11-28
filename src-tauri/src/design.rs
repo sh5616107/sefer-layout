@@ -153,6 +153,10 @@ pub struct Design {
     /// and their size in points (0: 20).
     pub toc_title: String,
     pub toc_title_size: f32,
+    /// Fonts of the table of contents: its lines ("": the body font) and the
+    /// words at its head ("": the headings font).
+    pub toc_font: String,
+    pub toc_title_font: String,
     /// How each heading style shows in the table of contents, by style id.
     /// A style with no entry here takes `TocStyle` defaults (see `toc_style`).
     pub toc_styles: Vec<TocStyle>,
@@ -530,6 +534,8 @@ impl Design {
             toc_leader: "dots".into(),
             toc_columns: 1,
             toc_title: String::new(),
+            toc_font: String::new(),
+            toc_title_font: String::new(),
             toc_title_size: 0.0,
             toc_styles: Vec::new(),
             profile: "balanced".into(),
@@ -794,7 +800,12 @@ impl Design {
             alignment: TextAlignment::Center,
             ..Default::default()
         });
-        styles.push(centered("toc-title", "כותרת תוכן העניינים", self.toc_title_size_pt(), true, 10.0, 16.0));
+        let mut toc_title = centered("toc-title", "כותרת תוכן העניינים", self.toc_title_size_pt(), true, 10.0, 16.0);
+        if !self.toc_title_font.is_empty() {
+            toc_title.font_family = self.toc_title_font.clone();
+        }
+        styles.push(toc_title);
+        let toc_font = if self.toc_font.is_empty() { self.body_font.clone() } else { self.toc_font.clone() };
         // One style per heading style for its lines in the table of contents.
         for id in self.head_style_ids() {
             let t = self.toc_style(&id);
@@ -804,7 +815,7 @@ impl Design {
             styles.push(ParagraphStyle {
                 id: format!("toc-{id}"),
                 name: format!("תוכן עניינים: {}", self.head_name(&id)),
-                font_family: self.body_font.clone(),
+                font_family: toc_font.clone(),
                 font_weight: Self::weight(t.bold),
                 font_size_pt: size,
                 line_height_pt: lead,
@@ -819,7 +830,7 @@ impl Design {
             styles.push(ParagraphStyle {
                 id: format!("toc-{}", i + 1),
                 name: format!("תוכן עניינים {}", i + 1),
-                font_family: self.body_font.clone(),
+                font_family: toc_font.clone(),
                 font_weight: Self::weight(*bold),
                 font_size_pt: self.body_size,
                 line_height_pt: self.leading,
@@ -957,6 +968,19 @@ impl Design {
             any = true;
         }
         any
+    }
+
+    /// Every font family the design names, for loading them.
+    pub fn families(&self) -> Vec<String> {
+        let mut v = vec![self.body_font.clone(), self.head_font.clone()];
+        v.extend(self.head_fonts.iter().cloned());
+        v.extend(self.extra_heads.iter().map(|e| e.font.clone()));
+        v.extend([self.header_font.clone(), self.note_font.clone(), self.quote.font.clone(), self.toc_font.clone(), self.toc_title_font.clone()]);
+        v.extend(self.text_styles.iter().map(|t| t.font.clone()));
+        v.retain(|f| !f.is_empty());
+        v.sort();
+        v.dedup();
+        v
     }
 
     pub fn text_style(&self, id: &str) -> Option<&TextStyle> {
@@ -1123,6 +1147,24 @@ mod text_style_tests {
         assert!(d.text_styles.iter().all(|t| !t.id.starts_with("toc-")));
         d.apply(&mut root);
         assert!(!root.paragraph_styles.iter().any(|s| s.id == "toc-h2-old"));
+    }
+
+    /// The table of contents takes the fonts chosen for it, else the body's
+    /// (its lines) and the headings' (its title).
+    #[test]
+    fn contents_fonts() {
+        let mut d = Design::preset("iyun");
+        d.head_font = "Noto Serif Hebrew".into();
+        let mut root = DocumentRoot::new("ספר");
+        d.apply(&mut root);
+        assert_eq!(style(&root, "toc-h1").font_family, d.body_font);
+        assert_eq!(style(&root, "toc-title").font_family, "Noto Serif Hebrew");
+        d.toc_font = "David Libre".into();
+        d.toc_title_font = "David Libre".into();
+        d.apply(&mut root);
+        assert_eq!(style(&root, "toc-h1").font_family, "David Libre");
+        assert_eq!(style(&root, "toc-title").font_family, "David Libre");
+        assert!(d.families().contains(&"David Libre".to_string()));
     }
 
     /// What a text style leaves open follows the body; what it sets stays.

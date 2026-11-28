@@ -916,11 +916,11 @@ function noteControls(): HTMLElement {
   );
 }
 
-/** A font list whose first choice is the body's font, left open (""). */
-function fontOrBody(label: string, value: string, onPick: (v: string) => void): HTMLElement {
-  const el = fontSelect(label, value || D().body_font, onPick);
+/** A font list whose first choice leaves it open (""): the body's font, or another named one. */
+function fontOrBody(label: string, value: string, onPick: (v: string) => void, same = "כמו גוף הטקסט", fallback = D().body_font): HTMLElement {
+  const el = fontSelect(label, value || fallback, onPick);
   const sel = el.querySelector("select") as HTMLSelectElement;
-  sel.prepend(h("option", { value: "", text: "כמו גוף הטקסט", selected: !value }));
+  sel.prepend(h("option", { value: "", text: same, selected: !value }));
   if (!value) sel.value = "";
   return el;
 }
@@ -1585,6 +1585,7 @@ function stepToc(b: HTMLElement) {
     }),
     lbl("מחבר בין כותרת למספר", TIP.tocLeader),
     segmented([["dots", "נקודות"], ["line", "קו"], ["none", "בלי"]], d.toc_leader, (v) => setD({ toc_leader: v }, "מחבר בתוכן", true)),
+    fontOrBody("גופן השורות", d.toc_font, (v) => setD({ toc_font: v }, "גופן תוכן העניינים", true)),
     tocTitle(),
     tocStyles(),
   );
@@ -1608,6 +1609,7 @@ function tocTitle(): HTMLElement {
     { class: "lib-slots" },
     h("div", { class: "lbl", text: "כותרת התוכן" }),
     title,
+    fontOrBody("גופן הכותרת", d.toc_title_font, (v) => setD({ toc_title_font: v }, "גופן כותרת התוכן", true), "כמו גופן הכותרות", d.head_font),
     slider("גודל", 10, 40, 0.5, d.toc_title_size || 20, (v) => `${v} נק׳`, (v) => setD({ toc_title_size: v }, "גודל כותרת התוכן"), "נק׳"),
     libSlot("עיטור מתחת לכותרת", "ornament", st.toc_orn, (img) => setOrn(img)),
     st.toc_orn ? toggle("גודל אוטומטי לפי צורת העיטור", auto, (v) => void setOrn(st.toc_orn, v ? 0 : 40)) : null,

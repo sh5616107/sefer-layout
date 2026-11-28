@@ -1659,10 +1659,8 @@ fn refresh_fonts(b: &mut Book, catalog: &[crate::fonts::FontEntry]) {
 pub fn set_design(design: Design, label: Option<String>, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
     let catalog = st.0.catalog.lock().unwrap().clone();
     with_book(&st, |b| {
-        let fonts_changed = b.meta.design.body_font != design.body_font
-            || b.meta.design.head_font != design.head_font
-            || b.meta.design.head_fonts != design.head_fonts
-            || b.meta.design.header_font != design.header_font;
+        // Any font the design names (the text styles' and the contents' too) is loaded.
+        let fonts_changed = b.meta.design.families() != design.families();
         let l = label.unwrap_or_else(|| "שינוי עיצוב".into());
         b.edit(&l, |_, meta| {
             meta.design = design;
