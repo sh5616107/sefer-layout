@@ -65,11 +65,17 @@ export async function openExport() {
       left.append(h("div", { class: "lbl", text: "גלישה" }), bleed, h("div", { class: "lbl", text: "סימני חיתוך" }), crop);
     }
     left.append(h("div", { class: "lbl", text: st.kind === "print" ? "בדיקה לפני דפוס" : "בדיקות (לידיעה בלבד)" }));
-    for (const c of p.report.checks) {
+    // What stops a print export comes first, bold and framed in red; then
+    // failed checks, then warnings, then what passed.
+    const blockRow = row(p.blocking ? "bad" : "ok", p.blocking ? `${p.blocking} שגיאות עימוד שלא אושרו: חוסמות ייצוא לדפוס` : "אין שגיאות עימוד שלא אושרו", p.blocking ? h("button", { class: "link small", text: "הצג", onclick: () => { m.close(); S.leftPanel = "errors"; emit("panel"); } }) : null);
+    if (p.blocking && st.kind === "print") blockRow.classList.add("blocker");
+    if (p.blocking) left.append(blockRow);
+    const rank = { Fail: 0, Warning: 1, Pass: 2 } as const;
+    for (const c of [...p.report.checks].sort((a, b) => rank[a.status] - rank[b.status])) {
       left.append(row(c.status === "Pass" ? "ok" : c.status === "Warning" ? "warn" : "bad", CHECK_NAMES[c.id] ?? c.title, c.status !== "Pass" ? h("button", { class: "link small", text: "פרטים", onclick: () => toast(c.details.join(" · ") || c.summary) }) : null));
     }
+    if (!p.blocking) left.append(blockRow);
     left.append(
-      row(p.blocking ? "bad" : "ok", p.blocking ? `${p.blocking} שגיאות עימוד שלא אושרו` : "אין שגיאות עימוד שלא אושרו", p.blocking ? h("button", { class: "link small", text: "הצג", onclick: () => { m.close(); S.leftPanel = "errors"; emit("panel"); } }) : null),
       row(p.waivers_active ? "warn" : "ok", p.waivers_active ? `${p.waivers_active} אישורים פעילים (${p.book_waivers} בהיקף חלק או ספר)` : "אין אישורים פעילים", p.waivers_active ? h("button", { class: "link small", text: "הצג", onclick: () => { m.close(); S.leftPanel = "errors"; emit("panel"); } }) : null),
     );
     left.append(

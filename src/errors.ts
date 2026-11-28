@@ -81,7 +81,9 @@ function draw() {
   if (group === "type") {
     const by = new Map<string, Diag[]>();
     for (const d of list) by.set(d.code, [...(by.get(d.code) ?? []), d]);
-    for (const [code, items] of by) {
+    // Groups that block print come first.
+    const blocks = (ds: Diag[]) => ds.some((d) => d.severity === "error" && d.status !== "waived");
+    for (const [code, items] of [...by].sort(([, a], [, b]) => Number(blocks(b)) - Number(blocks(a)))) {
       // A size to sort by (how far a line sticks out): the worst first.
       if (items.some((d) => d.size !== undefined)) items.sort((a, b) => (b.size ?? 0) - (a.size ?? 0) || a.page - b.page);
       const nFix = items.filter(fixable).length;
