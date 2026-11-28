@@ -673,3 +673,17 @@ body[data-mode="writing"] .w-center { background: var(--canvas); padding: 32px 1
 .head-new-actions { gap: 10px; margin-top: 8px; }
 .head-add { margin-top: 6px; align-self: flex-start; }
 .head-lvls .head-presets { margin-bottom: 6px; }
+
+/* Headings found by their look in a Word file with no heading styles. */
+.auto-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 12px; }
+.auto-bar > span:first-child { flex: 1 1 200px; }
+.auto-list { display: flex; flex-direction: column; gap: 2px; max-height: 60vh; overflow-y: auto; margin: 8px 0; }
+.auto-group { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.auto-group > .ellipsis { flex: 1 1 auto; }
+.auto-line { display: flex; align-items: center; gap: 8px; padding-inline-start: 12px; }
+.auto-text { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "Frank Ruhl Libre", "David Libre", serif; }
+.auto-text.lv1 { font-size: 18px; font-weight: 700; }
+.auto-text.lv2 { font-size: 16px; font-weight: 700; }
+.auto-text.lv3 { font-size: 14px; font-weight: 700; }
+.auto-text.lv4 { font-size: 13px; font-weight: 700; }
+.auto-text.lv0 { font-size: 13px; color: var(--muted); }

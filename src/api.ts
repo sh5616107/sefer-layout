@@ -146,7 +146,11 @@ export interface DocxPreview {
   /** The Word file's own heading styles, and what the import makes of each. */
   heads: ImpHead[];
 }
-export interface ImpHead { name: string; level: number; chapter: boolean; in_toc: boolean; count: number }
+/** A heading style of the Word file, or (`auto`) a group of lines that look
+ * like headings by their size and weight alone. An automatic group's level 0
+ * is "not a heading"; each of its lines can have a level of its own. */
+export interface ImpHead { name: string; level: number; chapter: boolean; in_toc: boolean; count: number; auto?: boolean; lines?: AutoLine[] }
+export interface AutoLine { text: string; level: number | null }
 
 export async function call<T = void>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   try {

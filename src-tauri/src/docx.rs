@@ -23,6 +23,8 @@ pub struct Run {
     bold: bool,
     italic: bool,
     underline: bool,
+    /// The run's own font size, in half points (Word's `w:szCs`, else `w:sz`).
+    size: Option<u16>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -33,6 +35,8 @@ struct RawPara {
     notes: Vec<(usize, String)>,
     section_break: bool,
     bold_all: bool,
+    /// The paragraph's own alignment is centered (`None`: as its style).
+    center: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +65,25 @@ pub struct ImpHead {
     pub in_toc: bool,
     #[serde(default)]
     pub count: usize,
+    /// Not a style of the file: a group of lines that look like headings by
+    /// their size, weight and alignment alone (written by hand that way).
+    /// Its level 0 is "not a heading"; its lines go in as the plain heading
+    /// of their level.
+    #[serde(default)]
+    pub auto: bool,
+    /// The lines of an automatic group, each with its own level when the
+    /// user set one.
+    #[serde(default)]
+    pub lines: Vec<AutoLine>,
+}
+
+/// One line of an automatic group. `level`: `None` follows the group, 0 is
+/// "not a heading".
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct AutoLine {
+    pub text: String,
+    #[serde(default)]
+    pub level: Option<u8>,
 }
 
 #[derive(Clone, Debug)]
@@ -120,23 +143,85 @@ fn read_entry(z: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Option<Stri
     Some(s)
 }
 
+#[derive(Default)]
 struct StyleDef {
     name: String,
     outline: Option<u8>,
     based_on: Option<String>,
+    size: Option<u16>,
+    center: Option<bool>,
+    bold: Option<bool>,
 }
 
-fn parse_styles(xml: &str) -> HashMap<String, StyleDef> {
+/// The paragraph styles by id, the default paragraph style's id, and the
+/// document's default font size (half points).
+struct Styles {
+    defs: HashMap<String, StyleDef>,
+    default_id: Option<String>,
+    default_size: Option<u16>,
+}
+
+impl Styles {
+    /// A property of a style, or of the styles it is based on.
+    fn get<T>(&self, id: &str, f: impl Fn(&StyleDef) -> Option<T>) -> Option<T> {
+        let mut cur = if id.is_empty() { self.default_id.clone() } else { Some(id.to_string()) };
+        for _ in 0..8 {
+            let d = self.defs.get(cur.as_deref()?)?;
+            if let Some(v) = f(d) {
+                return Some(v);
+            }
+            cur = d.based_on.clone();
+        }
+        None
+    }
+}
+
+fn on(e: &quick_xml::events::BytesStart) -> bool {
+    !matches!(attr(e, b"w:val").as_deref(), Some("0") | Some("false") | Some("none"))
+}
+
+fn parse_styles(xml: &str) -> Styles {
     let mut m = HashMap::new();
+    let mut default_id = None;
+    let mut default_size = None;
+    let mut in_defaults = false;
     let mut r = Reader::from_str(xml);
     let mut cur: Option<(String, StyleDef)> = None;
     loop {
         match r.read_event() {
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => match e.name().as_ref() {
+                b"w:docDefaults" => in_defaults = true,
+                b"w:sz" | b"w:szCs" if in_defaults => {
+                    if let Some(v) = attr(&e, b"w:val").and_then(|v| v.parse().ok()) {
+                        if e.name().as_ref() == b"w:szCs" || default_size.is_none() {
+                            default_size = Some(v);
+                        }
+                    }
+                }
+                b"w:sz" | b"w:szCs" => {
+                    if let (Some((_, d)), Some(v)) = (cur.as_mut(), attr(&e, b"w:val").and_then(|v| v.parse().ok())) {
+                        if e.name().as_ref() == b"w:szCs" || d.size.is_none() {
+                            d.size = Some(v);
+                        }
+                    }
+                }
+                b"w:jc" => {
+                    if let Some((_, d)) = cur.as_mut() {
+                        d.center = Some(attr(&e, b"w:val").as_deref() == Some("center"));
+                    }
+                }
+                b"w:b" | b"w:bCs" => {
+                    if let Some((_, d)) = cur.as_mut() {
+                        d.bold = Some(on(&e));
+                    }
+                }
                 b"w:style" => {
                     if attr(&e, b"w:type").as_deref() == Some("paragraph") {
                         if let Some(id) = attr(&e, b"w:styleId") {
-                            cur = Some((id, StyleDef { name: String::new(), outline: None, based_on: None }));
+                            if matches!(attr(&e, b"w:default").as_deref(), Some("1") | Some("true")) {
+                                default_id = Some(id.clone());
+                            }
+                            cur = Some((id, StyleDef::default()));
                         }
                     }
                 }
@@ -162,11 +247,12 @@ fn parse_styles(xml: &str) -> HashMap<String, StyleDef> {
                     m.insert(id, d);
                 }
             }
+            Ok(Event::End(e)) if e.name().as_ref() == b"w:docDefaults" => in_defaults = false,
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
     }
-    m
+    Styles { defs: m, default_id, default_size }
 }
 
 fn parse_footnotes(xml: &str) -> HashMap<String, String> {
@@ -270,7 +356,9 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
     })?;
     let doc_xml = read_entry(&mut z, "word/document.xml")
         .ok_or("הקובץ פגום או לא נתמך. נסה לשמור אותו מחדש כ-docx ב-Word, או לייבא רק את הטקסט.")?;
-    let styles = read_entry(&mut z, "word/styles.xml").map(|x| parse_styles(&x)).unwrap_or_default();
+    let styles = read_entry(&mut z, "word/styles.xml")
+        .map(|x| parse_styles(&x))
+        .unwrap_or(Styles { defs: HashMap::new(), default_id: None, default_size: None });
     let notes_map = read_entry(&mut z, "word/footnotes.xml").map(|x| parse_footnotes(&x)).unwrap_or_default();
 
     let mut report = Vec::new();
@@ -279,29 +367,13 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
     // Resolve roles and merge runs.
     let mut custom: Vec<String> = Vec::new();
     let mut paras: Vec<(ImpPara, bool)> = Vec::new();
+    let mut looks: Vec<Option<Look>> = Vec::new();
     let mut footnotes = 0usize;
-    for rp in raws {
-        let def = styles.get(&rp.style_id);
-        let mut outline = rp.outline.or_else(|| def.and_then(|d| d.outline));
-        if outline.is_none() {
-            // Walk the inheritance chain for an outline level.
-            let mut cur = def.and_then(|d| d.based_on.clone());
-            let mut guard = 0;
-            while let Some(id) = cur {
-                guard += 1;
-                if guard > 6 {
-                    break;
-                }
-                let Some(d) = styles.get(&id) else { break };
-                if d.outline.is_some() {
-                    outline = d.outline;
-                    break;
-                }
-                cur = d.based_on.clone();
-            }
-        }
-        let name = def.map(|d| d.name.clone()).unwrap_or_default();
-        let (role, known) = role_of(&name, outline);
+    let resolved: Vec<(String, String, bool)> = raws.iter().map(|rp| style_role(rp, &styles)).collect();
+    // Whether the file marks its headings with styles at all.
+    let styled_heads = resolved.iter().zip(&raws).any(|((_, role, _), rp)| role.starts_with('h') && rp.runs.iter().any(|r| !r.text.trim().is_empty()));
+    for (rp, (name, role, known)) in raws.into_iter().zip(resolved) {
+        looks.push(look_of(&rp, &styles));
         // A style of the user's own that is a heading by its outline level
         // (its own, or one inherited from "heading 1" and the like) keeps
         // its name.
@@ -336,8 +408,10 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
             None
         };
         let mut role = role;
-        // A short line that is bold from start to end reads as a heading.
-        if role == "body" && style_name.is_none() && rp.bold_all && keep > 0 && keep <= 60 && !t.ends_with('.') && !t.ends_with(':') {
+        // A short line that is bold from start to end reads as a heading
+        // (a file whose headings are styles; in one with none, the lines that
+        // look like headings are found below, all together).
+        if role == "body" && style_name.is_none() && styled_heads && rp.bold_all && keep > 0 && keep <= 60 && !t.ends_with('.') && !t.ends_with(':') {
             role = "h2".into();
             report.push(ReportLine { kind: "changed".into(), text: format!("שורה מודגשת קצרה סומנה ככותרת: {}", t.chars().take(30).collect::<String>()) });
         }
@@ -347,7 +421,24 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
         ));
     }
 
-    let heads = suggest_heads(&paras, choices);
+    let mut heads = suggest_heads(&paras, choices);
+    // A file with no heading styles at all: its headings were most likely
+    // written by hand, in a larger or bold font. Find them by their look.
+    if !styled_heads {
+        heads.extend(detect_heads(&mut paras, &looks, choices));
+        custom = Vec::new();
+        for (p, _) in &paras {
+            if let Some(n) = &p.style_name {
+                if !custom.contains(n) {
+                    custom.push(n.clone());
+                }
+            }
+        }
+        let n_auto: usize = heads.iter().filter(|h| h.auto).map(|h| h.lines.iter().filter(|l| l.level.unwrap_or(h.level) > 0).count()).sum();
+        if n_auto > 0 {
+            report.push(ReportLine { kind: "changed".into(), text: format!("{n_auto} שורות זוהו ככותרות לפי גודל הגופן, ההדגשה והמיקום") });
+        }
+    }
     for (p, _) in paras.iter_mut() {
         if let Some(h) = p.head.as_ref().and_then(|n| heads.iter().find(|h| &h.name == n)) {
             p.role = format!("h{}", h.level.clamp(1, 4));
@@ -388,13 +479,13 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
     if footnotes > 0 {
         report.insert(1, ReportLine { kind: "kept".into(), text: format!("{footnotes} הערות שוליים נקראו מהקובץ") });
     }
-    if !heads.is_empty() {
+    if heads.iter().any(|h| !h.auto) {
         report.push(ReportLine {
             kind: "kept".into(),
             text: format!(
                 "{} סגנונות כותרת נשמרו בשמם: {}",
-                heads.len(),
-                heads.iter().map(|h| format!("{} (רמה {})", h.name, h.level)).collect::<Vec<_>>().join(", ")
+                heads.iter().filter(|h| !h.auto).count(),
+                heads.iter().filter(|h| !h.auto).map(|h| format!("{} (רמה {})", h.name, h.level)).collect::<Vec<_>>().join(", ")
             ),
         });
     }
@@ -405,6 +496,148 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
         });
     }
     Ok(Imported { chapters, report, footnotes, words, custom_styles: custom, heads })
+}
+
+/// A paragraph's style name, the role it gives, and whether it is a style
+/// Word knows (not one of the user's own).
+fn style_role(rp: &RawPara, styles: &Styles) -> (String, String, bool) {
+    let def = styles.defs.get(&rp.style_id);
+    // The outline level: the paragraph's own, else its style's or one it is
+    // based on.
+    let outline = rp.outline.or_else(|| styles.get(&rp.style_id, |d| d.outline).filter(|_| def.is_some()));
+    let name = def.map(|d| d.name.clone()).unwrap_or_default();
+    let (role, known) = role_of(&name, outline);
+    (name, role, known)
+}
+
+/// How a paragraph looks: its font size (half points, the one most of its
+/// letters have), whether it is bold throughout, and whether it is centered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Look {
+    size: u16,
+    bold: bool,
+    center: bool,
+}
+
+fn look_of(rp: &RawPara, styles: &Styles) -> Option<Look> {
+    let base = styles.get(&rp.style_id, |d| d.size).or(styles.default_size).unwrap_or(20);
+    let mut by: Vec<(u16, usize)> = Vec::new();
+    for r in &rp.runs {
+        let n = r.text.chars().filter(|c| !c.is_whitespace()).count();
+        if n == 0 {
+            continue;
+        }
+        let sz = r.size.unwrap_or(base);
+        match by.iter_mut().find(|x| x.0 == sz) {
+            Some(x) => x.1 += n,
+            None => by.push((sz, n)),
+        }
+    }
+    let size = by.iter().max_by_key(|x| x.1)?.0;
+    let bold = rp.bold_all || styles.get(&rp.style_id, |d| d.bold).unwrap_or(false);
+    let center = rp.center.or_else(|| styles.get(&rp.style_id, |d| d.center)).unwrap_or(false);
+    Some(Look { size, bold, center })
+}
+
+/// The longest line, in words, that can pass for a heading.
+const AUTO_WORDS: usize = 12;
+
+/// The name of an automatic group: its size in points, bold, centered.
+fn auto_name(l: &Look, body: u16) -> String {
+    let mut parts = vec![if l.size >= body + 2 {
+        let pt = f32::from(l.size) / 2.0;
+        if pt.fract() == 0.0 { format!("גודל {pt:.0}") } else { format!("גודל {pt:.1}") }
+    } else {
+        "גודל רגיל".to_string()
+    }];
+    if l.bold {
+        parts.push("מודגש".into());
+    }
+    if l.center {
+        parts.push("ממורכז".into());
+    }
+    parts.join(", ")
+}
+
+/// In a file with no heading styles: the short lines that stand out from the
+/// running text (larger, or bold throughout), grouped by how they look. The
+/// largest size is suggested as level 1, the next as level 2, and so on;
+/// lines bold in the body's size come after them. `choices` are the
+/// preview's answers, for each group and for single lines in it. The lines
+/// taken as headings get the plain heading role of their level.
+fn detect_heads(paras: &mut [(ImpPara, bool)], looks: &[Option<Look>], choices: Option<&[ImpHead]>) -> Vec<ImpHead> {
+    // The body's size: the one most of the text is set in.
+    let mut by: Vec<(u16, usize)> = Vec::new();
+    for ((p, _), l) in paras.iter().zip(looks) {
+        if let (Some(l), true) = (l, p.role == "body") {
+            let n = p.text.chars().count();
+            match by.iter_mut().find(|x| x.0 == l.size) {
+                Some(x) => x.1 += n,
+                None => by.push((l.size, n)),
+            }
+        }
+    }
+    let Some(body) = by.iter().max_by_key(|x| x.1).map(|x| x.0) else { return Vec::new() };
+    let mut groups: Vec<(ImpHead, u16)> = Vec::new();
+    let mut members: Vec<(usize, usize)> = Vec::new(); // (paragraph, group)
+    for (i, ((p, _), l)) in paras.iter().zip(looks).enumerate() {
+        let Some(l) = l else { continue };
+        if p.role != "body" || p.head.is_some() {
+            continue;
+        }
+        let t = p.text.trim();
+        let bigger = l.size >= body + 2;
+        let short = t.split_whitespace().count() <= AUTO_WORDS && t.chars().count() <= 90;
+        let ends = t.ends_with('.') || t.ends_with(':') || t.ends_with(',') || t.ends_with(';');
+        if !(bigger || l.bold) || !short || ends || !t.chars().any(char::is_alphabetic) {
+            continue;
+        }
+        let name = auto_name(l, body);
+        let g = match groups.iter().position(|g| g.0.name == name) {
+            Some(g) => g,
+            None => {
+                groups.push((
+                    ImpHead { name, level: 0, chapter: false, in_toc: true, count: 0, auto: true, lines: Vec::new() },
+                    if bigger { l.size } else { 0 },
+                ));
+                groups.len() - 1
+            }
+        };
+        groups[g].0.count += 1;
+        groups[g].0.lines.push(AutoLine { text: t.to_string(), level: None });
+        members.push((i, g));
+    }
+    // Suggested levels: by size, largest first.
+    let mut sizes: Vec<u16> = groups.iter().map(|g| g.1).filter(|s| *s > 0).collect();
+    sizes.sort_unstable_by(|a, b| b.cmp(a));
+    sizes.dedup();
+    for (g, size) in groups.iter_mut() {
+        g.level = match sizes.iter().position(|s| s == size) {
+            Some(i) => (i + 1).min(4) as u8,
+            None => (sizes.len() + 1).clamp(2, 4) as u8,
+        };
+        if let Some(c) = choices.and_then(|c| c.iter().find(|c| c.auto && c.name == g.name)) {
+            g.level = c.level.min(4);
+            for l in g.lines.iter_mut() {
+                if let Some(cl) = c.lines.iter().find(|cl| cl.text == l.text) {
+                    l.level = cl.level.map(|v| v.min(4));
+                }
+            }
+        }
+        g.chapter = g.level == 1;
+        g.in_toc = g.level > 0;
+    }
+    for (k, &(i, g)) in members.iter().enumerate() {
+        let grp = &groups[g].0;
+        let nth = members[..k].iter().filter(|m| m.1 == g).count();
+        let level = grp.lines[nth].level.unwrap_or(grp.level);
+        if level > 0 {
+            let p = &mut paras[i].0;
+            p.role = format!("h{level}");
+            p.style_name = None;
+        }
+    }
+    groups.into_iter().map(|g| g.0).collect()
 }
 
 /// The heading styles of the user's own in the order they first appear, with
@@ -429,6 +662,8 @@ fn suggest_heads(paras: &[(ImpPara, bool)], choices: Option<&[ImpHead]>) -> Vec<
                     chapter: false,
                     in_toc: true,
                     count: 1,
+                    auto: false,
+                    lines: Vec::new(),
                 }),
             }
             if prev_l1 {
@@ -443,7 +678,7 @@ fn suggest_heads(paras: &[(ImpPara, bool)], choices: Option<&[ImpHead]>) -> Vec<
             h.chapter = !sub;
             h.in_toc = !sub;
         }
-        if let Some(c) = choices.and_then(|c| c.iter().find(|c| c.name == h.name)) {
+        if let Some(c) = choices.and_then(|c| c.iter().find(|c| !c.auto && c.name == h.name)) {
             h.level = c.level.clamp(1, 4);
             h.chapter = c.chapter;
             h.in_toc = c.in_toc;
@@ -518,6 +753,18 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
                             c.style_id = attr(e, b"w:val").unwrap_or_default();
                         }
                     }
+                    b"w:jc" if in_ppr && !in_rpr => {
+                        if let Some(c) = cur.as_mut() {
+                            c.center = Some(attr(e, b"w:val").as_deref() == Some("center"));
+                        }
+                    }
+                    b"w:sz" | b"w:szCs" if in_rpr && !in_ppr => {
+                        if let Some(v) = attr(e, b"w:val").and_then(|v| v.parse().ok()) {
+                            if e.name().as_ref() == b"w:szCs" || run.size.is_none() {
+                                run.size = Some(v);
+                            }
+                        }
+                    }
                     b"w:outlineLvl" if in_ppr => {
                         if let Some(c) = cur.as_mut() {
                             c.outline = attr(e, b"w:val").and_then(|v| v.parse().ok());
@@ -530,7 +777,7 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
                     }
                     b"w:r" => run = Run::default(),
                     b"w:rPr" => in_rpr = true,
-                    b"w:b" if in_rpr => run.bold = attr(e, b"w:val").as_deref() != Some("0") && attr(e, b"w:val").as_deref() != Some("false"),
+                    b"w:b" | b"w:bCs" if in_rpr => run.bold = on(e),
                     b"w:i" if in_rpr => run.italic = attr(e, b"w:val").as_deref() != Some("0") && attr(e, b"w:val").as_deref() != Some("false"),
                     b"w:u" if in_rpr => run.underline = attr(e, b"w:val").as_deref() != Some("none"),
                     b"w:t" => in_t = true,
@@ -629,7 +876,7 @@ fn slug(name: &str) -> String {
 /// the book already has by that name is used as it is, so its look stays.
 fn add_styles(root: &mut DocumentRoot, meta: &mut UiMeta, imp: &Imported, reuse: bool) -> HashMap<String, String> {
     let mut head_ids: HashMap<String, String> = HashMap::new();
-    for h in &imp.heads {
+    for h in imp.heads.iter().filter(|h| !h.auto) {
         if reuse {
             if let Some(e) = meta.design.extra_heads.iter().find(|e| e.name == h.name) {
                 head_ids.insert(h.name.clone(), e.id.clone());
@@ -848,8 +1095,11 @@ pub fn import_many(paths: &[std::path::PathBuf], choices: Option<&[ImpHead]>) ->
             }
         }
         for h in imp.heads {
-            match all.heads.iter_mut().find(|x| x.name == h.name) {
-                Some(x) => x.count += h.count,
+            match all.heads.iter_mut().find(|x| x.name == h.name && x.auto == h.auto) {
+                Some(x) => {
+                    x.count += h.count;
+                    x.lines.extend(h.lines);
+                }
                 None => all.heads.push(h),
             }
         }
@@ -864,13 +1114,13 @@ pub fn import_many(paths: &[std::path::PathBuf], choices: Option<&[ImpHead]>) ->
     if all.footnotes > 0 {
         all.report.push(ReportLine { kind: "kept".into(), text: format!("{} הערות שוליים נקראו מהקבצים", all.footnotes) });
     }
-    if !all.heads.is_empty() {
+    if all.heads.iter().any(|h| !h.auto) {
         all.report.push(ReportLine {
             kind: "kept".into(),
             text: format!(
                 "{} סגנונות כותרת נשמרו בשמם: {}",
-                all.heads.len(),
-                all.heads.iter().map(|h| format!("{} (רמה {})", h.name, h.level)).collect::<Vec<_>>().join(", ")
+                all.heads.iter().filter(|h| !h.auto).count(),
+                all.heads.iter().filter(|h| !h.auto).map(|h| format!("{} (רמה {})", h.name, h.level)).collect::<Vec<_>>().join(", ")
             ),
         });
     }
@@ -1071,8 +1321,8 @@ mod tests {
         assert_eq!(
             imp.heads,
             vec![
-                ImpHead { name: "כותרת חבורה".into(), level: 1, chapter: true, in_toc: true, count: 2 },
-                ImpHead { name: "שם הכותב".into(), level: 1, chapter: false, in_toc: false, count: 2 },
+                ImpHead { name: "כותרת חבורה".into(), level: 1, chapter: true, in_toc: true, count: 2, auto: false, lines: vec![] },
+                ImpHead { name: "שם הכותב".into(), level: 1, chapter: false, in_toc: false, count: 2, auto: false, lines: vec![] },
             ],
             "the author's name under each title is a subtitle, not a chapter"
         );
@@ -1128,13 +1378,13 @@ mod tests {
         assert_eq!(d.extra_heads.len(), 2);
 
         // The preview's choices win: the author's name as a level-2 heading in the contents.
-        let mine = [ImpHead { name: "שם הכותב".into(), level: 2, chapter: false, in_toc: true, count: 0 }];
+        let mine = [ImpHead { name: "שם הכותב".into(), level: 2, chapter: false, in_toc: true, count: 0, auto: false, lines: vec![] }];
         let imp = import(&path, Some(&mine)).unwrap();
         let auth = imp.heads.iter().find(|h| h.name == "שם הכותב").unwrap();
         assert_eq!((auth.level, auth.chapter, auth.in_toc), (2, false, true));
         assert_eq!(imp.chapters.len(), 2);
         // ...or a chapter of its own.
-        let mine = [ImpHead { name: "שם הכותב".into(), level: 1, chapter: true, in_toc: true, count: 0 }];
+        let mine = [ImpHead { name: "שם הכותב".into(), level: 1, chapter: true, in_toc: true, count: 0, auto: false, lines: vec![] }];
         assert_eq!(import(&path, Some(&mine)).unwrap().chapters.len(), 4);
     }
 
@@ -1186,6 +1436,95 @@ mod tests {
         z.write_all(fns.as_bytes()).unwrap();
         z.finish().unwrap();
         path
+    }
+
+    /// A Word file whose headings are only bigger or bold text: (size in half
+    /// points, bold, centered, text). The body is 12 points (sz 24), set in
+    /// the document defaults.
+    fn hand_docx(name: &str, paras: &[(u16, bool, bool, &str)]) -> std::path::PathBuf {
+        let styles = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/><w:szCs w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="a"><w:name w:val="Normal"/></w:style>
+</w:styles>"#;
+        let mut body = String::new();
+        for &(sz, b, c, text) in paras {
+            let ppr = if c { r#"<w:pPr><w:jc w:val="center"/><w:rPr><w:b/></w:rPr></w:pPr>"# } else { "" };
+            let mut rpr = String::new();
+            if b {
+                rpr += "<w:b/><w:bCs/>";
+            }
+            if sz != 24 {
+                rpr += &format!(r#"<w:sz w:val="{sz}"/><w:szCs w:val="{sz}"/>"#);
+            }
+            body += &format!("<w:p>{ppr}<w:r><w:rPr>{rpr}</w:rPr><w:t>{text}</w:t></w:r></w:p>");
+        }
+        let doc = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+        );
+        let dir = std::env::temp_dir().join(format!("keter-docx-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{name}.docx"));
+        let f = std::fs::File::create(&path).unwrap();
+        let mut z = zip::ZipWriter::new(f);
+        let o = zip::write::SimpleFileOptions::default();
+        z.start_file("word/styles.xml", o).unwrap();
+        z.write_all(styles.as_bytes()).unwrap();
+        z.start_file("word/document.xml", o).unwrap();
+        z.write_all(doc.as_bytes()).unwrap();
+        z.finish().unwrap();
+        path
+    }
+
+    fn hand_sample() -> std::path::PathBuf {
+        let long = "טקסט רגיל של גוף הספר, ארוך דיו כדי להיות הגודל הנפוץ בקובץ כולו ולא כותרת בשום אופן.";
+        hand_docx(
+            "hand",
+            &[
+                (36, true, true, "פרק ראשון"),
+                (28, true, false, "סעיף א"),
+                (24, false, false, long),
+                (24, true, false, "הערה חשובה"),
+                (24, false, false, long),
+                (24, true, false, "שורה מודגשת שמסתיימת בנקודה."),
+                (36, true, true, "פרק שני"),
+                (28, true, false, "סעיף ב"),
+                (24, false, false, long),
+                (36, false, false, &format!("{long} {long}")),
+            ],
+        )
+    }
+
+    #[test]
+    fn headings_written_by_hand_are_found_by_their_look() {
+        let imp = import(&hand_sample(), None).unwrap();
+        let auto: Vec<_> = imp.heads.iter().filter(|h| h.auto).map(|h| (h.name.as_str(), h.level, h.count)).collect();
+        assert_eq!(auto, [("גודל 18, מודגש, ממורכז", 1, 2), ("גודל 14, מודגש", 2, 2), ("גודל רגיל, מודגש", 3, 1)]);
+        assert_eq!(imp.chapters.len(), 2, "a level 1 heading opens a chapter");
+        assert_eq!(imp.chapters[0].title, "פרק ראשון");
+        let roles: Vec<_> = imp.chapters[0].paras.iter().map(|p| p.role.as_str()).collect();
+        assert_eq!(roles, ["h1", "h2", "body", "h3", "body", "body"]);
+        // A long paragraph in a big font is not a heading.
+        assert_eq!(imp.chapters[1].paras.last().unwrap().role, "body");
+        assert!(imp.custom_styles.is_empty());
+
+        // The preview's answers: a group, and one line on its own.
+        let mut choices = imp.heads.clone();
+        choices[2].level = 0;
+        choices[1].lines[1].level = Some(3);
+        let imp = import(&hand_sample(), Some(&choices)).unwrap();
+        let roles: Vec<_> = imp.chapters.iter().flat_map(|c| c.paras.iter()).map(|p| p.role.as_str()).collect();
+        assert_eq!(roles, ["h1", "h2", "body", "body", "body", "body", "h1", "h3", "body", "body"]);
+
+        // In the book they are the plain heading styles, not styles of their own.
+        let b = new_book_from(Some(imp));
+        assert!(b.meta.design.extra_heads.is_empty());
+    }
+
+    #[test]
+    fn a_file_with_heading_styles_is_not_guessed_at() {
+        let imp = import(&sample_docx(), None).unwrap();
+        assert!(imp.heads.iter().all(|h| !h.auto));
     }
 
     fn new_book_from(imp: Option<Imported>) -> crate::book::Book {

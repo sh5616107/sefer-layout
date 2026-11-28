@@ -1,6 +1,7 @@
 import { call, DocxPreview, ImpHead, Recent } from "./api";
 import { S } from "./state";
 import { $, fmtDate, h, kindNames, modal, toast, confirmBox, uniqueSvg } from "./ui";
+import { tip } from "./help";
 
 export interface StartHooks {
   onOpened: () => Promise<void>;
@@ -256,7 +257,7 @@ export function newBookWizard(wordFirst = false, dropped: string[] = []) {
       });
       const rep = h("div", { class: "report" });
       for (const r of p.report) rep.append(h("div", { class: "rep " + r.kind }, h("span", { class: "dot" }), r.text));
-      srcBody.append(...(p.heads.length ? [headsTable()] : []), tbl, h("div", { class: "strong small", text: "מה נשמר" }), rep);
+      srcBody.append(...(autoHeads().length ? [autoBar()] : []), ...(p.heads.some((x) => !x.auto) ? [headsTable()] : []), tbl, h("div", { class: "strong small", text: "מה נשמר" }), rep);
     }
   };
 
@@ -266,7 +267,7 @@ export function newBookWizard(wordFirst = false, dropped: string[] = []) {
   const headsTable = () => {
     const box = h("div", { class: "map heads-map" });
     box.append(h("div", { class: "muted small", text: "סגנונות כותרת מהקובץ. כל סגנון נשמר בשמו, ואפשר לעצב אותו בנפרד בשלב ״סגנונות״:" }));
-    st.heads.forEach((hd) => {
+    st.heads.filter((x) => !x.auto).forEach((hd) => {
       const lvl = h("select", { class: "field sel", "aria-label": `רמה עבור ${hd.name}` }) as HTMLSelectElement;
       for (const n of [1, 2, 3, 4]) lvl.append(h("option", { value: String(n), text: `רמה ${n}`, selected: hd.level === n }));
       lvl.addEventListener("change", () => {
@@ -291,6 +292,69 @@ export function newBookWizard(wordFirst = false, dropped: string[] = []) {
     });
     return box;
   };
+  // A file with no heading styles: lines that look like headings (a larger or
+  // bold font) were found. They go in as headings unless the user says
+  // otherwise, in a screen of its own (a well made file never shows it).
+  const autoHeads = () => st.heads.filter((x) => x.auto);
+  const lineLevel = (g: ImpHead, l: { level: number | null }) => l.level ?? g.level;
+  const autoCount = () => autoHeads().reduce((n, g) => n + (g.lines ?? []).filter((l) => lineLevel(g, l) > 0).length, 0);
+  const autoBar = () =>
+    h("div", { class: "auto-bar" },
+      h("span", { text: `נמצאו ${autoCount()} שורות שנראות ככותרות, והן ייכנסו ככותרות.` }),
+      tip("בקובץ אין סגנונות כותרת, ולכן התוכנה זיהתה כותרות לפי גודל הגופן, ההדגשה והאורך הקצר של השורה. הגודל הגדול ביותר נעשה כותרת רמה 1 ופותח פרק, הבא אחריו רמה 2, וכן הלאה. אפשר לבדוק ולתקן כל קבוצה וכל שורה."),
+      h("button", { class: "pill", text: "בדוק ותקן…", onclick: openAutoHeads }),
+    );
+  const levelSelect = (cur: number, label: string, follow: string | null, set: (v: number | null) => void) => {
+    const sel = h("select", { class: "field sel", "aria-label": label }) as HTMLSelectElement;
+    if (follow !== null) sel.append(h("option", { value: "", text: follow, selected: cur < 0 }));
+    for (const n of [1, 2, 3, 4]) sel.append(h("option", { value: String(n), text: `רמה ${n}`, selected: cur === n }));
+    sel.append(h("option", { value: "0", text: "לא כותרת", selected: cur === 0 }));
+    sel.addEventListener("change", () => set(sel.value === "" ? null : Number(sel.value)));
+    return sel;
+  };
+  const openAutoHeads = () => {
+    const am = modal("כותרות שזוהו בקובץ", { width: 640, onClose: () => drawSource() });
+    const summary = h("div", { class: "muted small" });
+    const list = h("div", { class: "auto-list" });
+    const render = () => {
+      const top = list.scrollTop;
+      const n = st.preview?.chapters.length ?? 0;
+      summary.textContent = `${autoCount()} שורות ייכנסו ככותרות. הקובץ יתחלק ל־${n} ${n === 1 ? "פרק" : "פרקים"}.`;
+      list.replaceChildren();
+      for (const g of autoHeads()) {
+        list.append(
+          h("div", { class: "auto-group" },
+            h("span", { class: "strong ellipsis", text: g.name }),
+            h("span", { class: "muted small", text: `${g.count} שורות` }),
+            levelSelect(g.level, `רמה עבור ${g.name}`, null, (v) => change(() => (g.level = v ?? 0))),
+          ),
+        );
+        for (const l of g.lines ?? []) {
+          const lv = lineLevel(g, l);
+          list.append(
+            h("div", { class: "auto-line" },
+              h("span", { class: `auto-text lv${lv}`, dir: "auto", text: l.text, title: l.text }),
+              levelSelect(l.level ?? -1, `רמה עבור ${l.text}`, "כמו הקבוצה", (v) => change(() => (l.level = v))),
+            ),
+          );
+        }
+      }
+      list.scrollTop = top;
+    };
+    // Every answer reads the file again, so the split into parts follows it.
+    const change = async (set: () => void) => {
+      set();
+      await reloadPreview();
+      render();
+    };
+    am.body.append(
+      summary,
+      list,
+      h("div", { class: "row end" }, h("button", { class: "pill primary", text: "סיום", onclick: () => am.close() })),
+    );
+    render();
+  };
+
   // A choice above can change how the file splits into parts: read it again.
   const reloadPreview = async () => {
     if (!st.files.length) {
