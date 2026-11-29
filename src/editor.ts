@@ -12,6 +12,18 @@ import { tip } from "./help";
 const chars = (s: string) => Array.from(s);
 const clen = (s: string) => chars(s).length;
 
+/** A line break inside a paragraph (Shift+Enter, or a manual line break from
+ * Word). The paragraph stays one paragraph: one heading, one TOC entry. */
+export const LINE_BREAK = "\u2028";
+
+/** Puts text into an element, a line break as <br>. */
+function appendPiece(el: Node, piece: string) {
+  piece.split(LINE_BREAK).forEach((t, i) => {
+    if (i > 0) el.appendChild(document.createElement("br"));
+    if (t) el.appendChild(document.createTextNode(t));
+  });
+}
+
 export function renderText(el: HTMLElement, text: string, spans: Span[]) {
   el.replaceChildren();
   const cs = chars(text);
@@ -30,7 +42,8 @@ export function renderText(el: HTMLElement, text: string, spans: Span[]) {
     const italic = cover.some((s) => s.italic);
     const underline = cover.some((s) => s.underline);
     const style = cover.find((s) => s.cstyle)?.cstyle ?? null;
-    let node: Node = document.createTextNode(piece);
+    let node: Node = document.createDocumentFragment();
+    appendPiece(node, piece);
     if (style?.startsWith("fn:")) {
       // A footnote reference: shown as its number, kept as one character.
       el.append(h("span", { class: "fn-ref", dataset: { cs: style }, contentEditable: "false" }, "\uE000"));
@@ -42,17 +55,22 @@ export function renderText(el: HTMLElement, text: string, spans: Span[]) {
     if (bold) node = h("b", null, node);
     el.append(node);
   }
-  if (!cs.length) el.append(document.createElement("br"));
+  // An empty paragraph, or one that ends in a line break, needs a last <br>
+  // for the caret to have a line to stand on.
+  if (!cs.length || cs[cs.length - 1] === LINE_BREAK) el.append(document.createElement("br"));
 }
 
 interface Flags { bold: boolean; italic: boolean; underline: boolean; cs: string | null }
 
-export function readText(el: Node): { text: string; spans: Span[] } {
+/** The text and character formats of an editable block. A <br> is a line
+ * break inside the paragraph; the ones at the end are only there for the
+ * caret and are dropped, unless `keepTrailing` (to count a caret offset). */
+export function readText(el: Node, keepTrailing = false): { text: string; spans: Span[] } {
   let text = "";
   const spans: Span[] = [];
   const walk = (n: Node, f: Flags) => {
-    if (n.nodeType === Node.TEXT_NODE) {
-      const t = (n.textContent ?? "").replace(/[\r\n]+/g, " ");
+    if (n.nodeType === Node.TEXT_NODE || (n.nodeType === Node.ELEMENT_NODE && (n as HTMLElement).tagName === "BR")) {
+      const t = n.nodeType === Node.TEXT_NODE ? (n.textContent ?? "").replace(/[\r\n]+/g, " ") : LINE_BREAK;
       if (!t) return;
       const start = clen(text);
       text += t;
@@ -68,7 +86,6 @@ export function readText(el: Node): { text: string; spans: Span[] } {
     if (n.nodeType !== Node.ELEMENT_NODE) return;
     const e = n as HTMLElement;
     const tag = e.tagName;
-    if (tag === "BR") return;
     const nf = { ...f };
     if (tag === "B" || tag === "STRONG" || e.style.fontWeight === "bold" || Number(e.style.fontWeight) >= 600) nf.bold = true;
     if (tag === "I" || tag === "EM" || e.style.fontStyle === "italic") nf.italic = true;
@@ -77,6 +94,12 @@ export function readText(el: Node): { text: string; spans: Span[] } {
     e.childNodes.forEach((c) => walk(c, nf));
   };
   el.childNodes.forEach((c) => walk(c, { bold: false, italic: false, underline: false, cs: null }));
+  if (!keepTrailing && text.endsWith(LINE_BREAK)) {
+    text = text.replace(/\u2028+$/, "");
+    const n = clen(text);
+    for (const s of spans) s.end = Math.min(s.end, n);
+    return { text, spans: spans.filter((s) => s.end > s.start) };
+  }
   return { text, spans };
 }
 
@@ -99,6 +122,14 @@ function splitAt(block: HTMLElement, node: Node, offset: number) {
   return { left: read(before), right: read(after) };
 }
 
+/** Types text at the caret, its line breaks as line breaks. */
+export function insertWithBreaks(t: string) {
+  t.split(LINE_BREAK).forEach((piece, i) => {
+    if (i > 0) document.execCommand("insertLineBreak");
+    if (piece) document.execCommand("insertText", false, piece);
+  });
+}
+
 export function caretOffsetIn(block: HTMLElement): number {
   const sel = getSelection();
   if (!sel || !sel.rangeCount) return 0;
@@ -108,7 +139,7 @@ export function caretOffsetIn(block: HTMLElement): number {
   pre.setEnd(r.startContainer, r.startOffset);
   const holder = document.createElement("div");
   holder.append(pre.cloneContents());
-  return clen(readText(holder).text);
+  return clen(readText(holder, true).text);
 }
 
 export function setCaret(block: HTMLElement, at: number | "end" | "start") {
@@ -134,6 +165,13 @@ export function setCaret(block: HTMLElement, at: number | "end" | "start") {
           r.collapse(true);
           placed = true;
         } else left -= len;
+      } else if ((n as HTMLElement).tagName === "BR") {
+        // A line break counts as one character.
+        if (left === 0) {
+          r.setStartBefore(n);
+          r.collapse(true);
+          placed = true;
+        } else left -= 1;
       } else n.childNodes.forEach(walk);
     };
     walk(block);
@@ -1231,7 +1269,13 @@ export class Editor {
       }
       return; // other shortcuts (undo, save, palette) are global
     }
-    if (e.key === "Enter") {
+    if (e.key === "Enter" && e.shiftKey) {
+      // A line break inside the paragraph: a long heading stays one heading.
+      e.preventDefault();
+      document.execCommand("insertLineBreak");
+      this.dirty.set(blk.dataset.id!, blk);
+      this.flushTimer();
+    } else if (e.key === "Enter") {
       e.preventDefault();
       await this.split(blk, text);
     } else if (e.key === "Backspace" && this.atEdge(text, "start") && blk.previousElementSibling) {
@@ -1370,10 +1414,16 @@ export class Editor {
   private async onPaste(e: ClipboardEvent, blk: HTMLElement, text: HTMLElement) {
     e.preventDefault();
     const raw = e.clipboardData?.getData("text/plain") ?? "";
-    const clean = raw.replace(/\r\n?/g, "\n").split("\n").map((l) => l.replace(/\s+$/g, "")).filter((l) => l.trim() !== "");
+    // A manual line break (Word copies it as \v) stays a line break inside the paragraph.
+    const clean = raw
+      .replace(/\r\n?/g, "\n")
+      .replace(/[\v\u2028]/g, LINE_BREAK)
+      .split("\n")
+      .map((l) => l.replace(/[^\S\u2028]+$/g, "").replace(/^\u2028+|\u2028+$/g, ""))
+      .filter((l) => l.trim() !== "");
     if (!clean.length) return;
     if (clean.length === 1) {
-      document.execCommand("insertText", false, clean[0]);
+      insertWithBreaks(clean[0]);
       return;
     }
     const sel = getSelection();

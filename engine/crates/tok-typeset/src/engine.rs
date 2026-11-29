@@ -104,6 +104,10 @@ pub struct TypesettingEngine {
     pub paragraph_cache: std::sync::RwLock<crate::layout_cache::ParagraphLayoutCache>,
 }
 
+/// A line break inside a paragraph (Shift+Enter in the editor, a manual line
+/// break in Word). The paragraph stays one paragraph.
+pub const LINE_BREAK: char = '\u{2028}';
+
 /// Whitespace that separates words. No-break spaces stay inside words.
 fn is_break_space(c: char) -> bool {
     c.is_whitespace() && !matches!(c, '\u{00A0}' | '\u{2007}' | '\u{202F}')
@@ -803,7 +807,24 @@ impl TypesettingEngine {
         let mut word_start: Option<usize> = None;
         let mut gap_offset: Option<usize> = None;
 
-        let mut push_word = |start: usize, end: usize, gap: Option<usize>| {
+        let mut push_word = |start: usize, end: usize, gap: Option<usize>, break_before: bool| {
+            if break_before {
+                items.push(LayoutItem::Penalty {
+                    width: 0.0,
+                    penalty: KnuthPlassBreaker::FORCED_BREAK_PENALTY,
+                    flagged: false,
+                });
+                meta.push(ItemMeta {
+                    level: u8::from(is_rtl),
+                    font: space_font,
+                    offset: start as u32,
+                    font_size,
+                    color_index: 0,
+                    underline: false,
+                    italic: false,
+                    font_weight: base_weight,
+                });
+            }
             if let Some(gap) = gap {
                 let gap_span = span_idx_at(gap).and_then(|idx| paragraph.spans.get(idx));
                 let gap_color = gap_span
@@ -976,10 +997,24 @@ impl TypesettingEngine {
             }
         };
 
+        // A line break inside the paragraph (U+2028): a forced break with no
+        // glue around it. One at the start or the end is ignored.
+        let mut soft_breaks: Vec<usize> = Vec::new();
+        let mut words: Vec<(usize, usize, Option<usize>)> = Vec::new();
         for (i, c) in text.char_indices() {
-            if is_break_space(c) {
+            if c == LINE_BREAK {
                 if let Some(start) = word_start.take() {
-                    push_word(start, i, gap_offset.take());
+                    words.push((start, i, gap_offset.take()));
+                }
+                gap_offset = None;
+                let has_before = !words.is_empty();
+                let has_after = !text[i + c.len_utf8()..].trim().is_empty();
+                if has_before && has_after {
+                    soft_breaks.push(words.len());
+                }
+            } else if is_break_space(c) {
+                if let Some(start) = word_start.take() {
+                    words.push((start, i, gap_offset.take()));
                     gap_offset = Some(i);
                 }
             } else if word_start.is_none() {
@@ -987,7 +1022,10 @@ impl TypesettingEngine {
             }
         }
         if let Some(start) = word_start {
-            push_word(start, text.len(), gap_offset);
+            words.push((start, text.len(), gap_offset));
+        }
+        for (n, &(start, end, gap)) in words.iter().enumerate() {
+            push_word(start, end, gap, soft_breaks.contains(&n));
         }
 
         // Forced break at end of paragraph
@@ -1019,6 +1057,12 @@ impl TypesettingEngine {
 
         for (idx, span) in spans.into_iter().enumerate() {
             let is_last = idx + 1 == total_lines;
+            // A line that ends at a line break inside the paragraph is set
+            // like a last line: not stretched to the full measure.
+            let ends_at_break = !is_last
+                && span.end > span.start
+                && matches!(items[span.end - 1], LayoutItem::Penalty { penalty, .. } if penalty <= KnuthPlassBreaker::FORCED_BREAK_PENALTY);
+            let is_last = is_last || ends_at_break;
             let logical: Vec<(u8, usize)> = (span.start..span.end)
                 .filter(|&i| !matches!(items[i], LayoutItem::Penalty { .. }))
                 .map(|i| (meta[i].level, i))
@@ -4132,6 +4176,23 @@ mod tests {
             }
             assert!(expected <= frame.rect.height + 1e-3);
         }
+    }
+
+    /// A line break inside a paragraph (Shift+Enter) starts a new line, and
+    /// the line before it is not stretched to the measure.
+    #[test]
+    fn line_break_inside_paragraph_starts_a_new_line() {
+        let lines = engine().typeset_paragraph(&para("אב גד \u{2028} הו זח"), 300.0, 12.0, 16.0);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "אב גד");
+        assert_eq!(lines[1].text, "הו זח");
+        assert!(lines[0].width < 150.0, "line before a break was stretched: {}", lines[0].width);
+        // At the start or the end of the paragraph it adds no line.
+        let lines = engine().typeset_paragraph(&para("\u{2028}אב גד\u{2028}"), 300.0, 12.0, 16.0);
+        assert_eq!(lines.len(), 1);
+        // Two in a row are one break.
+        let lines = engine().typeset_paragraph(&para("אב\u{2028}\u{2028}גד"), 300.0, 12.0, 16.0);
+        assert_eq!(lines.len(), 2);
     }
 
     /// Regression: words of an RTL paragraph were laid out left to right.

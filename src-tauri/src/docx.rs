@@ -464,7 +464,7 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
             if let Some(c) = cur.take() {
                 chapters.push(c);
             }
-            let title = if opens_here { p.text.clone() } else { format!("קטע {}", chapters.len() + 1) };
+            let title = if opens_here { crate::layout::one_line(&p.text) } else { format!("קטע {}", chapters.len() + 1) };
             cur = Some(ImpChapter { kind: suggest_kind(&title), title, paras: Vec::new() });
         }
         pending_break = sect_break;
@@ -782,11 +782,12 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
                     b"w:u" if in_rpr => run.underline = attr(e, b"w:val").as_deref() != Some("none"),
                     b"w:t" => in_t = true,
                     b"w:tab" => run.text.push(' '),
-                    b"w:br" => {
-                        if attr(e, b"w:type").as_deref() != Some("page") {
-                            run.text.push(' ');
-                        }
-                    }
+                    // A manual line break stays a line break inside the paragraph.
+                    b"w:br" | b"w:cr" => match attr(e, b"w:type").as_deref() {
+                        Some("page") => {}
+                        Some("column") => run.text.push(' '),
+                        _ => run.text.push(tok_typeset::engine::LINE_BREAK),
+                    },
                     b"w:footnoteReference" => {
                         if let (Some(c), Some(id)) = (cur.as_mut(), attr(e, b"w:id")) {
                             let pos: usize = c.runs.iter().map(|r| r.text.chars().count()).sum::<usize>() + run.text.chars().count();
@@ -1519,6 +1520,18 @@ mod tests {
         // In the book they are the plain heading styles, not styles of their own.
         let b = new_book_from(Some(imp));
         assert!(b.meta.design.extra_heads.is_empty());
+    }
+
+    /// A manual line break in Word stays a line break inside the paragraph,
+    /// and a page break is not a line break.
+    #[test]
+    fn a_manual_line_break_stays_inside_the_paragraph() {
+        let xml = r#"<w:document><w:body><w:p><w:r><w:t>כותרת ארוכה</w:t><w:br/><w:t>המשך</w:t></w:r></w:p><w:p><w:r><w:t>א</w:t><w:br w:type="page"/><w:t>ב</w:t></w:r></w:p></w:body></w:document>"#;
+        let mut report = Vec::new();
+        let raws = parse_document(xml, &HashMap::new(), &mut report);
+        let texts: Vec<String> = raws.iter().map(|p| p.runs.iter().map(|r| r.text.as_str()).collect()).collect();
+        assert_eq!(texts, ["כותרת ארוכה\u{2028}המשך", "אב"]);
+        assert_eq!(crate::layout::one_line("כותרת ארוכה\u{2028}המשך"), "כותרת ארוכה המשך");
     }
 
     #[test]

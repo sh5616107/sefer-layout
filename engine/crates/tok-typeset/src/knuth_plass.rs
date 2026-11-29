@@ -925,8 +925,8 @@ impl<'a> BreakContext<'a> {
                 }
 
                 let r = if delta > 0.0 {
-                    if is_last {
-                        0.0 // fill glue at the end of the paragraph
+                    if is_last || forced {
+                        0.0 // fill glue at the end of the paragraph, and before a line break in it
                     } else if stretch > 0.0 {
                         delta / stretch
                     } else {

@@ -251,7 +251,7 @@ fn collect_headings(doc: &DocumentRoot, meta: &UiMeta) -> Vec<HeadingRef> {
                     id: p.id.to_string(),
                     part_id: sec.id.to_string(),
                     depth,
-                    text: p.text.trim().to_string(),
+                    text: one_line(&p.text),
                     page: 0,
                     style: p.style_id.clone(),
                     toc,
@@ -1172,6 +1172,12 @@ fn settle_drop_caps(pages: &mut [PageLayoutBox], window_lines: usize) {
 /// A footnote reference in the text is one private-use character carrying a
 /// span with the character style `fn:<footnote id>`.
 pub const FN_MARK: char = '\u{E000}';
+
+/// A paragraph's text on one line: a line break inside it (Shift+Enter) read
+/// as a space, for a TOC entry, a running head or a heading in a list.
+pub fn one_line(text: &str) -> String {
+    text.trim().split(tok_typeset::engine::LINE_BREAK).map(str::trim).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ")
+}
 
 pub fn fn_marker_label(design: &Design, n: usize) -> String {
     fn_marker_text(design, n)
