@@ -1416,6 +1416,7 @@ impl ContinuousColumnPaginator {
             let mut build: Option<BodyBuild> = None;
             let mut fn_slice_opt: Option<crate::footnote_paginator::FootnotePageSlice> = None;
             let mut used_fn_h = 0.0f32;
+            let mut settled = false;
             for _ in 0..6 {
                 let main_budget_h = if guess > 0.0 {
                     (area.height - guess - sep).max(18.0)
@@ -1455,9 +1456,76 @@ impl ContinuousColumnPaginator {
                 fn_slice_opt = slice;
                 used_fn_h = used;
                 if fits {
+                    settled = true;
                     break;
                 }
                 guess = used;
+            }
+            // The space kept for footnotes can push their references to the
+            // next page and leave the band (nearly) empty: a page with a large
+            // gap at its bottom. Then give the body back as much height as it
+            // can take while every footnote referenced on the page still
+            // starts on it; a long footnote continues on the next page.
+            let reserved = if guess > 0.0 { guess + sep } else { 0.0 };
+            let band_used = if used_fn_h > 0.0 { used_fn_h + sep } else { 0.0 };
+            if !settled || reserved - band_used > 4.0 {
+                let floor = (area.height - reserved).max(18.0);
+                let cap = area.height * config.footnote_config.max_height_ratio.max(0.0);
+                // The body built with `budget`, and its footnotes, when every
+                // footnote referenced in it starts on the page.
+                let try_budget = |budget: f32| {
+                    let body = Self::build_body(&items, cursor, area, budget, config, page_idx, current_page_num);
+                    let elig = fn_rem
+                        .iter()
+                        .zip(fn_anchor.iter())
+                        .take_while(|(_, a)| **a < body.end.max(cursor + 1))
+                        .count();
+                    if elig == 0 {
+                        return Some((body, None, 0.0));
+                    }
+                    let band = (area.height - budget - sep).min(cap);
+                    if band <= 0.0 {
+                        return None;
+                    }
+                    let sl = DynamicFootnotePaginator::slice_for_allocated_band(&fn_rem[..elig], band, &config.footnote_config);
+                    let used = sl
+                        .actual_height_pt
+                        .max(sl.placed_lines.last().map(|l| l.baseline_y).unwrap_or(0.0));
+                    // The first line of the last footnote referenced here.
+                    let last_pid = fn_rem[elig - 1].paragraph_id;
+                    let last_start = fn_rem[..elig]
+                        .iter()
+                        .rposition(|l| l.paragraph_id != last_pid)
+                        .map_or(0, |i| i + 1);
+                    // It shows at least two of its lines here (all, when shorter).
+                    let need = (config.footnote_config.orphan_control.max(1) as usize).min(elig - last_start);
+                    (used <= band + 0.01 && sl.lines_consumed >= last_start + need).then_some((body, Some(sl), used))
+                };
+                // The largest budget that works, searched between the height
+                // the loop above settled on and the whole page.
+                let mut best = if settled { None } else { try_budget(floor) };
+                let (mut lo, mut hi) = (floor, area.height);
+                if let Some(r) = try_budget(hi) {
+                    best = Some(r);
+                } else {
+                    while hi - lo > 2.0 {
+                        let mid = (lo + hi) / 2.0;
+                        match try_budget(mid) {
+                            Some(r) => {
+                                best = Some(r);
+                                lo = mid;
+                            }
+                            None => hi = mid,
+                        }
+                    }
+                }
+                if let Some((body, sl, used)) = best {
+                    if !settled || body.end > build.as_ref().map_or(0, |b| b.end) {
+                        build = Some(body);
+                        fn_slice_opt = sl;
+                        used_fn_h = used;
+                    }
+                }
             }
             let body = build.expect("page built at least once");
             let fn_frame_opt = fn_slice_opt.map(|sl| {
@@ -1708,5 +1776,33 @@ mod tests {
         let rule = pages[0].column_rules[0];
         assert!(rule.1 >= pages[0].frames[1].rect.y - 0.1);
         assert!(rule.3 <= pages[0].frames[3].rect.y + 0.1);
+    }
+
+    #[test]
+    fn space_kept_for_a_long_footnote_does_not_empty_the_page() {
+        // A long footnote referenced near the bottom of the page: keeping its
+        // band moves the reference to the next page, and the page used to be
+        // left with an empty band at its bottom.
+        let area = PhysicalRect::new(40.0, 40.0, 300.0, 200.0);
+        let before = make_para(0, 16, 10.0);
+        let anchor = make_para(1, 1, 10.0);
+        let after = make_para(2, 30, 10.0);
+        let anchor_pid = anchor.paragraph_id.unwrap();
+        let fn_pid = NodeId::new();
+        let fn_lines: Vec<LineBox> = (0..20).map(|i| make_line(i, fn_pid, 10.0, "הערה ארוכה")).collect();
+        let mut cfg = ColumnFlowConfig { column_count: 1, ..Default::default() };
+        cfg.footnote_anchors.insert(fn_pid, (anchor_pid, 0));
+        let pages = ContinuousColumnPaginator::paginate_section(&[before, anchor, after], &fn_lines, &cfg, |_| area);
+        let first = &pages[0];
+        let body_lines: usize = first.frames.iter().filter(|f| f.flow_id != "notes").map(|f| f.lines.len()).sum();
+        let notes = first.frames.iter().find(|f| f.flow_id == "notes").expect("the footnote starts on the page of its reference");
+        assert!(body_lines >= 17, "the reference stays on the first page, got {body_lines} body lines");
+        assert!(notes.lines.len() >= 2 && notes.lines.len() < 20, "the footnote continues on the next page: {} body, {} note lines, {} pages", body_lines, notes.lines.len(), pages.len());
+        let used = body_lines as f32 * 10.0 + notes.rect.height;
+        assert!(used >= 180.0, "the page is (nearly) full, used {used} of 200");
+        let body_bottom = first.frames.iter().filter(|f| f.flow_id != "notes").map(|f| f.rect.y + f.lines.len() as f32 * 10.0).fold(0.0f32, f32::max);
+        assert!(body_bottom <= notes.rect.y + 0.01, "body and footnotes do not overlap");
+        let total_notes: usize = pages.iter().flat_map(|p| &p.frames).filter(|f| f.flow_id == "notes").map(|f| f.lines.len()).sum();
+        assert_eq!(total_notes, 20);
     }
 }
