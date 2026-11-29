@@ -25,6 +25,33 @@ pub struct Run {
     underline: bool,
     /// The run's own font size, in half points (Word's `w:szCs`, else `w:sz`).
     size: Option<u16>,
+    /// Word's two sets of bold and italic: `w:b`/`w:i` for Latin letters,
+    /// `w:bCs`/`w:iCs` for Hebrew ("complex script"). Read while parsing;
+    /// `bold` and `italic` are settled from them when the run ends.
+    b: Option<bool>,
+    b_cs: Option<bool>,
+    i: Option<bool>,
+    i_cs: Option<bool>,
+    /// The run is marked right to left (`w:rtl`) or complex script (`w:cs`).
+    rtl: bool,
+}
+
+/// Hebrew (or another right to left script): Word shows such letters with the
+/// complex script properties, `w:bCs` and `w:iCs`.
+fn is_rtl_char(c: char) -> bool {
+    matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}')
+}
+
+impl Run {
+    /// Settle bold and italic the way Word shows them: a Hebrew run is bold
+    /// only by `w:bCs`, so `<w:b/>` alone (which Word writes for Latin
+    /// letters) leaves Hebrew text regular.
+    fn settle(&mut self) {
+        let cs = self.rtl || self.text.chars().any(is_rtl_char);
+        let (b, i) = if cs { (self.b_cs, self.i_cs) } else { (self.b, self.i) };
+        self.bold = b.unwrap_or(false);
+        self.italic = i.unwrap_or(false);
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -150,7 +177,9 @@ struct StyleDef {
     based_on: Option<String>,
     size: Option<u16>,
     center: Option<bool>,
+    /// `w:b` (Latin letters) and `w:bCs` (Hebrew).
     bold: Option<bool>,
+    bold_cs: Option<bool>,
 }
 
 /// The paragraph styles by id, the default paragraph style's id, and the
@@ -210,9 +239,14 @@ fn parse_styles(xml: &str) -> Styles {
                         d.center = Some(attr(&e, b"w:val").as_deref() == Some("center"));
                     }
                 }
-                b"w:b" | b"w:bCs" => {
+                b"w:b" => {
                     if let Some((_, d)) = cur.as_mut() {
                         d.bold = Some(on(&e));
+                    }
+                }
+                b"w:bCs" => {
+                    if let Some((_, d)) = cur.as_mut() {
+                        d.bold_cs = Some(on(&e));
                     }
                 }
                 b"w:style" => {
@@ -534,7 +568,10 @@ fn look_of(rp: &RawPara, styles: &Styles) -> Option<Look> {
         }
     }
     let size = by.iter().max_by_key(|x| x.1)?.0;
-    let bold = rp.bold_all || styles.get(&rp.style_id, |d| d.bold).unwrap_or(false);
+    // A Hebrew paragraph is bold by its style's `w:bCs`, a Latin one by `w:b`.
+    let hebrew = rp.runs.iter().any(|r| r.text.chars().any(is_rtl_char));
+    let style_bold = if hebrew { styles.get(&rp.style_id, |d| d.bold_cs) } else { styles.get(&rp.style_id, |d| d.bold) };
+    let bold = rp.bold_all || style_bold.unwrap_or(false);
     let center = rp.center.or_else(|| styles.get(&rp.style_id, |d| d.center)).unwrap_or(false);
     Some(Look { size, bold, center })
 }
@@ -777,8 +814,11 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
                     }
                     b"w:r" => run = Run::default(),
                     b"w:rPr" => in_rpr = true,
-                    b"w:b" | b"w:bCs" if in_rpr => run.bold = on(e),
-                    b"w:i" if in_rpr => run.italic = attr(e, b"w:val").as_deref() != Some("0") && attr(e, b"w:val").as_deref() != Some("false"),
+                    b"w:b" if in_rpr => run.b = Some(on(e)),
+                    b"w:bCs" if in_rpr => run.b_cs = Some(on(e)),
+                    b"w:i" if in_rpr => run.i = Some(on(e)),
+                    b"w:iCs" if in_rpr => run.i_cs = Some(on(e)),
+                    b"w:rtl" | b"w:cs" if in_rpr && !in_ppr => run.rtl = on(e),
                     b"w:u" if in_rpr => run.underline = attr(e, b"w:val").as_deref() != Some("none"),
                     b"w:t" => in_t = true,
                     b"w:tab" => run.text.push(' '),
@@ -816,6 +856,7 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
                 b"w:r" => {
                     if let Some(c) = cur.as_mut() {
                         if !run.text.is_empty() {
+                            run.settle();
                             c.runs.push(std::mem::take(&mut run));
                         }
                     }
@@ -1520,6 +1561,27 @@ mod tests {
         // In the book they are the plain heading styles, not styles of their own.
         let b = new_book_from(Some(imp));
         assert!(b.meta.design.extra_heads.is_empty());
+    }
+
+    /// Word shows Hebrew bold only by `w:bCs`. A run with `<w:b/>` alone (as
+    /// Word writes it when bold was turned on and off around Latin letters)
+    /// is regular Hebrew text, and Latin text still follows `w:b`.
+    #[test]
+    fn hebrew_is_bold_only_by_its_complex_script_bold() {
+        let xml = r#"<w:document><w:body>
+<w:p><w:r><w:rPr><w:b/><w:rtl/></w:rPr><w:t>טקסט רגיל</w:t></w:r></w:p>
+<w:p><w:r><w:rPr><w:b/><w:bCs/><w:rtl/></w:rPr><w:t>טקסט מודגש</w:t></w:r></w:p>
+<w:p><w:r><w:rPr><w:bCs/></w:rPr><w:t>מודגש בלי סימון כיוון</w:t></w:r></w:p>
+<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Bold</w:t></w:r><w:r><w:rPr><w:bCs/></w:rPr><w:t>Plain</w:t></w:r></w:p>
+<w:p><w:r><w:rPr><w:i/><w:rtl/></w:rPr><w:t>לא נטוי</w:t></w:r><w:r><w:rPr><w:iCs/></w:rPr><w:t>נטוי</w:t></w:r></w:p>
+</w:body></w:document>"#;
+        let mut report = Vec::new();
+        let p = parse_document(xml, &HashMap::new(), &mut report);
+        let bold: Vec<Vec<bool>> = p.iter().map(|p| p.runs.iter().map(|r| r.bold).collect()).collect();
+        assert_eq!(bold, [vec![false], vec![true], vec![true], vec![true, false], vec![false, false]]);
+        let italic: Vec<bool> = p[4].runs.iter().map(|r| r.italic).collect();
+        assert_eq!(italic, [false, true]);
+        assert!(!p[0].bold_all && p[1].bold_all);
     }
 
     /// A manual line break in Word stays a line break inside the paragraph,
