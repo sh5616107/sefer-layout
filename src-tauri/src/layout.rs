@@ -1082,13 +1082,19 @@ fn layout_once(
 /// back its plain width and spreads the difference over the line's other
 /// spaces, so the second word lines up with the text under the window.
 fn align_window_lines(pages: &mut [PageLayoutBox], doc: &DocumentRoot) {
-    let windows: HashSet<NodeId> = doc
+    // Each window paragraph: the length of its text, and whether its last
+    // line is centered (then that line does not start under the window).
+    let windows: HashMap<NodeId, (usize, bool)> = doc
         .sections
         .iter()
         .filter_map(|s| s.main_flow())
         .flat_map(|f| f.paragraphs.iter())
         .filter(|p| p.style_id == "opening")
-        .map(|p| p.id)
+        .map(|p| {
+            let st = p.effective_style(&doc.paragraph_styles);
+            let centered = st.center_last_line || st.alignment == TextAlignment::Center;
+            (p.id, (p.text.len(), centered))
+        })
         .collect();
     if windows.is_empty() {
         return;
@@ -1098,11 +1104,22 @@ fn align_window_lines(pages: &mut [PageLayoutBox], doc: &DocumentRoot) {
         for f in p.frames.iter_mut() {
             for i in 0..f.lines.len().saturating_sub(1) {
                 let Some(pid) = f.lines[i].paragraph_id else { continue };
-                if !windows.contains(&pid) || f.lines[i + 1].paragraph_id != Some(pid) {
+                let Some(&(text_len, centered_last)) = windows.get(&pid) else { continue };
+                if f.lines[i + 1].paragraph_id != Some(pid) {
                     continue;
                 }
                 // Only the paragraph's own first line.
                 if f.lines[i].glyphs.iter().map(|g| g.cluster).min() != Some(0) {
+                    continue;
+                }
+                // A centered last line (a short paragraph of two lines) sits in
+                // the middle of the measure, not under the window: lining the
+                // second word up with it pulled that word far in and squeezed
+                // the first line's other spaces to nothing.
+                let is_last = |l: &tok_typeset::geometry::LineBox| {
+                    l.glyphs.iter().map(|g| g.cluster as usize + g.character.map_or(1, char::len_utf8)).max().is_some_and(|end| end >= text_len)
+                };
+                if centered_last && is_last(&f.lines[i + 1]) {
                     continue;
                 }
                 // Start of the text under the window (right edge, RTL).
@@ -1128,12 +1145,22 @@ fn align_window_lines(pages: &mut [PageLayoutBox], doc: &DocumentRoot) {
                     continue;
                 };
                 // How far the second word moves toward the start (rightwards).
-                let m = target - second_right;
+                let mut m = target - second_right;
                 if !first_word_starts || m.abs() < 0.2 || m.abs() > 40.0 {
                     continue;
                 }
                 let others: Vec<usize> = (0..gap).filter(|&k| is_space(&line.glyphs[k])).collect();
                 let k_n = others.len() as f32;
+                // The other spaces give up at most half their width, so words
+                // never run together.
+                if m < 0.0 {
+                    let narrowest = others.iter().map(|&o| line.glyphs[o].width).fold(f32::INFINITY, f32::min);
+                    let most = if k_n == 0.0 { 0.0 } else { narrowest * 0.5 * k_n };
+                    m = m.max(-most);
+                    if m.abs() < 0.2 {
+                        continue;
+                    }
+                }
                 for idx in 0..gap {
                     // Spaces between this glyph and the first gap.
                     let s = others.iter().filter(|&&o| o > idx).count() as f32;
