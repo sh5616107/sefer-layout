@@ -101,7 +101,11 @@ class NotesPanel {
           e.preventDefault();
           this.backToText(n.id);
         } else if (e.key === "Enter") {
-          e.preventDefault(); // a footnote is one paragraph
+          e.preventDefault(); // a footnote is one paragraph, Shift+Enter breaks a line in it
+          if (e.shiftKey) {
+            document.execCommand("insertLineBreak");
+            save();
+          }
         } else if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.code === "KeyB" || e.code === "KeyI")) {
           e.preventDefault();
           document.execCommand(e.code === "KeyB" ? "bold" : "italic");

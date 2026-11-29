@@ -700,7 +700,7 @@ fn structure_of(b: &Book) -> Structure {
                             heading_depth(&p.style_id).map(|d| HeadingBrief {
                                 id: p.id.to_string(),
                                 depth: d,
-                                text: p.text.trim().to_string(),
+                                text: crate::layout::one_line(&p.text),
                             })
                         })
                         .collect()
