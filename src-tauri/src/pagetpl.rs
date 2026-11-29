@@ -665,7 +665,7 @@ fn gapped(id: &str, mut r: PhysicalRect) -> PhysicalRect {
 /// Pixel size of a library picture the book uses, wherever it is used.
 fn lib_px(meta: &UiMeta, asset: &str) -> (u32, u32) {
     let tpl = meta.parts.values().filter_map(|m| m.page.as_ref()).flat_map(|t| [t.frame_img.as_ref(), t.orn_img.as_ref()]);
-    tpl.chain([meta.cover.frame.as_ref(), meta.cover.ornament.as_ref(), meta.chapter_orn.as_ref(), meta.chapter_end_orn.as_ref(), meta.note_sep_orn.as_ref(), meta.note_sep_side_orn.as_ref(), meta.header_leader_orn.as_ref(), meta.toc_orn.as_ref(), meta.divider_frame.as_ref(), meta.divider_sep_orn.as_ref()])
+    tpl.chain([meta.cover.frame.as_ref(), meta.cover.ornament.as_ref(), meta.chapter_orn.as_ref(), meta.head2_orn.as_ref(), meta.chapter_end_orn.as_ref(), meta.note_sep_orn.as_ref(), meta.note_sep_side_orn.as_ref(), meta.header_leader_orn.as_ref(), meta.toc_orn.as_ref(), meta.divider_frame.as_ref(), meta.divider_sep_orn.as_ref()])
         .flatten()
         .find(|i| i.asset == asset)
         .map_or((0, 0), |i| (i.w_px, i.h_px))
@@ -702,23 +702,50 @@ pub fn toc_ornament(meta: &UiMeta, content_w: f32) -> Option<OrnamentRef> {
     Some(orn)
 }
 
-/// An ornament at every chapter opening (heading 1), above or below it.
+/// An ornament at every chapter opening (heading 1), above or below it,
+/// and another at every heading 2 that does not open a chapter.
 /// Wide, low pictures are set as dividers; others are kept small.
 pub fn chapter_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f32) {
-    let Some(img) = meta.chapter_orn.as_ref() else { return };
-    let span = meta.design.head_span.first().copied().unwrap_or(true);
+    let d = &meta.design;
+    if let Some(img) = meta.chapter_orn.as_ref() {
+        let span = d.head_span.first().copied().unwrap_or(true);
+        heading_ornaments(doc, meta, content_w, img, &meta.chapter_orn_pos, meta.chapter_orn_size, meta.chapter_orn_gap, |s| {
+            d.opens_chapter(s).then(|| d.extra_head(s).map_or(span, |e| e.span))
+        });
+    }
+    if let Some(img) = meta.head2_orn.as_ref() {
+        let span = d.head_span.get(1).copied().unwrap_or(false);
+        heading_ornaments(doc, meta, content_w, img, &meta.head2_orn_pos, meta.head2_orn_size, meta.head2_orn_gap, |s| {
+            (head_level(s) == Some(2) && !d.opens_chapter(s)).then(|| d.extra_head(s).map_or(span, |e| e.span))
+        });
+    }
+}
+
+/// The ornament `img` at every heading `span_of` takes (it tells whether
+/// the heading spans the columns), "before" or "after" it.
+#[allow(clippy::too_many_arguments)]
+fn heading_ornaments(
+    doc: &mut DocumentRoot,
+    meta: &UiMeta,
+    content_w: f32,
+    img: &LibImg,
+    pos: &str,
+    size: f32,
+    gap: f32,
+    span_of: impl Fn(&str) -> Option<bool>,
+) {
     let a = img_aspect(img);
-    let after = meta.chapter_orn_pos == "after";
+    let after = pos == "after";
     let place = if after { OrnamentPlacement::AfterParagraph } else { OrnamentPlacement::BeforeParagraph };
     // The space to the heading goes into the room the engine keeps for the
     // ornament; `add_frames` takes it off the picture again (see `gapped`).
-    let gap = meta.chapter_orn_gap.max(0.0);
+    let gap = gap.max(0.0);
     // The heading is as wide as its part's column unless it spans them, and
     // each part may have its own columns.
-    let ornament_for = |cols: u8| {
+    let ornament_for = |cols: u8, span: bool| {
         let w = if span { content_w } else { content_w / f32::from(cols.max(1)) };
-        let width = if meta.chapter_orn_size > 0.0 {
-            w * (meta.chapter_orn_size / 100.0).min(1.0)
+        let width = if size > 0.0 {
+            w * (size / 100.0).min(1.0)
         } else if a < 0.34 {
             w * 0.45
         } else {
@@ -736,11 +763,12 @@ pub fn chapter_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f32) 
         if pm.is_some_and(|m| m.page.is_some() || matches!(m.kind.as_str(), "cover" | "toc" | "copyright" | "blank")) {
             continue;
         }
-        let orn = ornament_for(pm.cloned().unwrap_or_default().columns_in(meta.design.columns));
+        let cols = pm.cloned().unwrap_or_default().columns_in(meta.design.columns);
         let Some(flow) = sec.main_flow_mut() else { continue };
         for p in flow.paragraphs.iter_mut() {
-            if meta.design.opens_chapter(&p.style_id) && p.ornament.is_none() && p.image.is_none() && !p.text.trim().is_empty() {
-                p.ornament = Some(orn.clone());
+            let Some(span) = span_of(&p.style_id) else { continue };
+            if p.ornament.is_none() && p.image.is_none() && !p.text.trim().is_empty() {
+                p.ornament = Some(ornament_for(cols, span));
             }
         }
     }

@@ -646,6 +646,10 @@ pub struct Structure {
     chapter_orn_pos: String,
     chapter_orn_size: f32,
     chapter_orn_gap: f32,
+    head2_orn: Option<crate::library::LibImg>,
+    head2_orn_pos: String,
+    head2_orn_size: f32,
+    head2_orn_gap: f32,
     chapter_end_orn: Option<crate::library::LibImg>,
     chapter_end_level: u8,
     chapter_end_size: f32,
@@ -749,6 +753,10 @@ fn structure_of(b: &Book) -> Structure {
         chapter_orn_pos: b.meta.chapter_orn_pos.clone(),
         chapter_orn_size: b.meta.chapter_orn_size,
         chapter_orn_gap: b.meta.chapter_orn_gap,
+        head2_orn: b.meta.head2_orn.clone(),
+        head2_orn_pos: b.meta.head2_orn_pos.clone(),
+        head2_orn_size: b.meta.head2_orn_size,
+        head2_orn_gap: b.meta.head2_orn_gap,
         chapter_end_orn: b.meta.chapter_end_orn.clone(),
         chapter_end_level: b.meta.chapter_end_level.max(1),
         chapter_end_size: b.meta.chapter_end_size,
@@ -1811,27 +1819,36 @@ pub fn set_note_sep_ornament(img: Option<crate::library::LibImg>, side: bool, ap
 
 /// The ornament at every chapter opening (None takes it away), where it
 /// goes ("before" or "after" the heading), its width in percent (0: by its
-/// shape) and the space between it and the heading in points.
+/// shape) and the space between it and the heading in points. With `level`
+/// 2 it is the ornament at every heading 2 instead.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn set_chapter_ornament(
     img: Option<crate::library::LibImg>,
     pos: Option<String>,
     size: Option<f32>,
     gap: Option<f32>,
+    level: Option<u8>,
     app: AppHandle,
     st: State<'_, AppState>,
 ) -> Res<()> {
+    let two = level == Some(2);
     with_book(&st, |b| {
-        b.edit("עיטור בפתיחת פרק", |_, meta| {
-            meta.chapter_orn = img;
+        b.edit(if two { "עיטור בכותרת 2" } else { "עיטור בפתיחת פרק" }, |_, meta| {
+            let (o, p0, s0, g0) = if two {
+                (&mut meta.head2_orn, &mut meta.head2_orn_pos, &mut meta.head2_orn_size, &mut meta.head2_orn_gap)
+            } else {
+                (&mut meta.chapter_orn, &mut meta.chapter_orn_pos, &mut meta.chapter_orn_size, &mut meta.chapter_orn_gap)
+            };
+            *o = img;
             if let Some(p) = pos {
-                meta.chapter_orn_pos = p;
+                *p0 = p;
             }
             if let Some(s) = size {
-                meta.chapter_orn_size = s.clamp(0.0, 100.0);
+                *s0 = s.clamp(0.0, 100.0);
             }
             if let Some(g) = gap {
-                meta.chapter_orn_gap = g.clamp(0.0, 144.0);
+                *g0 = g.clamp(0.0, 144.0);
             }
         });
         Ok(())
@@ -3280,6 +3297,23 @@ mod library_page_tests {
         assert!((b.height - a.height).abs() < 0.5 && (b.width - a.width).abs() < 0.5, "the gap keeps its size: {a:?} {b:?}");
         assert!((a.width - 2.0 * c.width).abs() < 1.0, "half the width: {a:?} {c:?}");
         assert!((a.width / a.height - 5.0).abs() < 0.1, "in proportion: {a:?}");
+    }
+
+    /// The heading 2 ornament goes at every heading 2 and nowhere else.
+    #[test]
+    fn heading2_ornament() {
+        let mut b = new_book("פרק א\nסימן א\nטקסט של הסימן\nסימן ב\nעוד טקסט");
+        let body = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 5)).expect("text");
+        body.paragraphs[0].style_id = "h1".into();
+        body.paragraphs[1].style_id = "h2".into();
+        body.paragraphs[3].style_id = "h2".into();
+        b.meta.head2_orn = Some(LibImg { asset: "images/s.png".into(), w_px: 300, h_px: 60, opening: None, name: "s".into(), inset: None, inset_tb: None });
+        b.meta.head2_orn_pos = "after".into();
+        b.meta.head2_orn_size = 50.0;
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let n = lay.pages.iter().flat_map(|p| p.images.iter()).filter(|i| i.asset_path == "images/s.png").count();
+        assert_eq!(n, 2, "one under each heading 2");
     }
 
     /// A dedication page with a frame and an ornament from the library: the
