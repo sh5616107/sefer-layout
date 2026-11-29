@@ -3496,6 +3496,22 @@ mod library_page_tests {
         b
     }
 
+    /// A heading broken by Shift+Enter is two lines in the book, one heading.
+    #[test]
+    fn heading_with_a_line_break_is_two_lines() {
+        let mut b = new_book("טקסט ראשון של הספר");
+        let body = b.meta.parts.iter().find(|(_, m)| m.kind == "body").map(|(k, _)| k.clone()).unwrap();
+        let sec = b.root.sections.iter_mut().find(|s| s.id.to_string() == body).unwrap();
+        let main = sec.flows.iter_mut().find(|f| f.flow_type != tok_core::model::FlowType::Footnote).unwrap();
+        let head = ParagraphNode::new(next_index(None, None), "h2", "מאימתי נחשב פרי לברך עליו\u{2028}וברכת עגבניות");
+        let id = head.id;
+        main.paragraphs.insert(0, head);
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let lines: Vec<String> = lay.pages.iter().flat_map(|p| p.frames.iter()).flat_map(|f| f.lines.iter()).filter(|l| l.paragraph_id == Some(id)).map(|l| l.text.clone()).collect();
+        assert_eq!(lines, ["מאימתי נחשב פרי לברך עליו", "וברכת עגבניות"]);
+    }
+
     const SEP_ORN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 50"><path d="M0 25 L150 10 L200 25 L150 40 Z" fill="#000000"/></svg>"##;
 
     /// The plain short rule stays a page rule on the right; every other kind

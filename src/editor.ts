@@ -70,7 +70,8 @@ export function readText(el: Node, keepTrailing = false): { text: string; spans:
   const spans: Span[] = [];
   const walk = (n: Node, f: Flags) => {
     if (n.nodeType === Node.TEXT_NODE || (n.nodeType === Node.ELEMENT_NODE && (n as HTMLElement).tagName === "BR")) {
-      const t = n.nodeType === Node.TEXT_NODE ? (n.textContent ?? "").replace(/[\r\n]+/g, " ") : LINE_BREAK;
+      // Chromium types Shift+Enter in a pre-wrap block as "\n", not as <br>.
+      const t = n.nodeType === Node.TEXT_NODE ? (n.textContent ?? "").replace(/\r\n?/g, "\n").replace(/\n/g, LINE_BREAK) : LINE_BREAK;
       if (!t) return;
       const start = clen(text);
       text += t;
