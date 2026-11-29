@@ -3981,8 +3981,13 @@ mod toc_style_tests {
         b.meta.design.body_font = "Frank Ruhl Libre".into();
         b.meta.design.header_bold = true;
         if let Ok(f) = std::env::var("HEADER_ORN") {
-            b.pkg.add_ornament_asset("ornaments/d.svg", std::fs::read(f).unwrap());
-            b.meta.header_leader_orn = Some(LibImg { asset: "ornaments/d.svg".into(), w_px: 161, h_px: 52, opening: None, name: "d".into(), inset: None, inset_tb: None });
+            let svg = std::fs::read_to_string(f).unwrap();
+            let (w, h) = crate::libpack::view_box(&svg);
+            b.pkg.add_ornament_asset("ornaments/d.svg", svg.into_bytes());
+            b.meta.header_leader_orn = Some(LibImg { asset: "ornaments/d.svg".into(), w_px: w.round() as u32, h_px: h.round() as u32, opening: None, name: "d".into(), inset: None, inset_tb: None });
+            if let Ok(size) = std::env::var("HEADER_ORN_SIZE") {
+                b.meta.design.header_leader_orn_size = size.parse().unwrap();
+            }
         }
         b.sync_meta();
         let lay = b.relayout_now();
@@ -4050,8 +4055,39 @@ mod toc_style_tests {
             let r = rules[0];
             for o in &orns {
                 let (a, z) = (o.rect.x, o.rect.x + o.rect.width);
-                assert!((a - r.2).abs() < 1.0 || (z - r.0).abs() < 1.0, "the line meets the ornaments: {r:?} {a}..{z}");
+                assert!((a - 0.5..z + 0.5).contains(&r.2) || (a - 0.5..z + 0.5).contains(&r.0), "the line meets the ornaments: {r:?} {a}..{z}");
             }
+            seen += 1;
+        }
+        assert!(seen >= 2);
+    }
+
+    /// A half ornament starts as a hair-thin line: the leader runs on into
+    /// it, up to its head, and leaves no gap.
+    #[test]
+    fn running_head_leader_runs_into_a_half_ornament() {
+        let mut b = header_leader_book();
+        let svg = std::fs::read_to_string("../ornaments/svg/half/half-dots.svg").unwrap();
+        let (w, h) = crate::libpack::view_box(&svg);
+        b.pkg.add_ornament_asset("ornaments/d.svg", svg.into_bytes());
+        b.meta.header_leader_orn = Some(LibImg { asset: "ornaments/d.svg".into(), w_px: w as u32, h_px: h as u32, opening: None, name: "d".into(), inset: None, inset_tb: None });
+        b.sync_meta();
+        assert!(!b.meta.header_leader_join.is_empty(), "the drawing's join is read");
+        let lay = b.relayout_now();
+        let mut seen = 0;
+        for p in &lay.pages {
+            let orns: Vec<_> = p.ornaments.iter().filter(|o| o.ornament_id == "header-leader-orn").collect();
+            if orns.len() != 2 {
+                continue;
+            }
+            let (lo, hi) = (orns.iter().map(|o| o.rect.x + o.rect.width).fold(f32::MAX, f32::min), orns.iter().map(|o| o.rect.x).fold(f32::MIN, f32::max));
+            let y = orns[0].rect.y + orns[0].rect.height / 2.0;
+            let r = p.column_rules.iter().find(|r| (r.1 - y).abs() < 0.5).expect("the leader");
+            let ow = orns[0].rect.width;
+            // The line goes most of the way into each ornament: its first
+            // three quarters are a hair-thin line before the diamond.
+            assert!(r.0 < lo - 0.6 * ow && r.2 > hi + 0.6 * ow, "{r:?} {lo} {hi} {ow}");
+            assert!(r.0 > lo - ow && r.2 < hi + ow, "not past the head: {r:?}");
             seen += 1;
         }
         assert!(seen >= 2);

@@ -124,6 +124,15 @@ impl Book {
         self.meta.design.adopt_text_styles(&self.root);
         self.meta.design.apply(&mut self.root);
         meta::store(&mut self.root.metadata.document_settings, &self.meta);
+        self.meta.header_leader_join = self
+            .meta
+            .header_leader_orn
+            .as_ref()
+            .filter(|o| crate::libpack::is_vector(&o.asset))
+            .and_then(|o| self.pkg.assets.get(&o.asset))
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .map(crate::libpack::join_profile)
+            .unwrap_or_default();
         let key = engine_key(&self.meta.design);
         if key != self.engine_key {
             self.engine = Arc::new(TypesettingEngine::with_font_manager(

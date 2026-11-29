@@ -2065,7 +2065,11 @@ fn add_headers(
                 };
                 put(x2 - ow, false);
                 put(x1, true);
-                pages[i].column_rules.push((x1 + ow - 0.3, y, x2 - ow + 0.3, y));
+                // The line runs on into each ornament as far as its drawing
+                // lets it: through the empty margin and the hair-thin start of
+                // a half ornament, to where the drawing is as thick as it.
+                let reach = crate::libpack::join_reach(&meta.header_leader_join, LEADER_BAND / orn_h) * ow;
+                pages[i].column_rules.push((x1 + ow - reach - 0.3, y, x2 - ow + reach + 0.3, y));
             }
         }
         pages[i].frames.extend(frames);
@@ -2143,6 +2147,10 @@ fn align_toc_lines(pages: &mut [PageLayoutBox], meta: &UiMeta, page_part: &[Stri
         }
     }
 }
+
+/// The band, in points, the leader line runs on in (its own width and a
+/// little more): a drawing within it does not stop the line.
+const LEADER_BAND: f32 = 1.2;
 
 /// The running head's leader: a line on its baseline across each stretch of
 /// the text area its parts (and a folio set beside them) leave empty.
