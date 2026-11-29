@@ -765,6 +765,36 @@ impl ColumnBalanceSolver {
             }
         };
 
+        // Where the text ends, columns left more than a line apart because a
+        // paragraph may not be split there (a strict minimum of lines at the
+        // foot of a column) are split anyway, as long as two lines stay on
+        // each side: a short closing band with one column far longer than
+        // the other is the worse fault.
+        let chosen = if closing && distribution == ColumnDistributionMode::Balanced && num_cols >= 2 {
+            let line = items.iter().map(|it| it.base_height_mpt + it.advance_before_mpt).max().unwrap_or(Mpt::ZERO);
+            if chosen.delta > line + COLUMN_BALANCE_TOLERANCE_MPT {
+                let soft: Vec<ColumnLineItem> = items
+                    .iter()
+                    .cloned()
+                    .map(|mut it| {
+                        it.orphan_lines = it.orphan_lines.min(2);
+                        it.widow_lines = it.widow_lines.min(2);
+                        it.hard_orphan = false;
+                        it
+                    })
+                    .collect();
+                let p2 = PrefixMetrics::new(&soft);
+                match Self::bounded_search(&soft, &p2, num_cols, col_max_h, false) {
+                    Some(c) if c.delta + c.penalty < chosen.delta + chosen.penalty => c,
+                    _ => chosen,
+                }
+            } else {
+                chosen
+            }
+        } else {
+            chosen
+        };
+
         // Where the text ends with lines that do not divide evenly, the
         // earlier columns take the extra line, not the later ones.
         let chosen = if closing && distribution == ColumnDistributionMode::Balanced && num_cols >= 2 {
@@ -1841,6 +1871,25 @@ mod tests {
         let d = &pages[0].diagnostics;
         assert!(!d.iter().any(|d| d.code == "COLUMN_BALANCE_DELTA_EXCEEDED"), "{d:?}");
         assert!(d.iter().any(|d| d.code == COLUMN_CLOSING_ODD), "{d:?}");
+    }
+
+    #[test]
+    fn closing_band_splits_a_strict_paragraph_rather_than_leave_columns_far_apart() {
+        // 3 + 4 + 2 lines that end the text; the middle paragraph asks for
+        // three lines at the foot of a column, which would leave 3 and 6.
+        let area = PhysicalRect::new(40.0, 40.0, 340.0, 400.0);
+        let cfg = ColumnFlowConfig {
+            column_count: 2,
+            column_gutter_pt: 16.0,
+            column_distribution: ColumnDistributionMode::Balanced,
+            ..Default::default()
+        };
+        let mut mid = make_para(1, 4, 14.0);
+        mid.orphan_control = 3;
+        mid.hard_orphan = true;
+        let pages = ContinuousColumnPaginator::paginate_section(&[make_para(0, 3, 14.0), mid, make_para(2, 2, 14.0)], &[], &cfg, |_| area);
+        let f = &pages[0].frames;
+        assert_eq!((f[0].lines.len(), f[1].lines.len()), (5, 4));
     }
 
     #[test]
