@@ -3789,6 +3789,42 @@ mod library_page_tests {
         assert_eq!(styles(&b)[1..], ["body", "body"]);
     }
 
+    /// Regression: in a window paragraph of two lines whose last line is
+    /// centered, the second word was lined up with that centered line. It
+    /// moved far in and the first line's other spaces shrank to nothing, so
+    /// the words in the small parentheses ran together.
+    #[test]
+    fn window_first_line_keeps_its_spaces_over_a_centered_last_line() {
+        let text = format!("גרנולה ({}וכדו').", "גרעיני שבולת שועל קלויים בתנור, מעורב עם אגוזים, שקדים חמוציות ".repeat(3));
+        // Two lines; the second, centered, ends a little inside the window's edge.
+        let mut b = new_book(&format!("פרק א\n{text}"));
+        let flow = b.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 2)).unwrap();
+        flow.paragraphs[0].style_id = "h1".into();
+        flow.paragraphs[1].spans = vec![tok_core::spans::TextSpan::new(0, 6, tok_core::styles::CharacterFormat { font_weight: Some(700), ..Default::default() })];
+        b.meta.design.opening = "window".into();
+        b.meta.design.opening_scope = "all".into();
+        b.meta.design.last_line_center = true;
+        b.meta.design.paren_size = b.meta.design.body_size * 0.7;
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let mut checked = 0;
+        for p in &lay.pages {
+            for f in &p.frames {
+                for l in f.lines.iter().filter(|l| l.text.starts_with("גרנולה")) {
+                    checked += 1;
+                    let spaces: Vec<f32> = l.glyphs.iter().filter(|g| g.character == Some(' ')).map(|g| g.width).collect();
+                    assert!(spaces.len() > 3, "{:?}", l.text);
+                    // The spaces of a justified line never shrink below 80%,
+                    // nor does the one after the opening word stretch far.
+                    for w in spaces {
+                        assert!(w > 0.8 * 3.0 && w < 3.0 * 3.0, "a space of {w}pt in {:?}", l.text);
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 1);
+    }
+
 }
 
 #[cfg(test)]
