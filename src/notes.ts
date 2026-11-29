@@ -1,5 +1,5 @@
 import { call, FootnoteInfo } from "./api";
-import { caretOffsetIn, editor, readText, renderText, setCaret } from "./editor";
+import { caretOffsetIn, editor, readText, renderText, reveal, setCaret } from "./editor";
 import { emit, mutate, on, S } from "./state";
 import { debounce, h, toast } from "./ui";
 
@@ -36,7 +36,7 @@ class NotesPanel {
     if (!t) return false;
     t.focus({ preventScroll: true });
     setCaret(t, offset);
-    t.scrollIntoView({ block: "nearest" });
+    reveal(t);
     return true;
   }
 

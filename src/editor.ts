@@ -443,6 +443,73 @@ function holdLayout() {
   void call("typing").catch(() => {});
 }
 
+/** The scroller a block of the editor sits in, wherever the editor is
+ * mounted (the text tab, the writing mode). */
+function scrollerOf(el: HTMLElement): HTMLElement | null {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const o = getComputedStyle(p).overflowY;
+    if ((o === "auto" || o === "scroll") && p.scrollHeight > p.clientHeight) return p;
+  }
+  return null;
+}
+
+/** How much of the top of a scroller its sticky bars (the editor's toolbar)
+ * cover. */
+function stickyCover(sc: HTMLElement): number {
+  const top = sc.getBoundingClientRect().top;
+  let cover = 0;
+  for (const c of Array.from(sc.children) as HTMLElement[]) {
+    if (c.hidden || getComputedStyle(c).position !== "sticky") continue;
+    const r = c.getBoundingClientRect();
+    if (r.top - top < 4) cover = Math.max(cover, r.bottom - top);
+  }
+  return cover;
+}
+
+/** Scrolls the editor until `el` (or the cursor in it, in a long
+ * paragraph) stands in view, below the toolbar. A paragraph far off keeps
+ * only an estimated height until it comes near (content-visibility), so one
+ * scroll lands off once those around the target take their real height: the
+ * scroll is corrected frame by frame until the target stays put. */
+export function reveal(el: HTMLElement, at: "nearest" | "center" = "nearest") {
+  const sc = scrollerOf(el);
+  if (!sc) return void el.scrollIntoView({ block: at });
+  let stop = false;
+  const quit = () => (stop = true);
+  sc.addEventListener("wheel", quit, { once: true, passive: true });
+  sc.addEventListener("pointerdown", quit, { once: true });
+  const target = (): DOMRect => {
+    const r = el.getBoundingClientRect();
+    const sel = getSelection();
+    if (r.height > sc.clientHeight / 2 && sel?.rangeCount && el.contains(sel.anchorNode)) {
+      const c = sel.getRangeAt(0).getClientRects()[0];
+      if (c && c.height) return c;
+    }
+    return r;
+  };
+  let tries = 0;
+  let still = 0;
+  const step = () => {
+    if (stop || !el.isConnected) return;
+    const box = sc.getBoundingClientRect();
+    const top = box.top + stickyCover(sc) + 8;
+    const bottom = box.bottom - 8;
+    const r = target();
+    const h = Math.min(r.height, bottom - top);
+    let d = 0;
+    if (at === "center") d = r.top + h / 2 - (top + bottom) / 2;
+    else if (r.top < top || r.top + h > bottom) d = r.top - (top + (bottom - top) / 3);
+    if (Math.abs(d) > 1) sc.scrollTop += d;
+    still = Math.abs(d) > 1 ? 0 : still + 1;
+    if (still < 4 && ++tries < 40) requestAnimationFrame(step);
+    else {
+      sc.removeEventListener("wheel", quit);
+      sc.removeEventListener("pointerdown", quit);
+    }
+  };
+  step();
+}
+
 export class Editor {
   el: HTMLElement;
   partId = "";
@@ -792,7 +859,26 @@ export class Editor {
     toast(n === 1 ? "הפסקה נמחקה" : `נמחקו ${n.toLocaleString("he-IL")} פסקאות`, { action: "בטל", onAction: () => emit("undo-request") });
   }
 
-  async load(partId: string) {
+  /** The load under way, so a jump to a paragraph can wait for it: a jump
+   * made into the old text would be wiped out when the new one comes in. */
+  private loading: Promise<void> = Promise.resolve();
+
+  load(partId: string): Promise<void> {
+    const p = this.loadNow(partId);
+    this.loading = p;
+    return p;
+  }
+
+  /** Resolves once no load of the editor is under way. */
+  async ready() {
+    let p: Promise<void>;
+    do {
+      p = this.loading;
+      await p.catch(() => {});
+    } while (p !== this.loading);
+  }
+
+  private async loadNow(partId: string) {
     await this.fill(partId);
     // The notes under the text follow the part opened, whatever it is: a part
     // drawn as a form (the title page, its back, the contents) or an empty
@@ -1474,15 +1560,16 @@ export class Editor {
     if (!t) return false;
     t.focus({ preventScroll: true });
     setCaret(t, offset);
-    t.closest(".blk")?.scrollIntoView({ block: "nearest" });
+    const b = t.closest<HTMLElement>(".blk");
+    if (b) reveal(b);
     return true;
   }
 
   async focusPar(parId: string) {
     const b = this.el.querySelector<HTMLElement>(`.blk[data-id="${parId}"]`);
     if (!b) return;
-    (b.querySelector(".blk-text") as HTMLElement | null)?.focus();
-    b.scrollIntoView({ block: "center" });
+    (b.querySelector(".blk-text") as HTMLElement | null)?.focus({ preventScroll: true });
+    reveal(b, "center");
   }
 
   format(kind: "bold" | "italic" | "underline" | "source") {
