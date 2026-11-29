@@ -97,6 +97,8 @@ export interface Structure {
   chapter_orn: import("./library").LibImg | null; chapter_orn_pos: string;
   /** Its width in percent of the heading's (0: by its shape), and the space to the heading in points. */
   chapter_orn_size: number; chapter_orn_gap: number;
+  /** The same ornament settings for every heading 2. */
+  head2_orn: import("./library").LibImg | null; head2_orn_pos: string; head2_orn_size: number; head2_orn_gap: number;
   /** The ornament at the end of every section (חבורה), the heading level that opens one, and its width in percent (0: by its shape). */
   chapter_end_orn: import("./library").LibImg | null; chapter_end_level: number; chapter_end_size: number;
   /** Library ornaments on the notes' separator: in its middle, and at its two ends. */

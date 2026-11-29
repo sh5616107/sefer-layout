@@ -1147,7 +1147,7 @@ function levelControls(i: number): HTMLElement {
     withTip(toggle("לרוחב כל הטורים (טור אחד מעל הטקסט)", atLevel(d.head_span, i, i === 0), (v) => setAt("head_span", false, v, "כותרת לרוחב העמוד")), TIP.headSpan),
     i === 0 ? toggle("כל פרק מתחיל בעמוד חדש", d.chapter_new_page, (v) => setD({ chapter_new_page: v }, "פרק בעמוד חדש", true)) : null,
     ...(i === 0 && d.chapter_new_page ? chapterSide(d.chapter_side ?? "") : []),
-    i === 0 ? chapterOrnament() : null,
+    i === 0 || i === 1 ? chapterOrnament(i === 0 ? 1 : 2) : null,
     i === 0 ? chapterEndOrnament() : null,
   );
 }
@@ -1295,31 +1295,37 @@ function extraHeadControls(e: HeadStyle): HTMLElement {
   );
 }
 
-/** An ornament from the library at every chapter opening, above or below the heading. */
-function chapterOrnament(): HTMLElement {
-  const st = S.st!;
+/** An ornament from the library at every chapter opening (level 1) or every heading 2, above or below the heading. */
+function chapterOrnament(level: 1 | 2 = 1): HTMLElement {
+  const cur = () => {
+    const st = S.st!;
+    return level === 2
+      ? { img: st.head2_orn, pos: st.head2_orn_pos, size: st.head2_orn_size, gap: st.head2_orn_gap }
+      : { img: st.chapter_orn, pos: st.chapter_orn_pos, size: st.chapter_orn_size, gap: st.chapter_orn_gap };
+  };
   const set = async (img: LibImg | null, more: { pos?: string; size?: number; gap?: number } = {}, redraw = true) => {
-    await mutate(call("set_chapter_ornament", { img, pos: more.pos ?? null, size: more.size ?? null, gap: more.gap ?? null }));
+    await mutate(call("set_chapter_ornament", { img, pos: more.pos ?? null, size: more.size ?? null, gap: more.gap ?? null, level }));
     if (redraw) draw();
   };
   // Sliders send their value once the hand rests, without redrawing the step
   // (which would take the slider from under the mouse).
-  const later = debounce((more: { size?: number; gap?: number }) => void set(S.st!.chapter_orn, more, false), 350);
-  const auto = !st.chapter_orn_size;
+  const later = debounce((more: { size?: number; gap?: number }) => void set(cur().img, more, false), 350);
+  const o = cur();
+  const auto = !o.size;
   return h(
     "div",
     { class: "lib-slots" },
-    h("div", { class: "lbl", text: "עיטור בפתיחת כל פרק" }),
-    libSlot("עיטור", "ornament", st.chapter_orn, (img) => set(img)),
-    st.chapter_orn
-      ? segmented([["before", "מעל הכותרת"], ["after", "מתחת לכותרת"]], st.chapter_orn_pos || "before", (v) => void set(st.chapter_orn, { pos: v }))
+    h("div", { class: "lbl", text: level === 2 ? "עיטור בכל כותרת 2" : "עיטור בפתיחת כל פרק" }),
+    libSlot("עיטור", "ornament", o.img, (img) => set(img)),
+    o.img
+      ? segmented([["before", "מעל הכותרת"], ["after", "מתחת לכותרת"]], o.pos || "before", (v) => void set(o.img, { pos: v }))
       : null,
-    st.chapter_orn ? toggle("גודל אוטומטי לפי צורת העיטור", auto, (v) => void set(st.chapter_orn, { size: v ? 0 : 40 })) : null,
-    st.chapter_orn && !auto
-      ? slider("רוחב העיטור", 5, 100, 1, st.chapter_orn_size, (v) => `${v}%`, (v) => later({ size: v }), "% מרוחב הכותרת")
+    o.img ? toggle("גודל אוטומטי לפי צורת העיטור", auto, (v) => void set(o.img, { size: v ? 0 : 40 })) : null,
+    o.img && !auto
+      ? slider("רוחב העיטור", 5, 100, 1, o.size, (v) => `${v}%`, (v) => later({ size: v }), "% מרוחב הכותרת")
       : null,
-    st.chapter_orn
-      ? slider("רווח בין העיטור לכותרת", 0, 48, 1, st.chapter_orn_gap || 0, (v) => `${v} נק׳`, (v) => later({ gap: v }), "נק׳")
+    o.img
+      ? slider("רווח בין העיטור לכותרת", 0, 48, 1, o.gap || 0, (v) => `${v} נק׳`, (v) => later({ gap: v }), "נק׳")
       : null,
   );
 }

@@ -318,6 +318,10 @@ function useMenu(anchor: HTMLElement, it: LibItem, close: () => void) {
       onClick: run((img) => mutate(call("set_chapter_ornament", { img, pos: S.st!.chapter_orn_pos || "before" })), "העיטור נוסף לכל פתיחת פרק"),
     },
     {
+      label: "עיטור בכל כותרת 2",
+      onClick: run((img) => mutate(call("set_chapter_ornament", { img, pos: S.st!.head2_orn_pos || "before", level: 2 })), "העיטור נוסף לכל כותרת 2"),
+    },
+    {
       label: "עיטור בסוף כל חבורה",
       onClick: run((img) => mutate(call("set_chapter_end_ornament", { img, level: S.st!.chapter_end_level || 1, size: null })), "העיטור נוסף בסוף כל חבורה"),
     },
