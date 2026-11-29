@@ -26,6 +26,12 @@ pub const MIN_COLUMN_WIDTH_PT: f32 = 36.0;
 /// Tolerance threshold (2.0 pt = 2000 mpt) for column bottom balance verification.
 pub const COLUMN_BALANCE_TOLERANCE_MPT: Mpt = Mpt(2_000);
 
+/// Info marker for a band where the text ends with one line more in the
+/// earlier columns than in the later ones (an odd line count). Its message is
+/// the band's frame id prefix (`frame_{page}_b{band}`), so later passes leave
+/// those columns as they are.
+pub const COLUMN_CLOSING_ODD: &str = "COLUMN_CLOSING_ODD";
+
 struct BodyBuild {
     frames: Vec<TextFrameBox>,
     rules: Vec<(f32, f32, f32, f32)>,
@@ -601,6 +607,44 @@ impl ColumnBalanceSolver {
         }
     }
 
+    /// A split whose columns differ by one line, with a later column the
+    /// longer one, given back with the same line counts in falling order
+    /// when that split is allowed (no broken paragraph rule, no heading at
+    /// the bottom of a column) and about as even.
+    fn earlier_columns_longer(
+        items: &[ColumnLineItem],
+        prefix: &PrefixMetrics,
+        chosen: SplitCandidate,
+        col_max_h: Mpt,
+    ) -> SplitCandidate {
+        let counts: Vec<usize> = chosen.bounds.windows(2).map(|w| w[1] - w[0]).collect();
+        let (mx, mn) = (counts.iter().copied().max().unwrap_or(0), counts.iter().copied().min().unwrap_or(0));
+        if mx != mn + 1 || counts.windows(2).all(|w| w[0] >= w[1]) {
+            return chosen;
+        }
+        let mut sorted = counts.clone();
+        sorted.sort_unstable_by(|a, b| b.cmp(a));
+        let mut bounds = vec![0usize];
+        for c in &sorted {
+            bounds.push(bounds.last().copied().unwrap_or(0) + c);
+        }
+        let mut penalty = Mpt::ZERO;
+        for &b in &bounds[1..bounds.len() - 1] {
+            match Self::boundary_penalty(items, b, false) {
+                Some((p, _)) if p < Mpt(10_000_000) => penalty += p,
+                _ => return chosen,
+            }
+        }
+        if bounds.windows(2).any(|w| prefix.range_height(w[0], w[1]) > col_max_h) {
+            return chosen;
+        }
+        let delta = Self::compute_split_delta(prefix, &bounds, items.len(), counts.len());
+        if delta > chosen.delta + COLUMN_BALANCE_TOLERANCE_MPT {
+            return chosen;
+        }
+        SplitCandidate { bounds, delta, penalty, relaxed_wo: false }
+    }
+
     /// Builds `TextFrameBox`es and attached images/ornaments from chosen column ranges,
     /// then runs Stage 4 (`SharedColumnHeightBalancer`) and Stage 5 (`LayoutDiagnostic`).
     #[allow(clippy::too_many_arguments)]
@@ -614,6 +658,7 @@ impl ColumnBalanceSolver {
         flow_id: &str,
         y_top: f32,
         avail_h_pt: f32,
+        closing: bool,
     ) -> ColumnSolveOutcome {
         let num_cols = col_rects.len().max(1);
         let prefix = PrefixMetrics::new(items);
@@ -720,6 +765,14 @@ impl ColumnBalanceSolver {
             }
         };
 
+        // Where the text ends with lines that do not divide evenly, the
+        // earlier columns take the extra line, not the later ones.
+        let chosen = if closing && distribution == ColumnDistributionMode::Balanced && num_cols >= 2 {
+            Self::earlier_columns_longer(items, &prefix, chosen, col_max_h)
+        } else {
+            chosen
+        };
+
         if chosen.relaxed_wo {
             diagnostics.push(LayoutDiagnostic {
                 code: "COLUMN_WIDOW_ORPHAN_RELAXED".to_string(),
@@ -774,11 +827,41 @@ impl ColumnBalanceSolver {
             frame_item_refs.push(item_indices);
         }
 
+        // The text ends in this band (the end of a section, or before a
+        // heading across the columns) and its lines do not divide evenly:
+        // the earlier columns take one line more than the later ones. This
+        // is how a closing band is set; the columns keep their lines on the
+        // same baselines rather than spreading the shorter one, and it is not
+        // a fault to report.
+        let closing_odd = closing && distribution == ColumnDistributionMode::Balanced && num_cols >= 2 && {
+            let counts: Vec<usize> = frames.iter().map(|f| f.lines.len()).collect();
+            let (mx, mn) = (counts.iter().copied().max().unwrap_or(0), counts.iter().copied().min().unwrap_or(0));
+            // ...and the gap is that one line, not a tall block.
+            let bottoms: Vec<f32> = frames.iter().filter_map(|f| f.lines.last().map(|l| l.baseline_y)).collect();
+            let gap = bottoms.iter().copied().fold(f32::MIN, f32::max) - bottoms.iter().copied().fold(f32::MAX, f32::min);
+            // The tallest step between lines of the first column (a paragraph
+            // gap counts in it).
+            let ls = &frames[0].lines;
+            let line = ls.windows(2).map(|w| w[1].baseline_y - w[0].baseline_y).fold(ls.first().map_or(0.0, |l| l.baseline_y), f32::max);
+            mx == mn + 1 && counts.windows(2).all(|w| w[0] >= w[1]) && gap <= line + COLUMN_BALANCE_TOLERANCE_MPT.to_pt()
+        };
+        if closing_odd {
+            diagnostics.push(LayoutDiagnostic {
+                code: COLUMN_CLOSING_ODD.to_string(),
+                severity: DiagnosticSeverity::Info,
+                message: format!("frame_{}_b{}", page_num, band_idx),
+                page_index,
+                bottom_delta_pt: None,
+                waiver: None,
+            });
+        }
+
         // Stage 4: Micro-leading alignment when Balanced across >= 2 populated columns.
         let populated_for_balance = frames.iter().filter(|f| f.lines.len() >= 2).count();
         if distribution == ColumnDistributionMode::Balanced
             && num_cols >= 2
             && populated_for_balance >= 2
+            && !closing_odd
         {
             SharedColumnHeightBalancer::balance_page_frames(
                 &mut frames,
@@ -825,6 +908,7 @@ impl ColumnBalanceSolver {
             && num_cols >= 2
             && items.len() >= 2
             && residual_delta_mpt > COLUMN_BALANCE_TOLERANCE_MPT
+            && !closing_odd
         {
             let delta_pt = residual_delta_mpt.to_pt();
             diagnostics.push(LayoutDiagnostic {
@@ -1251,6 +1335,7 @@ impl ContinuousColumnPaginator {
                     &config.flow_id,
                     y_cursor,
                     avail_h.max(items[cursor].line.height),
+                    false,
                 );
                 let span_h = outcome.band_height_pt;
                 page_frames.extend(outcome.frames);
@@ -1303,6 +1388,7 @@ impl ContinuousColumnPaginator {
                         &config.flow_id,
                         y_cursor,
                         eff_avail,
+                        take == slice.len(),
                     )
                 };
                 let mut outcome = solve(take);
@@ -1732,6 +1818,29 @@ mod tests {
                     && d.severity == DiagnosticSeverity::Warning),
             "Expected COLUMN_BALANCE_DELTA_EXCEEDED warning when residual delta > 2.0pt"
         );
+    }
+
+    #[test]
+    fn closing_band_with_odd_lines_is_not_spread_or_flagged() {
+        // Five lines that end the text, in two columns: three and two. The
+        // second column keeps its lines on the first one's baselines.
+        let area = PhysicalRect::new(40.0, 40.0, 340.0, 400.0);
+        let cfg = ColumnFlowConfig {
+            column_count: 2,
+            column_gutter_pt: 16.0,
+            column_distribution: ColumnDistributionMode::Balanced,
+            ..Default::default()
+        };
+        let pages = ContinuousColumnPaginator::paginate_section(&[make_para(0, 5, 14.0)], &[], &cfg, |_| area);
+        assert_eq!(pages.len(), 1);
+        let f = &pages[0].frames;
+        assert_eq!((f[0].lines.len(), f[1].lines.len()), (3, 2));
+        for (a, b) in f[0].lines.iter().zip(f[1].lines.iter()) {
+            assert!((a.baseline_y - b.baseline_y).abs() < 0.01, "baselines differ: {} vs {}", a.baseline_y, b.baseline_y);
+        }
+        let d = &pages[0].diagnostics;
+        assert!(!d.iter().any(|d| d.code == "COLUMN_BALANCE_DELTA_EXCEEDED"), "{d:?}");
+        assert!(d.iter().any(|d| d.code == COLUMN_CLOSING_ODD), "{d:?}");
     }
 
     #[test]
