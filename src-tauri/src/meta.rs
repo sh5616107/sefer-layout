@@ -261,6 +261,10 @@ pub struct UiMeta {
     /// leader line (`Design::header_leader`), the left one mirrored.
     #[serde(default)]
     pub header_leader_orn: Option<crate::library::LibImg>,
+    /// How a line runs on into that ornament (`libpack::join_profile`),
+    /// taken from its drawing whenever the book's settings are synced.
+    #[serde(skip)]
+    pub header_leader_join: Vec<[f32; 2]>,
     /// An ornament under the title of the table of contents, from the
     /// library, and its width in percent of the column (0: by its shape).
     #[serde(default)]
@@ -311,6 +315,7 @@ impl Default for UiMeta {
             note_sep_orn: None,
             note_sep_side_orn: None,
             header_leader_orn: None,
+            header_leader_join: Vec::new(),
             toc_orn: None,
             toc_orn_size: 0.0,
             divider_frame: None,

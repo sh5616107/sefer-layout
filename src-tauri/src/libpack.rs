@@ -406,6 +406,251 @@ fn nominal_opening(svg: &str) -> [f32; 4] {
     [i / NOMINAL.0, t / NOMINAL.1, 1.0 - i / NOMINAL.0, 1.0 - b / NOMINAL.1]
 }
 
+/// How far a line at the drawing's middle height may run on into it from
+/// its left edge before it meets the drawing (a half ornament grows out of
+/// a line there, thin as a hair at first). A staircase of `[x, dy]`, parts
+/// of the width and of the height: the line may run to the first `x` whose
+/// ink lies more than `dy` from the middle (see `join_reach`). Small closed
+/// shapes (a dot, a diamond) stop it wherever they lie.
+pub fn join_profile(svg: &str) -> Vec<[f32; 2]> {
+    let (w, h) = view_box(svg);
+    let mid = h / 2.0;
+    let mut marks: Vec<[f32; 2]> = Vec::new();
+    for pts in shapes(svg) {
+        let Some(&[fx, fy]) = pts.first() else { continue };
+        let (mut x0, mut y0, mut x1, mut y1) = (fx, fy, fx, fy);
+        for &[x, y] in &pts {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+        if x1 - x0 < 3.0 * (y1 - y0) {
+            marks.push([x0, f32::INFINITY]);
+        } else {
+            marks.extend(pts.iter().map(|&[x, y]| [x, (y - mid).abs()]));
+        }
+    }
+    marks.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut out = Vec::new();
+    let mut top = -1.0f32;
+    for [x, dy] in marks {
+        if dy > top {
+            top = dy;
+            out.push([(x / w).clamp(0.0, 1.0), dy / h]);
+        }
+    }
+    out
+}
+
+/// How far, as a part of its width, a line `band` thick (as a part of the
+/// drawing's height) runs on into a drawing with this `join_profile`.
+pub fn join_reach(profile: &[[f32; 2]], band: f32) -> f32 {
+    profile.iter().find(|p| p[1] > band / 2.0).map_or(1.0, |p| p[0])
+}
+
+/// The outline points of each shape in a drawing (a path's each part, a
+/// circle, a polygon...), in the drawing's units, its groups' transforms
+/// applied. Arcs are taken by their end points.
+fn shapes(svg: &str) -> Vec<Vec<[f32; 2]>> {
+    type M = [f32; 6];
+    let mul = |a: M, b: M| -> M {
+        [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]]
+    };
+    let attr = |tag: &str, name: &str| -> Option<String> {
+        let key = format!(" {name}=\"");
+        let at = tag.find(&key)? + key.len();
+        Some(tag[at..at + tag[at..].find('"')?].to_string())
+    };
+    let num = |tag: &str, name: &str| attr(tag, name).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0);
+    let transform = |tag: &str| -> M {
+        let mut m: M = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let Some(t) = attr(tag, "transform") else { return m };
+        for part in t.split(')') {
+            let Some((name, args)) = part.split_once('(') else { continue };
+            let v = numbers(args);
+            let g = |k: usize, d: f32| v.get(k).copied().unwrap_or(d);
+            let step: M = match name.trim() {
+                "matrix" if v.len() == 6 => [v[0], v[1], v[2], v[3], v[4], v[5]],
+                "translate" => [1.0, 0.0, 0.0, 1.0, g(0, 0.0), g(1, 0.0)],
+                "scale" => [g(0, 1.0), 0.0, 0.0, g(1, g(0, 1.0)), 0.0, 0.0],
+                _ => continue,
+            };
+            m = mul(m, step);
+        }
+        m
+    };
+    let mut out = Vec::new();
+    let mut stack: Vec<M> = vec![[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]];
+    let mut rest = svg;
+    while let Some(lt) = rest.find('<') {
+        let Some(gt) = rest[lt..].find('>').map(|k| k + lt) else { break };
+        let tag = &rest[lt..=gt];
+        rest = &rest[gt + 1..];
+        let name: String = tag[1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '/').collect();
+        let closed = tag.ends_with("/>");
+        let m = mul(*stack.last().unwrap_or(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), transform(tag));
+        let put = |pts: Vec<[f32; 2]>| -> Vec<[f32; 2]> { pts.into_iter().map(|[x, y]| [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]).collect() };
+        let ring = |cx: f32, cy: f32, rx: f32, ry: f32| -> Vec<[f32; 2]> {
+            (0..16).map(|k| { let a = k as f32 * std::f32::consts::TAU / 16.0; [cx + rx * a.cos(), cy + ry * a.sin()] }).collect()
+        };
+        match name.as_str() {
+            "g" if !closed => stack.push(m),
+            "/g" => {
+                if stack.len() > 1 {
+                    stack.pop();
+                }
+            }
+            "path" => out.extend(attr(tag, "d").map(|d| path_points(&d)).unwrap_or_default().into_iter().map(put)),
+            "circle" => out.push(put(ring(num(tag, "cx"), num(tag, "cy"), num(tag, "r"), num(tag, "r")))),
+            "ellipse" => out.push(put(ring(num(tag, "cx"), num(tag, "cy"), num(tag, "rx"), num(tag, "ry")))),
+            "rect" => {
+                let (x, y, w, h) = (num(tag, "x"), num(tag, "y"), num(tag, "width"), num(tag, "height"));
+                out.push(put(vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]]));
+            }
+            "line" => out.push(put(vec![[num(tag, "x1"), num(tag, "y1")], [num(tag, "x2"), num(tag, "y2")]])),
+            "polygon" | "polyline" => {
+                let v = numbers(&attr(tag, "points").unwrap_or_default());
+                out.push(put(v.chunks_exact(2).map(|c| [c[0], c[1]]).collect()));
+            }
+            _ => {}
+        }
+    }
+    out.retain(|p: &Vec<[f32; 2]>| !p.is_empty());
+    out
+}
+
+/// The numbers in a list ("1,2 -3.5.5e1").
+fn numbers(s: &str) -> Vec<f32> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let flush = |cur: &mut String, out: &mut Vec<f32>| {
+        if let Ok(v) = cur.parse() {
+            out.push(v);
+        }
+        cur.clear();
+    };
+    let mut prev = ' ';
+    for c in s.chars() {
+        let new = match c {
+            '-' | '+' => !matches!(prev, 'e' | 'E'),
+            '.' => cur.contains('.') || cur.contains(['e', 'E']),
+            '0'..='9' | 'e' | 'E' => false,
+            _ => {
+                flush(&mut cur, &mut out);
+                prev = c;
+                continue;
+            }
+        };
+        if new {
+            flush(&mut cur, &mut out);
+        }
+        cur.push(c);
+        prev = c;
+    }
+    flush(&mut cur, &mut out);
+    out
+}
+
+/// Points along each part of a path, its curves and long lines sampled.
+fn path_points(d: &str) -> Vec<Vec<[f32; 2]>> {
+    let mut out: Vec<Vec<[f32; 2]>> = Vec::new();
+    let mut cur: Vec<[f32; 2]> = Vec::new();
+    let (mut p, mut start, mut ctrl) = ([0.0f32, 0.0], [0.0f32, 0.0], None::<[f32; 2]>);
+    let seg = |cur: &mut Vec<[f32; 2]>, f: &dyn Fn(f32) -> [f32; 2]| {
+        for k in 1..=8 {
+            cur.push(f(k as f32 / 8.0));
+        }
+    };
+    // Commands and their numbers.
+    let mut cmds: Vec<(char, Vec<f32>)> = Vec::new();
+    for (i, c) in d.char_indices() {
+        if c.is_ascii_alphabetic() && c != 'e' && c != 'E' {
+            let end = d[i + 1..].find(|ch: char| ch.is_ascii_alphabetic() && ch != 'e' && ch != 'E').map_or(d.len(), |k| k + i + 1);
+            cmds.push((c, numbers(&d[i + 1..end])));
+        }
+    }
+    for (c, v) in cmds {
+        let rel = c.is_ascii_lowercase();
+        let n = match c.to_ascii_uppercase() {
+            'M' | 'L' | 'T' => 2,
+            'H' | 'V' => 1,
+            'C' => 6,
+            'S' | 'Q' => 4,
+            'A' => 7,
+            _ => 0,
+        };
+        if n == 0 {
+            cur.push(start);
+            p = start;
+            ctrl = None;
+            continue;
+        }
+        for (k, a) in v.chunks_exact(n).enumerate() {
+            let o = if rel { p } else { [0.0, 0.0] };
+            let at = |i: usize| [o[0] + a[i], o[1] + a[i + 1]];
+            let up = c.to_ascii_uppercase();
+            let mut next_ctrl = None;
+            match (up, k) {
+                ('M', 0) => {
+                    if !cur.is_empty() {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                    p = at(0);
+                    start = p;
+                    cur.push(p);
+                    ctrl = None;
+                    continue;
+                }
+                ('M' | 'L' | 'T' | 'A', _) => {
+                    let q = if up == 'A' { at(5) } else { at(0) };
+                    let s = p;
+                    seg(&mut cur, &|t| [s[0] + (q[0] - s[0]) * t, s[1] + (q[1] - s[1]) * t]);
+                    p = q;
+                }
+                ('H', _) => {
+                    let q = [if rel { p[0] + a[0] } else { a[0] }, p[1]];
+                    let s = p;
+                    seg(&mut cur, &|t| [s[0] + (q[0] - s[0]) * t, s[1]]);
+                    p = q;
+                }
+                ('V', _) => {
+                    let q = [p[0], if rel { p[1] + a[0] } else { a[0] }];
+                    cur.push(q);
+                    p = q;
+                }
+                ('C' | 'S', _) => {
+                    let (c1, c2, q) = if up == 'C' {
+                        (at(0), at(2), at(4))
+                    } else {
+                        (ctrl.map_or(p, |r| [2.0 * p[0] - r[0], 2.0 * p[1] - r[1]]), at(0), at(2))
+                    };
+                    let s = p;
+                    seg(&mut cur, &|t| {
+                        let u = 1.0 - t;
+                        let (a0, a1, a2, a3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+                        [a0 * s[0] + a1 * c1[0] + a2 * c2[0] + a3 * q[0], a0 * s[1] + a1 * c1[1] + a2 * c2[1] + a3 * q[1]]
+                    });
+                    p = q;
+                    next_ctrl = Some(c2);
+                }
+                ('Q', _) => {
+                    let (c1, q) = (at(0), at(2));
+                    let s = p;
+                    seg(&mut cur, &|t| {
+                        let u = 1.0 - t;
+                        [u * u * s[0] + 2.0 * u * t * c1[0] + t * t * q[0], u * u * s[1] + 2.0 * u * t * c1[1] + t * t * q[1]]
+                    });
+                    p = q;
+                }
+                _ => {}
+            }
+            ctrl = next_ctrl;
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
 /// Whether a book asset is a drawing from this library.
 pub fn is_vector(asset: &str) -> bool {
     asset.ends_with(".svg")
