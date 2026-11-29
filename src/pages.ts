@@ -556,6 +556,9 @@ async function placeAt(spot: Spot): Promise<boolean> {
   const parts = await import("./parts");
   if (S.part !== spot.part_id) parts.selectPart(spot.part_id, false);
   if (S.rightTab !== "text") parts.setTab("text");
+  // Picking the part or the tab starts loading the text: the cursor goes in
+  // only once it is in, or the load wipes the jump out.
+  await editor.ready();
   const place = () => (spot.note ? notes.placeCaret(spot.par_id, spot.offset) : editor.placeCaret(spot.par_id, spot.offset));
   if (place()) return true;
   await parts.reloadEditor();
