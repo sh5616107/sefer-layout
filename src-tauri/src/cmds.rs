@@ -2765,6 +2765,7 @@ pub async fn fix_columns(page: usize, fill: bool, app: AppHandle, st: State<'_, 
             message: "הרווח החסר חולק בין הפסקאות והשורות בעמוד הזה בלבד.".into(),
         });
     };
+    let short = lay.diags.iter().any(|d| d.page == page && d.code == "SHORT_LAST_PAGE" && d.status != "waived");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
     let fix = tauri::async_runtime::spawn_blocking(move || crate::layout::solve_balance(&root, &meta, &engine, &lay, page, deadline))
         .await
@@ -2772,7 +2773,12 @@ pub async fn fix_columns(page: usize, fill: bool, app: AppHandle, st: State<'_, 
     let Some(fix) = fix else {
         return Ok(BalanceResult {
             fixed: false,
-            message: "לא נמצא בעמוד שינוי קל (צמצום פסקה או הקטנת הרווח סביב כותרת) שפותר את הבעיה.".into(),
+            message: if short {
+                "לא נמצאו בעמודים שלפניו פסקאות שצמצום קל שלהן מכניס את השורות. אפשר לקצר מעט את הטקסט בסוף הקטע, או לאשר את העמוד כמו שהוא."
+            } else {
+                "לא נמצא בעמוד שינוי קל (צמצום פסקה או הקטנת הרווח סביב כותרת) שפותר את הבעיה."
+            }
+            .into(),
         });
     };
     let r = with_book(&st, |b| {
@@ -2801,7 +2807,9 @@ pub async fn fix_columns(page: usize, fill: bool, app: AppHandle, st: State<'_, 
             })
             .collect::<Vec<_>>()
             .join("; ");
-        let message = if fix.remaining <= crate::layout::GAP_TOLERANCE {
+        let message = if short {
+            format!("{list}. השורות נכנסו לעמודים שלפניו, והעמוד הכמעט ריק נעלם.")
+        } else if fix.remaining <= crate::layout::GAP_TOLERANCE {
             format!("{list}. העמוד תוקן.")
         } else if fix.remaining >= 100.0 {
             format!("{list}. השורה הבודדת עדיין לא נפתרה לגמרי.")

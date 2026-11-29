@@ -1510,12 +1510,23 @@ pub const GAP_TOLERANCE: f32 = 0.5;
 /// A gap up to this size is closed on any page, flagged by the engine or not.
 const SMALL_GAP_MAX: f32 = 24.0;
 
+/// Bands of columns where the text ends with one line more in the earlier
+/// columns (an odd number of lines): set so on purpose, never spread and
+/// never counted as uneven. By the frame id prefix (`frame_{page}_b{band}`).
+fn odd_bands(p: &PageLayoutBox) -> HashSet<&str> {
+    p.diagnostics.iter().filter(|d| d.code == tok_typeset::column_flow::COLUMN_CLOSING_ODD).map(|d| d.message.as_str()).collect()
+}
+
 /// Largest difference between the last baselines of columns set side by side.
 fn column_gap(p: &PageLayoutBox) -> f32 {
     use std::collections::BTreeMap;
+    let odd = odd_bands(p);
     let mut groups: BTreeMap<&str, Vec<f32>> = BTreeMap::new();
     for f in &p.frames {
         if let (Some(pos), Some(l)) = (f.frame_id.find("_col_"), f.lines.last()) {
+            if odd.contains(&f.frame_id[..pos]) {
+                continue;
+            }
             groups.entry(&f.frame_id[..pos]).or_default().push(f.rect.y + l.baseline_y);
         }
     }
@@ -1540,9 +1551,13 @@ fn balance_columns(pages: &mut [PageLayoutBox], fill: &[String]) {
         // A page the user asked to fill takes as much space as it needs.
         let filled = page_pars(p).first().is_some_and(|id| fill.contains(&id.to_string()));
         let (para_gap_cap, line_gap_cap) = if filled { (60.0f32, 6.0f32) } else { (6.0, 1.0) };
+        let odd: HashSet<String> = odd_bands(p).into_iter().map(str::to_string).collect();
         let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (i, f) in p.frames.iter().enumerate() {
             if let Some(pos) = f.frame_id.find("_col_") {
+                if odd.contains(&f.frame_id[..pos]) {
+                    continue;
+                }
                 groups.entry(f.frame_id[..pos].to_string()).or_default().push(i);
             }
         }
@@ -2252,7 +2267,7 @@ fn diagnose(
 
     // 1. Engine diagnostics.
     for p in pages {
-        for d in &p.diagnostics {
+        for d in p.diagnostics.iter().filter(|d| d.code != tok_typeset::column_flow::COLUMN_CLOSING_ODD) {
             let (title, suggestion, fix) = match d.code.as_str() {
                 "COLUMN_BALANCE_DELTA_EXCEEDED" => (
                     "הטורים לא מסתיימים באותו גובה",
@@ -2298,6 +2313,47 @@ fn diagnose(
                 fix: fix.into(),
             });
         }
+    }
+
+    // 1b. The last page of a section or part (the next text starts a new
+    // page) with only a few lines on it. The page looks all but empty, and
+    // balancing its columns cannot help: the lines belong on the page before.
+    for (pi, p) in pages.iter().enumerate() {
+        let Some(prev) = pi.checked_sub(1).and_then(|i| pages.get(i)) else { continue };
+        if page_part.get(pi - 1) != page_part.get(pi) || col_lines(prev) == 0 {
+            continue;
+        }
+        let longest = p.frames.iter().filter(|f| f.frame_id.contains("_col_")).map(|f| f.lines.len()).max().unwrap_or(0);
+        if longest == 0 || longest > SHORT_END_LINES {
+            continue;
+        }
+        if ends_flow(doc, meta, pages, page_part, pi).is_none() || ends_flow(doc, meta, pages, page_part, pi - 1).is_some() {
+            continue;
+        }
+        let first = page_pars(p).first().copied();
+        let part = first.and_then(|id| part_of_par.get(&id).copied()).unwrap_or(0);
+        let n = col_lines(p);
+        // Its lines are the whole problem: no separate report for their columns.
+        out.retain(|d| !(d.page == p.page_index && (d.code == "COLUMN_BALANCE_DELTA_EXCEEDED" || d.code == LONE_LINE)));
+        out.push(DiagItem {
+            id: format!("{SHORT_END}:{}", first.map(|i| i.to_string()).unwrap_or_default()),
+            code: SHORT_END.into(),
+            severity: "warning".into(),
+            page: p.page_index,
+            title: "עמוד סיום עם שורות ספורות".into(),
+            message: if n == 1 { "בעמוד האחרון לפני העמוד החדש נשארה שורה אחת בלבד.".to_string() } else { format!("בעמוד האחרון לפני העמוד החדש נשארו רק {n} שורות.") },
+            suggestion: "התוכנה תצמצם מעט כמה פסקאות בעמודים שלפניו, כדי שהשורות ייכנסו לשם והעמוד הזה ייעלם.".into(),
+            anchor: first.map(|i| i.to_string()),
+            anchor_hash: first.and_then(|id| infos.get(&id)).map(|i| text_hash(&i.node.text)),
+            part_id: part_id(part),
+            part_name: part_name(part),
+            status: "open".into(),
+            waiver_reason: None,
+            waiver_scope: None,
+            mark: None,
+            size: None,
+            fix: "balance".into(),
+        });
     }
 
     // 2. Overflow and heading at the bottom of a page.
@@ -2656,9 +2712,13 @@ pub struct BalanceFix {
 fn page_delta(lay: &Layout, page: usize) -> f32 {
     use std::collections::BTreeMap;
     let Some(p) = lay.pages.get(page) else { return 0.0 };
+    let odd = odd_bands(p);
     let mut groups: BTreeMap<String, Vec<f32>> = BTreeMap::new();
     for f in &p.frames {
         if let (Some(pos), Some(l)) = (f.frame_id.find("_col_"), f.lines.last()) {
+            if odd.contains(&f.frame_id[..pos]) {
+                continue;
+            }
             groups.entry(f.frame_id[..pos].to_string()).or_default().push(f.rect.y + l.baseline_y);
         }
     }
@@ -2670,6 +2730,10 @@ fn page_delta(lay: &Layout, page: usize) -> f32 {
 }
 
 const LONE_LINE: &str = "COLUMN_WIDOW_ORPHAN_RELAXED";
+/// The last page of a section with only a few lines (see `diagnose`).
+const SHORT_END: &str = "SHORT_LAST_PAGE";
+/// A closing page whose longest column has at most this many lines is short.
+const SHORT_END_LINES: usize = 4;
 
 /// Open problems other than the one being fixed (`code` on `page`).
 fn other_problems(lay: &Layout, page: usize, code: &str) -> usize {
@@ -2756,6 +2820,111 @@ fn layouts_of(root: &DocumentRoot, engine: &TypesettingEngine, base: &Layout, me
 /// seldom enough (the lines may bring a footnote with them). Then gives back
 /// every change that turns out not to be needed.
 #[allow(clippy::too_many_arguments)]
+/// Takes back onto the pages before it the few lines left on the last page
+/// of a section (`page`, ended by `end_par`), so that the page goes away.
+/// Paragraphs on the pages before are tightened a little, one at a time and
+/// cheapest first (those whose last line is short lose a line with the least
+/// tightening); a paragraph whose tightening brings a new problem anywhere
+/// (a line into the gutter, uneven columns) is passed over.
+fn pull_back_short_end(
+    root: &DocumentRoot,
+    meta: &UiMeta,
+    engine: &TypesettingEngine,
+    lay: &Layout,
+    page: usize,
+    end_par: &str,
+    deadline: std::time::Instant,
+) -> Option<BalanceFix> {
+    const PAGES_BACK: usize = 5;
+    const MAX_CANDS: usize = 30;
+    let key = |d: &DiagItem| format!("{}|{}", d.code, d.anchor.as_deref().unwrap_or(""));
+    // A line left alone at the top or bottom of a column is a smaller fault
+    // than a page all but empty, and may come with taking the lines back.
+    let open = |d: &&DiagItem| d.status != "waived" && (d.severity == "error" || d.severity == "warning") && d.code != SHORT_END;
+    let before: HashSet<String> = lay.diags.iter().filter(open).map(key).collect();
+    let clean = |l: &Layout| l.pages.len() <= lay.pages.len() && !l.diags.iter().filter(open).any(|d| !before.contains(&key(d)));
+    let gone = |l: &Layout| last_page_of_par(l, end_par).is_some_and(|lp| lp < page);
+    let doc = prepared(root, meta);
+    let mut cands: Vec<(String, f32, i8)> = Vec::new();
+    for p in lay.pages.iter().take(page).skip(page.saturating_sub(PAGES_BACK)) {
+        for f in p.frames.iter().filter(|f| f.frame_id.contains("_col_")) {
+            for ln in &f.lines {
+                let Some(pid) = ln.paragraph_id else { continue };
+                let id = pid.to_string();
+                let (a, b) = ln.horizontal_extent();
+                let fill = if b > a { (b - a) / f.rect.width.max(1.0) } else { 0.0 };
+                if let Some(c) = cands.iter_mut().find(|c| c.0 == id) {
+                    c.1 = fill;
+                } else {
+                    cands.push((id, fill, 0));
+                }
+            }
+        }
+    }
+    // Already tightened as far as it goes, or a heading: not a candidate.
+    cands.retain(|c| find_par(root, &c.0).is_some_and(|p| heading_depth(&p.style_id).is_none()));
+    for c in cands.iter_mut() {
+        let Some(width) = par_width(lay, &c.0) else { continue };
+        c.2 = fit_level_in(engine, &doc, meta, width, &c.0, -1).unwrap_or(0);
+    }
+    cands.retain(|c| c.2 != 0);
+    cands.sort_by(|a, b| a.1.total_cmp(&b.1));
+    cands.truncate(MAX_CANDS);
+    let mut m = meta.clone();
+    let mut kept: Vec<usize> = Vec::new();
+    let mut done = false;
+    for (i, c) in cands.iter().enumerate() {
+        if std::time::Instant::now() > deadline {
+            return None;
+        }
+        let prev = m.par_tight.get(&c.0).copied();
+        m.par_tight.insert(c.0.clone(), c.2);
+        let l = trial_layout(root, &m, engine, lay);
+        if !clean(&l) {
+            match prev {
+                Some(v) => m.par_tight.insert(c.0.clone(), v),
+                None => m.par_tight.remove(&c.0),
+            };
+            continue;
+        }
+        kept.push(i);
+        if gone(&l) {
+            done = true;
+            break;
+        }
+    }
+    if !done {
+        return None;
+    }
+    // Give back the changes that are not needed, one at a time.
+    for &i in kept.clone().iter() {
+        if std::time::Instant::now() > deadline {
+            break;
+        }
+        let c = &cands[i];
+        let mut m2 = m.clone();
+        match meta.par_tight.get(&c.0) {
+            Some(v) => m2.par_tight.insert(c.0.clone(), *v),
+            None => m2.par_tight.remove(&c.0),
+        };
+        let l = trial_layout(root, &m2, engine, lay);
+        if gone(&l) && clean(&l) {
+            m = m2;
+            kept.retain(|&k| k != i);
+        }
+    }
+    let changes = kept
+        .iter()
+        .map(|&i| FitChange {
+            id: cands[i].0.clone(),
+            level: cands[i].2,
+            text: find_par(root, &cands[i].0).map(|p| p.text.chars().take(30).collect()).unwrap_or_default(),
+            space: false,
+        })
+        .collect();
+    Some(BalanceFix { changes, remaining: 0.0 })
+}
+
 fn empty_flow_end(
     root: &DocumentRoot,
     meta: &UiMeta,
@@ -2856,11 +3025,14 @@ fn last_page_of_par(lay: &Layout, par: &str) -> Option<usize> {
 /// new page: the book or a part ends there, or the next paragraph starts a
 /// new page (a chapter heading, a page break).
 fn page_ends_flow(root: &DocumentRoot, meta: &UiMeta, lay: &Layout, page: usize) -> Option<String> {
-    let p = lay.pages.get(page)?;
+    ends_flow(root, meta, &lay.pages, &lay.page_part, page)
+}
+fn ends_flow(root: &DocumentRoot, meta: &UiMeta, pages: &[PageLayoutBox], page_part: &[String], page: usize) -> Option<String> {
+    let p = pages.get(page)?;
     let last = p.frames.iter().filter(|f| f.frame_id.contains("_col_")).flat_map(|f| f.lines.iter()).filter_map(|l| l.paragraph_id).last()?;
     let last = last.to_string();
-    let Some(next) = lay.pages.get(page + 1) else { return Some(last) };
-    if lay.page_part.get(page + 1) != lay.page_part.get(page) {
+    let Some(next) = pages.get(page + 1) else { return Some(last) };
+    if page_part.get(page + 1) != page_part.get(page) {
         return Some(last);
     }
     let first = next.frames.iter().filter(|f| f.frame_id.contains("_col_")).flat_map(|f| f.lines.iter()).find_map(|l| l.paragraph_id)?;
@@ -2879,6 +3051,11 @@ pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEng
     const ROUNDS: usize = 5;
     const TRIALS: usize = 12;
     lay.pages.get(page)?;
+    // A short last page of a section: its lines go back onto the pages before.
+    if lay.diags.iter().any(|d| d.page == page && d.code == SHORT_END && d.status != "waived") {
+        let par = page_ends_flow(root, meta, lay, page)?;
+        return pull_back_short_end(root, meta, engine, lay, page, &par, deadline);
+    }
     // A lone line is fixed from this page and the one before it.
     let lone = lay.diags.iter().any(|d| d.page == page && d.code == LONE_LINE && d.status != "waived")
         && !lay.diags.iter().any(|d| d.page == page && d.code == "COLUMN_BALANCE_DELTA_EXCEEDED" && d.status != "waived");
