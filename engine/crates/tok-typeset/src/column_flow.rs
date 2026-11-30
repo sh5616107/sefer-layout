@@ -28,9 +28,14 @@ pub const COLUMN_BALANCE_TOLERANCE_MPT: Mpt = Mpt(2_000);
 
 /// Info marker for a band where the text ends with one line more in the
 /// earlier columns than in the later ones (an odd line count). Its message is
-/// the band's frame id prefix (`frame_{page}_b{band}`), so later passes leave
-/// those columns as they are.
+/// the band's frame id prefix (`frame_{page}_b{band}`), so later passes do
+/// not spread those columns (the uneven end is reported on its own).
 pub const COLUMN_CLOSING_ODD: &str = "COLUMN_CLOSING_ODD";
+
+/// Info marker for a band of balanced columns where the text ends (the end
+/// of a section, or before a heading across the columns). Its message is the
+/// band's frame id prefix, like [`COLUMN_CLOSING_ODD`].
+pub const COLUMN_CLOSING: &str = "COLUMN_CLOSING";
 
 struct BodyBuild {
     frames: Vec<TextFrameBox>,
@@ -859,10 +864,10 @@ impl ColumnBalanceSolver {
 
         // The text ends in this band (the end of a section, or before a
         // heading across the columns) and its lines do not divide evenly:
-        // the earlier columns take one line more than the later ones. This
-        // is how a closing band is set; the columns keep their lines on the
-        // same baselines rather than spreading the shorter one, and it is not
-        // a fault to report.
+        // the earlier columns take one line more than the later ones. The
+        // columns keep their lines on the same baselines rather than
+        // spreading the shorter one; the uneven end is still reported, to be
+        // fixed by a paragraph one line shorter or longer.
         let closing_odd = closing && distribution == ColumnDistributionMode::Balanced && num_cols >= 2 && {
             let counts: Vec<usize> = frames.iter().map(|f| f.lines.len()).collect();
             let (mx, mn) = (counts.iter().copied().max().unwrap_or(0), counts.iter().copied().min().unwrap_or(0));
@@ -873,8 +878,20 @@ impl ColumnBalanceSolver {
             // gap counts in it).
             let ls = &frames[0].lines;
             let line = ls.windows(2).map(|w| w[1].baseline_y - w[0].baseline_y).fold(ls.first().map_or(0.0, |l| l.baseline_y), f32::max);
-            mx == mn + 1 && counts.windows(2).all(|w| w[0] >= w[1]) && gap <= line + COLUMN_BALANCE_TOLERANCE_MPT.to_pt()
+            // (A gap of a few points, from the space between paragraphs, is
+            // closed like any other.)
+            mx == mn + 1 && counts.windows(2).all(|w| w[0] >= w[1]) && gap > line / 2.0 && gap <= line + COLUMN_BALANCE_TOLERANCE_MPT.to_pt()
         };
+        if closing && distribution == ColumnDistributionMode::Balanced && num_cols >= 2 {
+            diagnostics.push(LayoutDiagnostic {
+                code: COLUMN_CLOSING.to_string(),
+                severity: DiagnosticSeverity::Info,
+                message: format!("frame_{}_b{}", page_num, band_idx),
+                page_index,
+                bottom_delta_pt: None,
+                waiver: None,
+            });
+        }
         if closing_odd {
             diagnostics.push(LayoutDiagnostic {
                 code: COLUMN_CLOSING_ODD.to_string(),
@@ -938,7 +955,6 @@ impl ColumnBalanceSolver {
             && num_cols >= 2
             && items.len() >= 2
             && residual_delta_mpt > COLUMN_BALANCE_TOLERANCE_MPT
-            && !closing_odd
         {
             let delta_pt = residual_delta_mpt.to_pt();
             diagnostics.push(LayoutDiagnostic {
@@ -1789,7 +1805,10 @@ mod tests {
         assert_eq!(bal_pages[0].frames.len(), 2);
         assert_eq!(bal_pages[0].frames[0].lines.len(), 3);
         assert_eq!(bal_pages[0].frames[1].lines.len(), 3);
-        assert!(bal_pages[0].diagnostics.is_empty());
+        assert!(bal_pages[0]
+            .diagnostics
+            .iter()
+            .all(|d| d.severity == DiagnosticSeverity::Info));
         assert_eq!(bal_pages[0].column_rules.len(), 1);
     }
 
@@ -1851,7 +1870,7 @@ mod tests {
     }
 
     #[test]
-    fn closing_band_with_odd_lines_is_not_spread_or_flagged() {
+    fn closing_band_with_odd_lines_is_not_spread_but_flagged() {
         // Five lines that end the text, in two columns: three and two. The
         // second column keeps its lines on the first one's baselines.
         let area = PhysicalRect::new(40.0, 40.0, 340.0, 400.0);
@@ -1869,7 +1888,7 @@ mod tests {
             assert!((a.baseline_y - b.baseline_y).abs() < 0.01, "baselines differ: {} vs {}", a.baseline_y, b.baseline_y);
         }
         let d = &pages[0].diagnostics;
-        assert!(!d.iter().any(|d| d.code == "COLUMN_BALANCE_DELTA_EXCEEDED"), "{d:?}");
+        assert!(d.iter().any(|d| d.code == "COLUMN_BALANCE_DELTA_EXCEEDED"), "{d:?}");
         assert!(d.iter().any(|d| d.code == COLUMN_CLOSING_ODD), "{d:?}");
     }
 

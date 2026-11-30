@@ -1509,10 +1509,17 @@ fn add_note_rules(pages: &mut [PageLayoutBox], doc: &DocumentRoot, meta: &UiMeta
 pub const GAP_TOLERANCE: f32 = 0.5;
 /// A gap up to this size is closed on any page, flagged by the engine or not.
 const SMALL_GAP_MAX: f32 = 24.0;
+/// Most a space between paragraphs may open, in the columns where the text
+/// ends, to bring them to the same height.
+const CLOSING_GAP_MAX: f32 = 16.0;
+/// ...and the space between its lines, per line.
+const CLOSING_LINE_MAX: f32 = 3.0;
 
 /// Bands of columns where the text ends with one line more in the earlier
-/// columns (an odd number of lines): set so on purpose, never spread and
-/// never counted as uneven. By the frame id prefix (`frame_{page}_b{band}`).
+/// columns (an odd number of lines): never spread to close the gap (unless
+/// the user asked to fill the page), since lines out of step across the
+/// columns look worse; still reported as uneven, for a paragraph to be made
+/// a line shorter or longer. By the frame id prefix (`frame_{page}_b{band}`).
 fn odd_bands(p: &PageLayoutBox) -> HashSet<&str> {
     p.diagnostics.iter().filter(|d| d.code == tok_typeset::column_flow::COLUMN_CLOSING_ODD).map(|d| d.message.as_str()).collect()
 }
@@ -1520,13 +1527,9 @@ fn odd_bands(p: &PageLayoutBox) -> HashSet<&str> {
 /// Largest difference between the last baselines of columns set side by side.
 fn column_gap(p: &PageLayoutBox) -> f32 {
     use std::collections::BTreeMap;
-    let odd = odd_bands(p);
     let mut groups: BTreeMap<&str, Vec<f32>> = BTreeMap::new();
     for f in &p.frames {
         if let (Some(pos), Some(l)) = (f.frame_id.find("_col_"), f.lines.last()) {
-            if odd.contains(&f.frame_id[..pos]) {
-                continue;
-            }
             groups.entry(&f.frame_id[..pos]).or_default().push(f.rect.y + l.baseline_y);
         }
     }
@@ -1551,23 +1554,36 @@ fn balance_columns(pages: &mut [PageLayoutBox], fill: &[String]) {
         // A page the user asked to fill takes as much space as it needs.
         let filled = page_pars(p).first().is_some_and(|id| fill.contains(&id.to_string()));
         let (para_gap_cap, line_gap_cap) = if filled { (60.0f32, 6.0f32) } else { (6.0, 1.0) };
-        let odd: HashSet<String> = odd_bands(p).into_iter().map(str::to_string).collect();
+        let odd: HashSet<String> = if filled { HashSet::new() } else { odd_bands(p).into_iter().map(str::to_string).collect() };
+        let closing: HashSet<String> = p.diagnostics.iter().filter(|d| d.code == tok_typeset::column_flow::COLUMN_CLOSING).map(|d| d.message.clone()).collect();
         let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (i, f) in p.frames.iter().enumerate() {
             if let Some(pos) = f.frame_id.find("_col_") {
-                if odd.contains(&f.frame_id[..pos]) {
-                    continue;
-                }
                 groups.entry(f.frame_id[..pos].to_string()).or_default().push(i);
             }
         }
         let mut residual = 0.0f32;
-        for idxs in groups.values() {
+        for (key, idxs) in &groups {
             if idxs.len() < 2 {
                 continue;
             }
             let bottoms: Vec<Option<f32>> = idxs.iter().map(|&i| bottom_of(&p.frames[i])).collect();
             let target = bottoms.iter().flatten().cloned().fold(f32::MIN, f32::max);
+            if odd.contains(key) {
+                // Left as set: the gap is the extra line.
+                let low = bottoms.iter().flatten().cloned().fold(f32::MAX, f32::min);
+                residual = residual.max(target - low);
+                continue;
+            }
+            // Where the text ends, the columns may hold the same number of
+            // lines but a space between paragraphs only in one of them: the
+            // other may open its own paragraph gap or, failing that, its
+            // lines a little more to come out even.
+            let (para_gap_cap, line_gap_cap) = if !filled && closing.contains(key) {
+                (para_gap_cap.max(CLOSING_GAP_MAX), line_gap_cap.max(CLOSING_LINE_MAX))
+            } else {
+                (para_gap_cap, line_gap_cap)
+            };
             for (k, &i) in idxs.iter().enumerate() {
                 let Some(b) = bottoms[k] else { continue };
                 let delta = target - b;
@@ -2267,7 +2283,7 @@ fn diagnose(
 
     // 1. Engine diagnostics.
     for p in pages {
-        for d in p.diagnostics.iter().filter(|d| d.code != tok_typeset::column_flow::COLUMN_CLOSING_ODD) {
+        for d in p.diagnostics.iter().filter(|d| d.code != tok_typeset::column_flow::COLUMN_CLOSING_ODD && d.code != tok_typeset::column_flow::COLUMN_CLOSING) {
             let (title, suggestion, fix) = match d.code.as_str() {
                 "COLUMN_BALANCE_DELTA_EXCEEDED" => (
                     "הטורים לא מסתיימים באותו גובה",
@@ -2283,6 +2299,18 @@ fn diagnose(
             };
             let first = page_pars(p).first().copied();
             let pi = first.and_then(|id| part_of_par.get(&id).copied()).unwrap_or(0);
+            // The only uneven columns on the page are text that ends with an
+            // extra line in the first column.
+            let odd = odd_bands(p);
+            let odd_end = !odd.is_empty() && {
+                let mut groups: HashMap<&str, Vec<f32>> = HashMap::new();
+                for f in &p.frames {
+                    if let (Some(pos), Some(l)) = (f.frame_id.find("_col_"), f.lines.last()) {
+                        groups.entry(&f.frame_id[..pos]).or_default().push(l.baseline_y);
+                    }
+                }
+                groups.iter().all(|(k, v)| odd.contains(k) || v.len() < 2 || v.iter().cloned().fold(f32::MIN, f32::max) - v.iter().cloned().fold(f32::MAX, f32::min) <= GAP_TOLERANCE)
+            };
             out.push(DiagItem {
                 id: format!("{}:{}", d.code, first.map(|i| i.to_string()).unwrap_or_default()),
                 code: d.code.clone(),
@@ -2295,12 +2323,18 @@ fn diagnose(
                 page: p.page_index,
                 title: title.into(),
                 message: match (d.code.as_str(), d.bottom_delta_pt) {
+                    ("COLUMN_BALANCE_DELTA_EXCEEDED", _) if odd_end => "הקטע נגמר בעמוד הזה, ובטור הימני יש שורה אחת יותר מבשמאלי.".to_string(),
                     ("COLUMN_BALANCE_DELTA_EXCEEDED", Some(v)) => format!("הטורים בעמוד לא נגמרים באותה שורה: הפרש של {v:.1} נקודות."),
                     ("COLUMN_BALANCE_DELTA_EXCEEDED", None) => "הטורים בעמוד לא נגמרים באותו גובה.".to_string(),
                     ("COLUMN_WIDOW_ORPHAN_RELAXED", _) => "כדי לאזן את הטורים, המנוע התיר שורה בודדת בראש או בסוף טור.".to_string(),
                     _ => d.message.clone(),
                 },
-                suggestion: suggestion.into(),
+                suggestion: if odd_end && d.code == "COLUMN_BALANCE_DELTA_EXCEEDED" {
+                    "התוכנה תצמצם או תרווח מעט פסקה בעמוד, כך שהשורות יתחלקו שווה בין הטורים."
+                } else {
+                    suggestion
+                }
+                .into(),
                 anchor: first.map(|i| i.to_string()),
                 anchor_hash: first.and_then(|id| infos.get(&id)).map(|i| text_hash(&i.node.text)),
                 part_id: part_id(pi),
@@ -2714,13 +2748,9 @@ pub struct BalanceFix {
 fn page_delta(lay: &Layout, page: usize) -> f32 {
     use std::collections::BTreeMap;
     let Some(p) = lay.pages.get(page) else { return 0.0 };
-    let odd = odd_bands(p);
     let mut groups: BTreeMap<String, Vec<f32>> = BTreeMap::new();
     for f in &p.frames {
         if let (Some(pos), Some(l)) = (f.frame_id.find("_col_"), f.lines.last()) {
-            if odd.contains(&f.frame_id[..pos]) {
-                continue;
-            }
             groups.entry(f.frame_id[..pos].to_string()).or_default().push(f.rect.y + l.baseline_y);
         }
     }
@@ -3114,6 +3144,9 @@ pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEng
     // Lines can also come from the page before: loosening a paragraph there
     // pushes a line onto this page, tightening one pulls a line back.
     let first_page = page.saturating_sub(1);
+    let closing_page = lay.pages[page].diagnostics.iter().any(|d| d.code == tok_typeset::column_flow::COLUMN_CLOSING);
+    let has_short = |l: &Layout| l.diags.iter().any(|d| d.page == page && d.code == SHORT_END && d.status != "waived");
+    let mut chained = false;
     let code = if lone { LONE_LINE } else { "COLUMN_BALANCE_DELTA_EXCEEDED" };
     let base_problems = other_problems(lay, page, code);
     let base_off = problems_off_page(lay, page);
@@ -3163,11 +3196,13 @@ pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEng
             .filter(|(id, _)| !is_head(id))
             .collect();
         // Headings on the page whose space around them can still be cut.
+        // Where the text ends on the page, any paragraph's: the columns may
+        // hold the same lines with a space between paragraphs in one only.
         let heads: Vec<String> = order
             .iter()
             .filter(|id| on_page.contains(id))
             .map(|id| id.to_string())
-            .filter(|id| is_head(id) && cur_meta.par_space.get(id).copied().unwrap_or(0) > -SPACE_MAX)
+            .filter(|id| (is_head(id) || closing_page) && cur_meta.par_space.get(id).copied().unwrap_or(0) > -SPACE_MAX)
             .collect();
         let mut tighten = cands.clone();
         tighten.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -3218,18 +3253,36 @@ pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEng
             });
             results.extend(lays.into_iter().map(Some));
         }
-        let mut best: Option<(f32, String, i8, bool, Layout)> = None;
-        for ((id, level, space, _), lay2) in runs.into_iter().zip(results) {
+        let mut best: Option<(f32, String, i8, bool, Layout, bool)> = None;
+        for ((id, level, space, m2), lay2) in runs.into_iter().zip(results) {
             let Some(lay2) = lay2 else { continue };
             if lay2.pages.len() > lay.pages.len() || problems_off_page(&lay2, page) > base_off {
                 continue;
             }
+            // The text ends on this page, and the change took lines back onto
+            // the page before, leaving only a few here: go on and take back
+            // the rest, so the page goes away.
+            if closing_page && !chained && has_short(&lay2) && !has_short(lay) {
+                chained = true;
+                if let Some(par) = page_ends_flow(root, &m2, &lay2, page) {
+                    if let Some(f) = pull_back_short_end(root, &m2, engine, &lay2, page, &par, deadline) {
+                        let text = find_par(root, &id).map(|p| p.text.chars().take(30).collect()).unwrap_or_default();
+                        changes.retain(|c| !(c.id == id && c.space == space));
+                        changes.push(FitChange { id, level, text, space });
+                        changes.extend(f.changes);
+                        return Some(BalanceFix { changes, remaining: 0.0 });
+                    }
+                }
+            }
             let d2 = page_score(&lay2, page, lone, end_of);
-            if d2 + 0.1 < delta && best.as_ref().is_none_or(|b| d2 < b.0) {
-                best = Some((d2, id, level, space, lay2));
+            // A state with no new problem on the page beats a better score
+            // that brings one (that could not be offered).
+            let ok = other_problems(&lay2, page, code) <= base_problems;
+            if d2 + 0.1 < delta && best.as_ref().is_none_or(|b| (ok && !b.5) || (ok == b.5 && d2 < b.0)) {
+                best = Some((d2, id, level, space, lay2, ok));
             }
         }
-        let Some((d2, id, level, space, lay2)) = best else { break };
+        let Some((d2, id, level, space, lay2, _)) = best else { break };
         if space {
             cur_meta.par_space.insert(id.clone(), level);
         } else {
