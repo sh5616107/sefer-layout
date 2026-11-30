@@ -1,5 +1,6 @@
 import { call, Match } from "./api";
 import { editor } from "./editor";
+import { notes } from "./notes";
 import { reloadEditor, selectPart, setTab } from "./parts";
 import { emit, goTo, mutate, S } from "./state";
 import { debounce, h, modal, toast } from "./ui";
@@ -11,12 +12,13 @@ export function findDialog(initial = "") {
   const q = h("input", { class: "field", placeholder: "חפש", value: initial, "aria-label": "חיפוש" }) as HTMLInputElement;
   const r = h("input", { class: "field", placeholder: "החלף ב…", "aria-label": "החלפה" }) as HTMLInputElement;
   const nik = h("input", { type: "checkbox" }) as HTMLInputElement;
+  const withNotes = h("input", { type: "checkbox", checked: true }) as HTMLInputElement;
   const scope = h("select", { class: "field", "aria-label": "היקף" }) as HTMLSelectElement;
   scope.append(h("option", { value: "", text: "כל הספר" }), h("option", { value: S.part, text: "החלק הנבחר" }));
   const list = h("div", { class: "find-list" });
   const info = h("div", { class: "muted small" });
   let matches: Match[] = [];
-  const opts = () => ({ match_niqqud: nik.checked, part_id: scope.value || null });
+  const opts = () => ({ match_niqqud: nik.checked, part_id: scope.value || null, include_notes: withNotes.checked });
   const run = debounce(async () => {
     if (!q.value.trim()) {
       matches = [];
@@ -28,28 +30,38 @@ export function findDialog(initial = "") {
     info.textContent = matches.length ? `${matches.length}${matches.length >= 1000 ? "+" : ""} תוצאות` : "לא נמצא";
     list.replaceChildren(
       ...matches.slice(0, 200).map((x) =>
-        h("button", {
-          class: "find-item",
-          text: x.context,
-          onclick: async () => {
-            if (S.part !== x.part_id) selectPart(x.part_id, false);
-            setTab("text");
-            await reloadEditor();
-            await editor.focusPar(x.par_id);
-            const pg = await call<number | null>("locate", { parId: x.par_id });
-            if (pg !== null) goTo(pg);
+        h(
+          "button",
+          {
+            class: "find-item",
+            onclick: async () => {
+              if (S.part !== x.part_id) selectPart(x.part_id, false);
+              setTab("text");
+              await reloadEditor();
+              await editor.focusPar(x.par_id);
+              const pg = await call<number | null>("locate", { parId: x.par_id });
+              if (pg !== null) goTo(pg);
+              // A match in a note opens the note, with the cursor on it.
+              if (x.note_id) {
+                if (notes.partId !== x.part_id) await notes.load(x.part_id);
+                notes.placeCaret(x.note_id, x.start);
+              }
+            },
           },
-        }),
+          x.note_id ? h("span", { class: "find-tag", text: "הערה" }) : null,
+          x.context,
+        ),
       ),
     );
   }, 200);
   q.addEventListener("input", run);
   nik.addEventListener("change", run);
+  withNotes.addEventListener("change", run);
   scope.addEventListener("change", run);
   m.body.append(
     h("label", { class: "lbl", text: "חיפוש" }, q),
     h("label", { class: "lbl", text: "החלפה" }, r),
-    h("div", { class: "row" }, h("label", { class: "chk" }, nik, "התאם ניקוד וטעמים"), h("span", { class: "grow" }), scope),
+    h("div", { class: "row" }, h("label", { class: "chk" }, nik, "התאם ניקוד וטעמים"), h("label", { class: "chk" }, withNotes, "כולל הערות"), h("span", { class: "grow" }), scope),
     info,
     list,
     h(

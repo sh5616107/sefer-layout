@@ -151,7 +151,9 @@ export interface ParaImage {
 export interface Para { id: string; style: string; text: string; spans: Span[]; image?: ParaImage; page_break?: boolean }
 export interface ParaIn { id?: string | null; style: string; text: string; spans: Span[] }
 export interface FontInfo { family: string; hebrew: boolean; niqqud: boolean; taamim: boolean; builtin: boolean }
-export interface Match { part_id: string; par_id: string; start: number; end: number; context: string }
+/** `note_id` is set for a match in a footnote; `par_id` is then the paragraph
+ * that holds its reference. */
+export interface Match { part_id: string; par_id: string; note_id: string | null; start: number; end: number; context: string }
 export interface DocxPreview {
   chapters: { title: string; kind: string; paragraphs: number; words: number }[];
   report: { kind: string; text: string }[]; footnotes: number; words: number;

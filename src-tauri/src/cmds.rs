@@ -2272,15 +2272,55 @@ pub struct FindOpts {
     #[serde(default)]
     match_niqqud: bool,
     part_id: Option<String>,
+    /// Search the footnotes too.
+    #[serde(default)]
+    include_notes: bool,
 }
 
 #[derive(Serialize)]
 pub struct Match {
     part_id: String,
+    /// Paragraph of the text; for a match in a footnote, the paragraph that
+    /// holds its reference.
     par_id: String,
+    /// The footnote the match is in, if it is in one.
+    note_id: Option<String>,
     start: usize,
     end: usize,
     context: String,
+}
+
+/// Footnote ids a paragraph refers to, in the order of the references.
+fn note_refs_in(p: &ParagraphNode) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for sp in &p.spans {
+        if let Some(id) = sp.format.character_style_id.as_deref().and_then(|c| c.strip_prefix("fn:")) {
+            if !out.iter().any(|o| o == id) {
+                out.push(id.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Replaces every hit in one paragraph; returns how many.
+fn replace_in(p: &mut ParagraphNode, q: &[char], with: &str, keep: bool) -> usize {
+    let hits = find_in(&p.text, q, keep);
+    if hits.is_empty() {
+        return 0;
+    }
+    let chars: Vec<char> = p.text.chars().collect();
+    let mut res = String::new();
+    let mut last = 0;
+    for (a, e) in &hits {
+        res.extend(&chars[last..*a]);
+        res.push_str(with);
+        last = *e;
+    }
+    res.extend(&chars[last..]);
+    p.text = HebrewNormalizer::normalize(&res);
+    p.spans.clear();
+    hits.len()
 }
 
 fn is_mark(c: char) -> bool {
@@ -2330,36 +2370,60 @@ fn find_in(text: &str, q: &[char], keep: bool) -> Vec<(usize, usize)> {
 
 #[tauri::command]
 pub fn find_text(query: String, opts: FindOpts, st: State<'_, AppState>) -> Res<Vec<Match>> {
-    with_book(&st, |b| {
-        let (q, _) = stripped(&query, opts.match_niqqud);
-        let mut out = Vec::new();
-        for s in &b.root.sections {
-            let sid = s.id.to_string();
-            if opts.part_id.as_ref().is_some_and(|p| *p != sid) {
-                continue;
-            }
-            if let Some(f) = s.main_flow() {
-                for p in &f.paragraphs {
-                    for (a, e) in find_in(&p.text, &q, opts.match_niqqud) {
-                        let chars: Vec<char> = p.text.chars().collect();
-                        let from = a.saturating_sub(18);
-                        let to = (e + 18).min(chars.len());
-                        out.push(Match {
-                            part_id: sid.clone(),
-                            par_id: p.id.to_string(),
-                            start: a,
-                            end: e,
-                            context: chars[from..to].iter().collect(),
-                        });
-                        if out.len() >= 1000 {
-                            return Ok(out);
-                        }
+    with_book(&st, |b| Ok(find_matches(&b.root, &query, &opts)))
+}
+
+/// Matches in reading order: each paragraph of the text, then the footnotes
+/// it refers to.
+fn find_matches(root: &DocumentRoot, query: &str, opts: &FindOpts) -> Vec<Match> {
+    let (q, _) = stripped(query, opts.match_niqqud);
+    let mut out = Vec::new();
+    let push = |out: &mut Vec<Match>, sid: &str, par: &str, note: Option<&str>, text: &str| {
+        for (a, e) in find_in(text, &q, opts.match_niqqud) {
+            let chars: Vec<char> = text.chars().collect();
+            let from = a.saturating_sub(18);
+            let to = (e + 18).min(chars.len());
+            out.push(Match {
+                part_id: sid.to_string(),
+                par_id: par.to_string(),
+                note_id: note.map(str::to_string),
+                start: a,
+                end: e,
+                context: chars[from..to].iter().collect(),
+            });
+        }
+    };
+    for s in &root.sections {
+        let sid = s.id.to_string();
+        if opts.part_id.as_ref().is_some_and(|p| *p != sid) {
+            continue;
+        }
+        let notes: Vec<&ParagraphNode> = if opts.include_notes {
+            s.flows
+                .iter()
+                .filter(|f| f.flow_type == tok_core::model::FlowType::Footnote)
+                .flat_map(|f| f.paragraphs.iter())
+                .collect()
+        } else {
+            vec![]
+        };
+        if let Some(f) = s.main_flow() {
+            for p in &f.paragraphs {
+                let pid = p.id.to_string();
+                push(&mut out, &sid, &pid, None, &p.text);
+                for id in note_refs_in(p) {
+                    if let Some(n) = notes.iter().find(|n| n.id.to_string() == id) {
+                        push(&mut out, &sid, &pid, Some(&id), &n.text);
                     }
+                }
+                if out.len() >= 1000 {
+                    out.truncate(1000);
+                    return out;
                 }
             }
         }
-        Ok(out)
-    })
+    }
+    out
 }
 
 #[tauri::command]
@@ -2380,27 +2444,25 @@ pub fn replace_text(
                 if opts.part_id.as_ref().is_some_and(|p| *p != sid) {
                     continue;
                 }
-                if let Some(f) = s.main_flow_mut() {
+                // Only notes whose reference is in the text are searched, as
+                // in find_text.
+                let refs = if opts.include_notes { footnote_refs(s) } else { Default::default() };
+                let main_id = s.main_flow().map(|f| f.id.clone());
+                for f in s.flows.iter_mut() {
+                    let is_main = main_id.as_ref() == Some(&f.id);
+                    let is_note = f.flow_type == tok_core::model::FlowType::Footnote;
+                    if !is_main && !is_note {
+                        continue;
+                    }
                     for p in f.paragraphs.iter_mut() {
-                        if only.as_ref().is_some_and(|o| !o.contains(&p.id.to_string())) {
+                        let id = p.id.to_string();
+                        if is_note && !refs.contains(&id) {
                             continue;
                         }
-                        let hits = find_in(&p.text, &q, opts.match_niqqud);
-                        if hits.is_empty() {
+                        if only.as_ref().is_some_and(|o| !o.contains(&id)) {
                             continue;
                         }
-                        let chars: Vec<char> = p.text.chars().collect();
-                        let mut res = String::new();
-                        let mut last = 0;
-                        for (a, e) in &hits {
-                            res.extend(&chars[last..*a]);
-                            res.push_str(&with);
-                            last = *e;
-                        }
-                        res.extend(&chars[last..]);
-                        p.text = HebrewNormalizer::normalize(&res);
-                        p.spans.clear();
-                        total += hits.len();
+                        total += replace_in(p, &q, &with, opts.match_niqqud);
                     }
                 }
             }
@@ -4529,5 +4591,49 @@ mod toc_style_tests {
         let has_orn = |i: usize| lay.pages[i].ornaments.iter().any(|o| o.asset_path.as_deref() == Some("lib/ornaments/e.svg"));
         assert!(!has_orn(page_of(div_id)), "no end ornament on the divider's page");
         assert!(has_orn(page_of(before_id)), "the end ornament after the text before the divider");
+    }
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::*;
+    use tok_core::id::FractionalIndex;
+    use tok_core::model::{Flow, FlowId, FlowType};
+    use tok_core::spans::TextSpan;
+    use tok_core::styles::CharacterFormat;
+
+    /// A part with one paragraph that refers to a footnote, and one note
+    /// that nothing refers to.
+    fn book() -> (DocumentRoot, String, String) {
+        let mut root = DocumentRoot::new("ספר");
+        let mut sec = SectionNode::new("גוף", "default");
+        let note = ParagraphNode::new(FractionalIndex("a".into()), "note", "שלום בהערה");
+        let orphan = ParagraphNode::new(FractionalIndex("b".into()), "note", "שלום יתום");
+        let nid = note.id.to_string();
+        let mut p = ParagraphNode::new(FractionalIndex("a".into()), "body", "שלום עולם\u{E000}");
+        p.spans.push(TextSpan::new(9, 10, CharacterFormat { character_style_id: Some(format!("fn:{nid}")), ..Default::default() }));
+        let pid = p.id.to_string();
+        sec.flows[0].paragraphs.push(p);
+        let mut notes = Flow::new(FlowId::new("notes"), FlowType::Footnote);
+        notes.paragraphs.push(note);
+        notes.paragraphs.push(orphan);
+        sec.flows.push(notes);
+        root.sections.push(sec);
+        (root, pid, nid)
+    }
+
+    #[test]
+    fn notes_are_searched_only_when_asked() {
+        let (root, pid, nid) = book();
+        let opts = |include_notes| FindOpts { match_niqqud: false, part_id: None, include_notes };
+        let text_only = find_matches(&root, "שלום", &opts(false));
+        assert_eq!(text_only.len(), 1);
+        assert!(text_only[0].note_id.is_none());
+
+        let all = find_matches(&root, "שלום", &opts(true));
+        assert_eq!(all.len(), 2, "the note without a reference is not searched");
+        assert_eq!(all[1].note_id.as_deref(), Some(nid.as_str()));
+        assert_eq!(all[1].par_id, pid, "a note's match points at the paragraph of its reference");
+        assert_eq!(all[1].context, "שלום בהערה");
     }
 }
