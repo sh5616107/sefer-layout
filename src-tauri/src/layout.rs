@@ -2896,6 +2896,47 @@ fn pull_back_short_end(
             break;
         }
     }
+    // Not enough from tightening alone: the space between paragraphs is
+    // made smaller too, a quarter at a time and the same on whole pages
+    // (the pages nearest the end first), so the pages still look even.
+    let mut spaced: Vec<(String, i8)> = Vec::new();
+    if !done {
+        let is_body = |id: &str| find_par(root, id).is_some_and(|p| heading_depth(&p.style_id).is_none() && !p.text.trim().is_empty());
+        'outer: for level in 1..=2i8 {
+            for k in 1..=PAGES_BACK.min(page) {
+                if std::time::Instant::now() > deadline {
+                    return None;
+                }
+                let mut ids: Vec<String> = Vec::new();
+                for p in lay.pages.iter().take(page + 1).skip(page - k) {
+                    for id in page_pars(p) {
+                        let id = id.to_string();
+                        if !ids.contains(&id) && is_body(&id) {
+                            ids.push(id);
+                        }
+                    }
+                }
+                let mut m2 = m.clone();
+                let mut set = Vec::new();
+                for id in ids {
+                    if meta.par_space.get(&id).copied().unwrap_or(0) > -level {
+                        m2.par_space.insert(id.clone(), -level);
+                        set.push((id, -level));
+                    }
+                }
+                if set.is_empty() {
+                    continue;
+                }
+                let l = trial_layout(root, &m2, engine, lay);
+                if gone(&l) && clean(&l) {
+                    m = m2;
+                    spaced = set;
+                    done = true;
+                    break 'outer;
+                }
+            }
+        }
+    }
     if !done {
         return None;
     }
@@ -2924,6 +2965,12 @@ fn pull_back_short_end(
             text: find_par(root, &cands[i].0).map(|p| p.text.chars().take(30).collect()).unwrap_or_default(),
             space: false,
         })
+        .chain(spaced.into_iter().map(|(id, level)| FitChange {
+            text: find_par(root, &id).map(|p| p.text.chars().take(30).collect()).unwrap_or_default(),
+            id,
+            level,
+            space: true,
+        }))
         .collect();
     Some(BalanceFix { changes, remaining: 0.0 })
 }
