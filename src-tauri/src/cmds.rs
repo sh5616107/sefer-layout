@@ -2808,7 +2808,16 @@ pub async fn fix_columns(page: usize, fill: bool, app: AppHandle, st: State<'_, 
             .collect::<Vec<_>>()
             .join("; ");
         let message = if short {
-            format!("{list}. השורות נכנסו לעמודים שלפניו, והעמוד הכמעט ריק נעלם.")
+            let tight = fix.changes.iter().filter(|c| !c.space).count();
+            let spaced = fix.changes.iter().any(|c| c.space);
+            let mut what = Vec::new();
+            if tight > 0 {
+                what.push(if tight == 1 { "צומצמה מעט פסקה אחת".to_string() } else { format!("צומצמו מעט {tight} פסקאות") });
+            }
+            if spaced {
+                what.push("הרווח בין הפסקאות הוקטן מעט".to_string());
+            }
+            format!("בעמודים שלפניו {}. השורות נכנסו לשם, והעמוד הכמעט ריק נעלם.", what.join(" ו"))
         } else if fix.remaining <= crate::layout::GAP_TOLERANCE {
             format!("{list}. העמוד תוקן.")
         } else if fix.remaining >= 100.0 {
