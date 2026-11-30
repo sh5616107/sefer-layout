@@ -146,6 +146,7 @@ const TIP = {
   headSpan: "בספר עם כמה טורים: הכותרת נפרשת מעל כל הטורים, והטקסט שאחריה ממשיך בטורים מתחתיה.",
   chapterSide: "בספרים רבים פרק חדש נפתח תמיד באותו צד של הפריסה. כשהפרק הקודם נגמר באותו צד, נוסף לפניו עמוד ריק.",
   noteRestart: "מתי מספור הערות השוליים חוזר להתחלה: בכל עמוד, בכל פרק, או ברצף לאורך הספר.",
+  headOrnaments: "עיטורים מהספרייה שהתוכנה מציבה לבד: בפתיחת כל פרק, בכל כותרת 2, ובסוף כל חבורה. לכל אחד בוחרים אם הוא מעל הכותרת או מתחתיה, את רוחבו ואת הרווח. ״מתחת לכל קבוצת הכותרות״ מוריד את העיטור מתחת לכותרות הנמוכות שבאות מיד אחרי הכותרת, כמו שורת מקור בסוגריים.",
   divider: "איך מוסיפים חוצץ: לוחצים בטקסט על הפסקה האחרונה של המדור הקודם, ואז על הכפתור ״חוצץ״ בסרגל שמעל הטקסט (או לחיצה ימנית על הפסקה ← ״חוצץ אחרי הפסקה״). נוספת אחריה שורה חדשה, ובה כותבים את שם המדור. החוצץ יופיע בעמוד משלו, והטקסט שאחריו יתחיל בעמוד חדש.",
   dividerDim: "כמה בהירים (חיוורים) שמות שאר המדורים בעמוד החוצץ, לעומת המדור הנוכחי שתמיד בשחור. מספר גבוה = בהיר יותר: 30% אפור כהה, 90% כמעט לבן.",
   noteInline: "בתחתית העמוד, לפני ההערה: מספר בגודל הטקסט, מודגש ועם נקודה (א.), במקום מספר קטן ומורם.",
@@ -823,6 +824,7 @@ function stepHeads(b: HTMLElement) {
     newHead ? "" : h("button", { class: "link small head-add", text: "+ הוספת כותרת", title: "סגנון כותרת בשם משלו, למשל ״שם הכותב״", onclick: () => { newHead = draftHead(); newText = null; headOpen = ""; draw(); } }),
     ...textStylesList(),
     dividerDesign(),
+    ornamentsDesign(),
   );
 }
 
@@ -1147,8 +1149,6 @@ function levelControls(i: number): HTMLElement {
     withTip(toggle("לרוחב כל הטורים (טור אחד מעל הטקסט)", atLevel(d.head_span, i, i === 0), (v) => setAt("head_span", false, v, "כותרת לרוחב העמוד")), TIP.headSpan),
     i === 0 ? toggle("כל פרק מתחיל בעמוד חדש", d.chapter_new_page, (v) => setD({ chapter_new_page: v }, "פרק בעמוד חדש", true)) : null,
     ...(i === 0 && d.chapter_new_page ? chapterSide(d.chapter_side ?? "") : []),
-    i === 0 || i === 1 ? chapterOrnament(i === 0 ? 1 : 2) : null,
-    i === 0 ? chapterEndOrnament() : null,
   );
 }
 
@@ -1315,7 +1315,7 @@ function chapterOrnament(level: 1 | 2 = 1): HTMLElement {
   return h(
     "div",
     { class: "lib-slots" },
-    h("div", { class: "lbl", text: level === 2 ? "עיטור בכל כותרת 2" : "עיטור בפתיחת כל פרק" }),
+    h("div", { class: "lbl", text: level === 2 ? "בכל כותרת 2" : "בפתיחת כל פרק (כותרת 1)" }),
     libSlot("עיטור", "ornament", o.img, (img) => set(img)),
     o.img
       ? segmented([["before", "מעל הכותרת"], ["after", "מתחת לכותרת"]], o.pos || "before", (v) => void set(o.img, { pos: v }))
@@ -1346,7 +1346,7 @@ function chapterEndOrnament(): HTMLElement {
   return h(
     "div",
     { class: "lib-slots" },
-    h("div", { class: "lbl", text: "עיטור בסוף כל חבורה" }),
+    h("div", { class: "lbl", text: "בסוף כל חבורה" }),
     libSlot("עיטור", "ornament", cur, (img) => set(img)),
     cur
       ? segmented([["1", "בסוף כל פרק"], ["2", "גם בסוף כל סעיף"]], String(st.chapter_end_level || 1), (v) => void set(cur, { level: Number(v) }))
@@ -1357,6 +1357,20 @@ function chapterEndOrnament(): HTMLElement {
 }
 
 let dividerOpen = false;
+let ornamentsOpen = false;
+
+/** The ornaments at headings and at section ends, in a place of their own
+ * after the divider rather than inside the heading cards. */
+function ornamentsDesign(): HTMLElement {
+  return h(
+    "details",
+    { class: "sep-more", open: ornamentsOpen, ontoggle: (e: Event) => { ornamentsOpen = (e.target as HTMLDetailsElement).open; } },
+    h("summary", {}, "עיטורים בטקסט", tip(TIP.headOrnaments)),
+    chapterOrnament(1),
+    chapterOrnament(2),
+    chapterEndOrnament(),
+  );
+}
 
 /** The divider (חוצץ) page between sections: the name alone or a list of
  * all the sections with this one in full ink, a title, a frame, and what
