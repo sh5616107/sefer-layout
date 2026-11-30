@@ -1738,7 +1738,15 @@ pub fn mark_step(step: String, done: bool, st: State<'_, AppState>) -> Res<()> {
 }
 
 #[tauri::command]
-pub fn set_cover(cover: Cover, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+pub fn set_cover(mut cover: Cover, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    // The book's name and author are read from their rows, for the running
+    // head and the PDF.
+    let image = cover.image.is_some();
+    for (role, field) in [("title", &mut cover.title), ("author", &mut cover.author)] {
+        if let Some(r) = cover.rows.iter().find(|r| r.role == role && !image) {
+            *field = r.text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+        }
+    }
     with_book(&st, |b| {
         b.edit("עריכת שער", |_, meta| {
             meta.cover = cover;
@@ -4389,6 +4397,50 @@ mod toc_style_tests {
         assert!(ys[2] > h * 0.35 && ys[2] < h * 0.65, "{ys:?}");
         assert!(ys[ys.len() - 1] > h * 0.85, "{ys:?}");
         assert_eq!(lay.page_part.iter().filter(|p| **p == cover).count(), 1);
+    }
+
+    /// The title page as rows, like a sample of the user's: "ספר" small
+    /// over the name, three lines of description, the author and the place,
+    /// each row its own size and color, the spaces between them kept, and
+    /// the place and year at the foot by a flexible space.
+    #[test]
+    fn cover_rows_set_as_asked() {
+        use crate::meta::CoverRow;
+        let mut b = book();
+        let row = |role: &str, text: &str, size: f32, gap: f32| CoverRow { role: role.into(), text: text.into(), size, gap, ..Default::default() };
+        b.meta.cover.color = "#3a2a7a".into();
+        b.meta.cover.rows = vec![
+            row("", "ספר", 12.0, 10.0),
+            row("title", "פתחי ברכה", 22.0, 4.0),
+            row("subtitle", "בו נסדרו הלכות ברכות לפרטיהן\nעם מקורות הדינים מהש״ס והראשונים\nבשילוב הוראות הפוסקים בנידונים מעשיים", 13.0, 40.0),
+            row("", "בעזרת החונן לאדם דעת", 13.0, 35.0),
+            row("author", "יאיר בהרה״ג יהושע שליט״א רינמן", 12.0, 6.0),
+            row("place", "מודיעין עילית", 12.0, -1.0),
+            row("year", "כסלו תשפ״ז", 12.0, 2.0),
+        ];
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let cover = b.meta.parts.iter().find(|(_, m)| m.kind == "cover").map(|(k, _)| k.clone()).unwrap();
+        let i = lay.page_part.iter().position(|p| *p == cover).unwrap();
+        let page = &lay.pages[i];
+        let content = b.engine.content_rect_for_side(tok_typeset::multi_flow::SpreadSide::Recto);
+        let lines: Vec<f32> = page
+            .frames
+            .iter()
+            .flat_map(|f| f.lines.iter().filter(|l| l.glyphs.len() > 1).map(move |l| f.rect.y + l.baseline_y - content.y))
+            .collect();
+        assert_eq!(lines.len(), 9, "{lines:?}");
+        let h = content.height;
+        // "ספר" near the top, the name right under it, the description
+        // some 40 mm lower, the place and year at the foot.
+        assert!(lines[0] < h * 0.12, "{lines:?}");
+        assert!(lines[1] - lines[0] < 50.0, "{lines:?}");
+        assert!(lines[2] - lines[1] > crate::design::mm_to_pt(35.0), "{lines:?}");
+        assert!(lines[8] > h * 0.9, "{lines:?}");
+        assert_eq!(lay.page_part.iter().filter(|p| **p == cover).count(), 1);
+        // The color of the page reaches the lines.
+        let colored = page.frames.iter().flat_map(|f| f.lines.iter()).any(|l| l.colors.iter().any(|c| matches!(c, tok_core::styles::Color::Rgb { b, .. } if *b > 0.4)));
+        assert!(colored);
     }
 
     /// With chapters set to open on the left, the text after a divider

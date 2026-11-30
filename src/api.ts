@@ -26,7 +26,15 @@ export interface Cover {
   /** The whole title page as one picture of the user's, in place of the lines, frame and ornament:
    * where it goes ("page": to the edges, "margins": inside them; "" is "page"), and stretched or in proportion. */
   image?: import("./library").LibImg | null; image_fill?: string; image_stretch?: boolean;
+  /** The title page as an ordered list of rows (when there are rows, they take the place of the fields and free lines),
+   * and the color ("#rrggbb"; "": black) and font ("": the headings') of all of it.
+   * `valign`: "center" sets the rows in the middle of the page when no space is flexible; "" from the top. */
+  rows?: CoverRow[]; color?: string; font?: string; valign?: string;
 }
+/** A row of the title page. `role`: "title" | "subtitle" | "author" | "place" | "year" | "" (free text);
+ * `text` may hold several lines; `size` in points (0: the role's own); `bold` (absent: the role's own);
+ * `font` and `color` ("": the page's); `gap`: the space above it in mm, below zero a flexible space. */
+export interface CoverRow { role: string; text: string; size: number; bold?: boolean | null; font?: string; color?: string; gap: number }
 /** A line of free text on the title page: its place ("": after the author's name) and size in points (0: the usual one). */
 export interface CoverLine { text: string; pos: string; size: number }
 export interface Notice { kind: string; text: string }

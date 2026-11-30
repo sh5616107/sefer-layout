@@ -664,6 +664,20 @@ body[data-mode="writing"] .w-center { background: var(--canvas); padding: 32px 1
 .cover-field > input.field { flex: 1 1 auto; min-width: 0; }
 .cover-field > .cover-pos { flex: 0 0 auto; width: auto; padding-inline: 6px; }
 .cover-lines { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+/* The title page as rows: each row a small card with its text and its look. */
+.cover-page { display: flex; flex-direction: column; gap: 6px; }
+.cover-rows { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.cover-row { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.cover-opts { gap: 6px; align-items: center; flex-wrap: wrap; }
+.cover-opts .field.num { width: 48px; padding-inline: 4px; }
+.cover-opts .icon { min-width: 26px; padding: 0 4px; }
+.cover-row .cover-opts { gap: 4px; }
+.cover-row select.field { max-width: 110px; }
+.cover-opts select.field { width: auto; max-width: 150px; }
+.cover-role { font-weight: 600; }
+.cover-text { resize: vertical; min-height: 30px; font-size: 14px; }
+.cover-bold { font-weight: 700; border-color: var(--line); }
+.cover-color { width: 32px; height: 28px; padding: 1px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); cursor: pointer; }
 
 /* The headings in the design step: one list like the table of contents levels, and an add link under it. */
 .head-lvls .toc-lvl-head { padding-inline-start: 0; }

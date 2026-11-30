@@ -144,6 +144,8 @@ fn fill_generated(
         let mut pars: Vec<ParagraphNode> = Vec::new();
         if pm.kind == "cover" && meta.cover.image.is_some() {
             pars.push(cover_picture(meta, engine, &mut idx));
+        } else if pm.kind == "cover" && !meta.cover.rows.is_empty() {
+            pars = crate::pagetpl::cover_row_pars(meta).into_iter().map(|(p, _)| p).collect();
         } else if pm.kind == "cover" {
             let c = &meta.cover;
             if !c.title.is_empty() {

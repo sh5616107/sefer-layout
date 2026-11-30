@@ -1,4 +1,4 @@
-import { call, CoverLine, Para, ParaImage, ParaIn, Part, Span } from "./api";
+import { call, Cover, CoverRow, FontInfo, Para, ParaImage, ParaIn, Part, Span } from "./api";
 import { emit, goTo, mutate, S } from "./state";
 import { askName, confirmBox, debounce, h, menu, menuAt, selectionBar, toast } from "./ui";
 import { openStyleDesign } from "./design";
@@ -186,90 +186,189 @@ export function setCaret(block: HTMLElement, at: number | "end" | "start") {
 }
 
 /** The cover's fields (spec 5.11: first version of the cover is lines). */
+/** The usual size and weight of each kind of row on the title page (as in the styles `cover-*`). */
+const ROLE_SIZE: Record<string, number> = { title: 34, subtitle: 17, author: 18, place: 12, year: 12, "": 14 };
+const roleBold = (role: string) => role === "title" || role === "author";
+const ROLES: [string, string][] = [["title", "שם הספר"], ["subtitle", "כותרת משנה"], ["author", "מחבר"], ["place", "מקום"], ["year", "שנה"], ["", "טקסט חופשי"]];
+let fontList: Promise<FontInfo[]> | null = null;
+
+/** The rows of a title page built the old way, from its fields and free lines, set about where they were. */
+function rowsFromFields(c: Cover): CoverRow[] {
+  const placed = Object.values(c.pos ?? {}).some((p) => ["top", "middle", "bottom"].includes(p)) || (c.lines ?? []).some((l) => ["top", "middle", "bottom"].includes(l.pos) && l.text.trim());
+  type R = CoverRow & { at: string };
+  const at = (field: string) => {
+    const p = c.pos?.[field] ?? "";
+    return ["top", "middle", "bottom"].includes(p) ? p : field === "place" ? "bottom" : "middle";
+  };
+  const out: R[] = [];
+  const add = (role: string, text: string, gap: number, where: string, size = 0) => text.trim() && out.push({ role, text, size, gap, at: where });
+  add("title", c.title, 32, at("title"));
+  add("subtitle", c.subtitle, 5, at("subtitle"));
+  add("author", c.author, 26, at("author"));
+  for (const l of c.lines ?? []) add("", l.text, 4, ["top", "middle", "bottom"].includes(l.pos) ? l.pos : at("author"), l.size || 0);
+  add("place", c.place, 35, at("place"));
+  add("year", c.year, c.place.trim() ? 1 : 35, at("place"));
+  if (!placed) return out.map(({ at: _, ...r }) => r);
+  // Lines given a place: the groups at the top, the middle and the foot, with flexible space between them.
+  const rows: CoverRow[] = [];
+  for (const g of ["top", "middle", "bottom"]) {
+    const group = out.filter((r) => r.at === g);
+    if (g === "top") group.sort((a, b) => Number(!!a.role) - Number(!!b.role));
+    group.forEach(({ at: _, ...r }, n) => rows.push({ ...r, gap: n ? Math.min(r.gap, 5) : g === "top" ? 0 : -1 }));
+  }
+  return rows;
+}
+
 export function coverForm(): HTMLElement {
   const c = S.st!.cover;
   const form = h("div", { class: "gen-form" });
-  const fields: [keyof typeof c, string][] = [["title", "שם הספר"], ["subtitle", "כותרת משנה"], ["author", "מחבר"], ["place", "מקום"], ["year", "שנה (למשל תשפ״ז)"]];
-  // Free lines of text, each with its own place and size.
-  let lines: CoverLine[] = (c.lines ?? []).map((l) => ({ ...l }));
-  const pos: Record<string, string> = { ...(c.pos ?? {}) };
+  // The rows of the page: the book's own, or the old fields as rows until the first change.
+  let rows: CoverRow[] = c.rows?.length ? c.rows.map((r) => ({ ...r })) : rowsFromFields(c);
+  const page = { color: c.color ?? "", font: c.font ?? "", valign: c.valign ?? (!c.rows?.length && c.frame ? "center" : "") };
+  const rowText = (role: string) => {
+    const r = rows.find((x) => x.role === role);
+    return r ? r.text.split("\n").map((l) => l.trim()).filter(Boolean).join(" ") : null;
+  };
+  // The title page is laid out again once the typing stops (or the field is left), not at every letter.
   const save = debounce(async () => {
-    const cover = { ...S.st!.cover, pos: { ...pos }, lines: lines.map((l) => ({ ...l })) };
+    const cover: Cover = { ...S.st!.cover, rows: rows.map((r) => ({ ...r })), color: page.color, font: page.font, valign: page.valign };
     form.querySelectorAll<HTMLInputElement>("input[data-field]").forEach((i) => ((cover as any)[i.dataset.field!] = i.value));
+    if (!cover.image) {
+      cover.title = rowText("title") ?? cover.title;
+      cover.author = rowText("author") ?? cover.author;
+    }
     await mutate(call("set_cover", { cover }));
     if (cover.title !== S.st?.title || cover.author !== S.st?.author) await mutate(call("set_book_info", { title: cover.title || S.st!.title, author: cover.author }));
   }, 900);
-  // The title page is laid out again once the typing stops (or the field is
-  // left), not at every letter.
-  const placeSel = (v: string, label: string, onPick: (v: string) => void, auto = "רגיל") => {
-    const sel = h("select", { class: "field cover-pos", "aria-label": label, title: "איפה בעמוד" }) as HTMLSelectElement;
-    for (const [k, t] of [["", auto], ["top", "למעלה"], ["middle", "באמצע"], ["bottom", "למטה"]]) sel.append(h("option", { value: k, text: t, selected: v === k }));
-    sel.addEventListener("change", () => {
-      onPick(sel.value);
-      save();
-    });
-    return sel;
-  };
-  // The title page built from the fields, or one picture the user made
-  // with all its art and lettering.
+  // The title page built from rows, or one picture the user made with all its art and lettering.
   const modeBox = h("div", { class: "cover-mode" });
+  // With a picture, the book's name and author are still asked for (the running head and the PDF).
   const fieldLabels: HTMLElement[] = [];
-  for (const [k, label] of fields) {
-    const input = h("input", { class: "field", dataset: { field: k }, value: c[k] as string, oninput: () => save(), onchange: () => save.flush(), "aria-label": label });
-    // The place and the year share one line on the page.
-    const at = k === "year" ? null : placeSel(pos[k] ?? "", `מיקום ${label} בעמוד`, (v) => (v ? (pos[k] = v) : delete pos[k]));
-    const lbl = h("label", { class: "lbl", dataset: { key: k }, text: label }, at ? h("div", { class: "row cover-field" }, input, at) : input);
+  for (const [k, label] of [["title", "שם הספר"], ["author", "מחבר"]] as const) {
+    const input = h("input", { class: "field", dataset: { field: k }, value: c[k], oninput: () => save(), onchange: () => save.flush(), "aria-label": label });
+    const lbl = h("label", { class: "lbl", dataset: { key: k }, text: label }, input);
     fieldLabels.push(lbl);
     form.append(lbl);
   }
-  const freeBox = h("div", { class: "cover-lines" });
-  const drawFree = () => {
-    freeBox.replaceChildren(
-      h("div", { class: "lbl" }, "טקסט חופשי", tip("״למעלה״, ״באמצע״ ו״למטה״ מציבים את השורה בראש העמוד, במרכזו או בתחתיתו. שורות שנשארו ״רגיל״ הולכות לאמצע העמוד (המקום והשנה לתחתית) ברגע שאחת השורות קיבלה מקום.")),
-      ...lines.map((l, i) => {
-        const input = h("input", { class: "field", value: l.text, placeholder: "למשל: בעזהי״ת, ספר שני, יוצא לאור על ידי…", "aria-label": `שורה חופשית ${i + 1}` }) as HTMLInputElement;
-        input.addEventListener("input", () => {
-          l.text = input.value;
-          save();
-        });
-        const size = h("select", { class: "field cover-pos", "aria-label": "גודל האותיות", title: "גודל האותיות" }) as HTMLSelectElement;
-        for (const [v, t] of [["0", "רגיל"], ["11", "קטן"], ["18", "גדול"], ["26", "גדול מאוד"]]) size.append(h("option", { value: v, text: t, selected: String(l.size || 0) === v }));
-        size.addEventListener("change", () => {
-          l.size = Number(size.value);
-          save();
-        });
-        return h(
-          "div",
-          { class: "row cover-field" },
-          input,
-          placeSel(l.pos, "מיקום השורה בעמוד", (v) => (l.pos = v), "אחרי המחבר"),
-          size,
-          h("button", {
-            class: "icon",
-            title: "הסר את השורה",
-            "aria-label": "הסר את השורה",
-            text: "✕",
-            onclick: () => {
-              lines.splice(i, 1);
-              drawFree();
-              save();
-            },
-          }),
-        );
-      }),
-      h("button", {
-        class: "link small",
-        text: "+ שורת טקסט חופשי",
-        onclick: () => {
-          lines.push({ text: "", pos: "", size: 0 });
-          drawFree();
-          freeBox.querySelectorAll<HTMLInputElement>("input")[lines.length - 1]?.focus();
-        },
-      }),
+  const fontSel = (value: string, empty: string, label: string, onPick: (v: string) => void) => {
+    const sel = h("select", { class: "field", "aria-label": label, title: label }) as HTMLSelectElement;
+    sel.append(h("option", { value: "", text: empty, selected: !value }));
+    if (value) sel.append(h("option", { value, text: value, selected: true }));
+    void (fontList ??= call<FontInfo[]>("list_fonts")).then((fs) => {
+      for (const f of fs) if (f.family !== value) sel.append(h("option", { value: f.family, text: f.family }));
+    });
+    sel.addEventListener("change", () => onPick(sel.value));
+    return sel;
+  };
+  const colorPick = (value: string, fallback: string, label: string, onPick: (v: string) => void) => {
+    const inp = h("input", { type: "color", class: "cover-color", value: value || fallback || "#000000", "aria-label": label, title: label }) as HTMLInputElement;
+    inp.addEventListener("input", () => onPick(inp.value));
+    return inp;
+  };
+  // The look of the whole page: font, color, and where the rows stand.
+  const pageBox = h("div", { class: "cover-page" });
+  const drawPage = () => {
+    pageBox.replaceChildren(
+      h("div", { class: "row cover-opts" },
+        h("label", { class: "lbl grow", text: "גופן לכל השער" }, fontSel(page.font, "גופן הכותרות", "גופן לכל השער", (v) => { page.font = v; drawRows(); save(); })),
+        h("label", { class: "lbl", text: "צבע" }, h("div", { class: "row cover-opts" },
+          colorPick(page.color, "#000000", "צבע לכל השער", (v) => { page.color = v; drawRows(); save(); }),
+          page.color ? h("button", { class: "link small", text: "שחור", onclick: () => { page.color = ""; drawPage(); drawRows(); save(); } }) : null,
+        )),
+      ),
+      h("div", { class: "lbl" }, "מיקום השורות", tip("״מלמעלה״ מתחיל מראש העמוד, לפי הרווח שמעל כל שורה. ״במרכז״ מעמיד את כל השורות באמצע העמוד. כששורה כלשהי קיבלה רווח גמיש, הרווחים הגמישים ממלאים את העמוד ואז זה לא משנה.")),
+      h("div", { class: "seg wide", role: "group", "aria-label": "מיקום השורות" },
+        ...([["", "מלמעלה"], ["center", "במרכז העמוד"]] as const).map(([v, t]) =>
+          h("button", { class: page.valign === v ? "on" : "", text: t, onclick: () => { page.valign = v; drawPage(); save(); } }),
+        ),
+      ),
     );
   };
-  drawFree();
-  form.append(freeBox);
+  const rowsBox = h("div", { class: "cover-rows" });
+  const drawRows = () => {
+    rowsBox.replaceChildren(
+      h("div", { class: "lbl" }, "שורות השער", tip("כל שורה בשער מקבלת גודל, הדגשה, גופן וצבע משלה, ואפשר לכתוב בה כמה שורות זו מתחת לזו. ״רווח״ הוא המרחק מהשורה שמעליה במילימטרים (מעל השורה הראשונה: מראש העמוד). רווח ״גמיש״ מתחלק בשווה במקום שנשאר בעמוד, למשל כדי להוריד את המקום והשנה לתחתית. שם הספר והמחבר נלקחים לכותרת העליונה ולמאפייני ה-PDF מהשורות שסומנו כך.")),
+      ...rows.map((r, i) => {
+        const roleSel = h("select", { class: "field cover-role", "aria-label": "סוג השורה" }) as HTMLSelectElement;
+        for (const [v, t] of ROLES) roleSel.append(h("option", { value: v, text: t, selected: r.role === v }));
+        roleSel.addEventListener("change", () => {
+          r.role = roleSel.value;
+          drawRows();
+          save();
+        });
+        const move = (d: number) => {
+          const j = i + d;
+          if (j < 0 || j >= rows.length) return;
+          [rows[i], rows[j]] = [rows[j], rows[i]];
+          drawRows();
+          save();
+        };
+        const text = h("textarea", { class: "field cover-text", dir: "rtl", rows: Math.max(1, r.text.split("\n").length), "aria-label": "הטקסט של השורה", placeholder: r.role ? "" : "למשל: ספר, בעזהי״ת, בעזרת החונן לאדם דעת…" }) as HTMLTextAreaElement;
+        text.value = r.text;
+        text.addEventListener("input", () => {
+          r.text = text.value;
+          text.rows = Math.max(1, text.value.split("\n").length);
+          save();
+        });
+        text.addEventListener("change", () => save.flush());
+        const size = h("input", { class: "field num", type: "number", step: "0.5", min: "6", max: "120", value: r.size > 0 ? String(r.size) : "", placeholder: String(ROLE_SIZE[r.role] ?? 14), "aria-label": "גודל האותיות בנקודות", title: "גודל האותיות בנקודות" }) as HTMLInputElement;
+        size.addEventListener("change", () => {
+          const v = Number(size.value.replace(",", "."));
+          r.size = size.value.trim() && v >= 6 && v <= 120 ? v : 0;
+          size.value = r.size ? String(r.size) : "";
+          save();
+        });
+        const bold = r.bold ?? roleBold(r.role);
+        const boldBtn = h("button", { class: "icon cover-bold" + (bold ? " on" : ""), text: "B", title: "מודגש", "aria-label": "מודגש", "aria-pressed": String(bold), onclick: () => {
+          r.bold = !bold;
+          if (r.bold === roleBold(r.role)) delete r.bold;
+          drawRows();
+          save();
+        } });
+        const flex = r.gap < 0;
+        const gap = h("input", { class: "field num cover-gap", type: "number", step: "1", min: "0", max: "250", value: flex ? "" : String(r.gap), disabled: flex, "aria-label": "רווח מעל השורה במילימטרים", title: "רווח מעל השורה במילימטרים" }) as HTMLInputElement;
+        gap.addEventListener("change", () => {
+          const v = Number(gap.value.replace(",", "."));
+          r.gap = isNaN(v) ? 0 : Math.max(0, Math.min(250, v));
+          gap.value = String(r.gap);
+          save();
+        });
+        const flexBtn = h("button", { class: "chip small" + (flex ? " on" : ""), text: "גמיש", "aria-pressed": String(flex), title: "רווח גמיש: חלק שווה מהמקום שנשאר בעמוד", onclick: () => {
+          r.gap = flex ? 10 : -1;
+          drawRows();
+          save();
+        } });
+        return h("div", { class: "cover-row" },
+          h("div", { class: "row cover-opts" },
+            roleSel,
+            fontSel(r.font ?? "", "גופן השער", "גופן השורה", (v) => { r.font = v; save(); }),
+            h("span", { class: "grow" }),
+            h("button", { class: "icon", text: "↑", title: "העלה", "aria-label": "העלה את השורה", disabled: i === 0, onclick: () => move(-1) }),
+            h("button", { class: "icon", text: "↓", title: "הורד", "aria-label": "הורד את השורה", disabled: i === rows.length - 1, onclick: () => move(1) }),
+            h("button", { class: "icon", text: "✕", title: "הסר את השורה", "aria-label": "הסר את השורה", onclick: () => {
+              rows.splice(i, 1);
+              drawRows();
+              save();
+            } }),
+          ),
+          text,
+          h("div", { class: "row cover-opts" },
+            h("span", { class: "muted small", text: "גודל" }), size, boldBtn,
+            colorPick(r.color ?? "", page.color, "צבע השורה", (v) => { r.color = v; save(); }),
+            h("span", { class: "muted small", text: "רווח מעל" }), gap, flexBtn,
+          ),
+        );
+      }),
+      h("button", { class: "link small", text: "+ שורה", onclick: () => {
+        rows.push({ role: "", text: "", size: 0, gap: 6 });
+        drawRows();
+        rowsBox.querySelectorAll<HTMLTextAreaElement>("textarea")[rows.length - 1]?.focus();
+      } }),
+    );
+  };
+  drawPage();
+  drawRows();
+  form.append(pageBox, rowsBox);
   // A frame and an ornament from the ornaments library, redrawn in place
   // (the fields above keep their own state).
   const lib = h("div", { class: "lib-slots" });
@@ -313,7 +412,7 @@ export function coverForm(): HTMLElement {
     const seg = h(
       "div",
       { class: "seg wide", role: "group", "aria-label": "איך בנוי השער" },
-      ...([["fields", "משדות"], ["image", "תמונה אחת"]] as const).map(([v, t]) =>
+      ...([["fields", "משורות"], ["image", "תמונה אחת"]] as const).map(([v, t]) =>
         h("button", {
           class: (v === "image") === image ? "on" : "",
           text: t,
@@ -355,11 +454,9 @@ export function coverForm(): HTMLElement {
     }
     modeBox.replaceChildren(...parts.filter((x): x is HTMLElement => !!x));
     // With a picture, only the book's name and author are still asked for.
-    for (const l of fieldLabels) {
-      l.hidden = image && l.dataset.key !== "title" && l.dataset.key !== "author";
-      l.querySelectorAll<HTMLElement>(".cover-pos").forEach((x) => (x.hidden = image));
-    }
-    freeBox.hidden = image;
+    for (const l of fieldLabels) l.hidden = !image;
+    pageBox.hidden = image;
+    rowsBox.hidden = image;
     lib.hidden = image;
   };
   form.prepend(modeBox);
@@ -904,7 +1001,7 @@ export class Editor {
       return;
     }
     if (part.kind === "cover") {
-      this.el.replaceChildren(h("h3", {}, "שער הספר", tip("השער נבנה מהשדות האלה, או מתמונה אחת שהכנת. השם והמחבר משמשים גם בכותרת העליונה ובמאפייני ה-PDF.")), coverForm());
+      this.el.replaceChildren(h("h3", {}, "שער הספר", tip("השער נבנה משורות שאתה מסדר ומעצב, או מתמונה אחת שהכנת. שם הספר והמחבר משמשים גם בכותרת העליונה ובמאפייני ה-PDF.")), coverForm());
       return;
     }
     if (part.kind === "toc") return this.renderToc(part);

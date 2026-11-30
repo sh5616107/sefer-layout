@@ -119,6 +119,72 @@ pub struct Cover {
     /// Stretched to fill its place, instead of kept in proportion.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub image_stretch: bool,
+    /// The title page as an ordered list of rows, each set in its own
+    /// size, weight, font and color, with its own space above it. When
+    /// there are rows, they take the place of the fields, the free lines
+    /// and their places (the fields still name the book in the running head
+    /// and the PDF).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<CoverRow>,
+    /// The color of all the lettering on the title page ("#rrggbb"; "" is black).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub color: String,
+    /// The font of all the lines on the title page ("": the headings' font).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub font: String,
+    /// With rows and no flexible space: "center" sets the whole block in the
+    /// middle of the page; "" sets it from the top, by the rows' spaces.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub valign: String,
+}
+
+/// A row of the title page: one or more lines of text set alike.
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct CoverRow {
+    /// "title", "subtitle", "author", "place", "year", or "" for free text.
+    /// The book's name and author are read from their rows.
+    pub role: String,
+    /// The text; each line of it is a line on the page.
+    pub text: String,
+    /// Size in points (0: the usual one for its role).
+    pub size: f32,
+    /// Bold or not (None: as usual for its role).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    /// Its own font ("": the title page's).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub font: String,
+    /// Its own color ("#rrggbb"; "": the title page's).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub color: String,
+    /// The space above it in millimeters; below zero, a flexible space that
+    /// takes an equal share of the room left on the page.
+    pub gap: f32,
+}
+
+impl CoverRow {
+    /// The paragraph style a row is set in.
+    pub fn style_id(&self) -> &'static str {
+        match self.role.as_str() {
+            "title" => "cover-title",
+            "subtitle" => "cover-sub",
+            "author" => "cover-author",
+            "place" | "year" => "cover-place",
+            _ => "cover-free",
+        }
+    }
+}
+
+/// `#rrggbb` as a color, or None.
+pub fn hex_color(s: &str) -> Option<tok_core::styles::Color> {
+    let h = s.trim().strip_prefix('#')?;
+    if h.len() != 6 {
+        return None;
+    }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    let c = |sh: u32| ((v >> sh) & 0xff) as f32 / 255.0;
+    Some(tok_core::styles::Color::Rgb { r: c(16), g: c(8), b: c(0) })
 }
 
 /// A line of free text on the title page.
