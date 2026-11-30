@@ -1300,11 +1300,11 @@ function chapterOrnament(level: 1 | 2 = 1): HTMLElement {
   const cur = () => {
     const st = S.st!;
     return level === 2
-      ? { img: st.head2_orn, pos: st.head2_orn_pos, size: st.head2_orn_size, gap: st.head2_orn_gap }
-      : { img: st.chapter_orn, pos: st.chapter_orn_pos, size: st.chapter_orn_size, gap: st.chapter_orn_gap };
+      ? { img: st.head2_orn, pos: st.head2_orn_pos, size: st.head2_orn_size, gap: st.head2_orn_gap, group: !!st.head2_orn_group }
+      : { img: st.chapter_orn, pos: st.chapter_orn_pos, size: st.chapter_orn_size, gap: st.chapter_orn_gap, group: !!st.chapter_orn_group };
   };
-  const set = async (img: LibImg | null, more: { pos?: string; size?: number; gap?: number } = {}, redraw = true) => {
-    await mutate(call("set_chapter_ornament", { img, pos: more.pos ?? null, size: more.size ?? null, gap: more.gap ?? null, level }));
+  const set = async (img: LibImg | null, more: { pos?: string; size?: number; gap?: number; group?: boolean } = {}, redraw = true) => {
+    await mutate(call("set_chapter_ornament", { img, pos: more.pos ?? null, size: more.size ?? null, gap: more.gap ?? null, group: more.group ?? null, level }));
     if (redraw) draw();
   };
   // Sliders send their value once the hand rests, without redrawing the step
@@ -1319,6 +1319,9 @@ function chapterOrnament(level: 1 | 2 = 1): HTMLElement {
     libSlot("עיטור", "ornament", o.img, (img) => set(img)),
     o.img
       ? segmented([["before", "מעל הכותרת"], ["after", "מתחת לכותרת"]], o.pos || "before", (v) => void set(o.img, { pos: v }))
+      : null,
+    o.img && o.pos === "after"
+      ? toggle("מתחת לכל קבוצת הכותרות", o.group, (v) => void set(o.img, { group: v }))
       : null,
     o.img ? toggle("גודל אוטומטי לפי צורת העיטור", auto, (v) => void set(o.img, { size: v ? 0 : 40 })) : null,
     o.img && !auto
