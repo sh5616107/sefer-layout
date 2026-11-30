@@ -675,6 +675,7 @@ body[data-mode="writing"] .w-center { background: var(--canvas); padding: 32px 1
 .cover-row select.field { max-width: 110px; }
 .cover-opts select.field { width: auto; max-width: 150px; }
 .cover-role { font-weight: 600; }
+.cover-row.joined { margin-top: -6px; border-top-style: dashed; }
 .cover-text { resize: vertical; min-height: 30px; font-size: 14px; }
 .cover-bold { font-weight: 700; border-color: var(--line); }
 .cover-color { width: 32px; height: 28px; padding: 1px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); cursor: pointer; }

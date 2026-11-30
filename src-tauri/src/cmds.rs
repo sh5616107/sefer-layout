@@ -1743,8 +1743,10 @@ pub fn set_cover(mut cover: Cover, app: AppHandle, st: State<'_, AppState>) -> R
     // head and the PDF.
     let image = cover.image.is_some();
     for (role, field) in [("title", &mut cover.title), ("author", &mut cover.author)] {
-        if let Some(r) = cover.rows.iter().find(|r| r.role == role && !image) {
-            *field = r.text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+        if let Some(k) = cover.rows.iter().position(|r| r.role == role && !image) {
+            // With the rows set on the same line after it.
+            let n = cover.rows[k + 1..].iter().take_while(|r| r.join).count();
+            *field = cover.rows[k..=k + n].iter().flat_map(|r| r.text.lines()).map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
         }
     }
     with_book(&st, |b| {
@@ -4409,7 +4411,9 @@ mod toc_style_tests {
             row("title", "פתחי ברכה", 22.0, 4.0),
             row("subtitle", "בו נסדרו הלכות ברכות לפרטיהן\nעם מקורות הדינים מהש״ס והראשונים\nבשילוב הוראות הפוסקים בנידונים מעשיים", 13.0, 40.0),
             row("", "בעזרת החונן לאדם דעת", 13.0, 35.0),
-            row("author", "יאיר בהרה״ג יהושע שליט״א רינמן", 12.0, 6.0),
+            row("author", "יאיר", 12.0, 6.0),
+            CoverRow { join: true, ..row("", "בהרה״ג יהושע שליט״א", 10.0, 0.0) },
+            CoverRow { join: true, ..row("", "רינמן", 12.0, 0.0) },
             row("place", "מודיעין עילית", 12.0, -1.0),
             row("year", "כסלו תשפ״ז", 12.0, 2.0),
         ];
@@ -4436,6 +4440,9 @@ mod toc_style_tests {
         // The color of the page reaches the lines.
         let colored = page.frames.iter().flat_map(|f| f.lines.iter()).any(|l| l.colors.iter().any(|c| matches!(c, tok_core::styles::Color::Rgb { b, .. } if *b > 0.4)));
         assert!(colored);
+        // The author's line holds three rows, the middle one smaller.
+        let author = page.frames.iter().flat_map(|f| f.lines.iter()).filter(|l| l.glyphs.len() > 1).nth(6).unwrap();
+        assert!(author.glyphs.len() > 24, "{}", author.glyphs.len());
     }
 
     /// With chapters set to open on the left, the text after a divider

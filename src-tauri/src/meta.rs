@@ -161,6 +161,11 @@ pub struct CoverRow {
     /// The space above it in millimeters; below zero, a flexible space that
     /// takes an equal share of the room left on the page.
     pub gap: f32,
+    /// Set on the same line as the row before it, after its words, in its
+    /// own size, weight, font and color ("יאיר" big, "בהרה״ג יהושע" small,
+    /// "רינמן" big again). Its space is not used.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub join: bool,
 }
 
 impl CoverRow {

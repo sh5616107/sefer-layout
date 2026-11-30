@@ -34,7 +34,9 @@ export interface Cover {
 /** A row of the title page. `role`: "title" | "subtitle" | "author" | "place" | "year" | "" (free text);
  * `text` may hold several lines; `size` in points (0: the role's own); `bold` (absent: the role's own);
  * `font` and `color` ("": the page's); `gap`: the space above it in mm, below zero a flexible space. */
-export interface CoverRow { role: string; text: string; size: number; bold?: boolean | null; font?: string; color?: string; gap: number }
+export interface CoverRow { role: string; text: string; size: number; bold?: boolean | null; font?: string; color?: string; gap: number;
+  /** Set on the same line as the row before it, after its words (its gap is not used). */
+  join?: boolean }
 /** A line of free text on the title page: its place ("": after the author's name) and size in points (0: the usual one). */
 export interface CoverLine { text: string; pos: string; size: number }
 export interface Notice { kind: string; text: string }
