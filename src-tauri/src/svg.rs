@@ -81,10 +81,30 @@ pub fn page_svg(page: &PageLayoutBox, fm: &FontManager, cache: &mut GlyphCache, 
     for frame in &page.frames {
         for line in &frame.lines {
             let base_y = frame.rect.y + line.baseline_y;
+            // Underlines as the PDF draws them: one bar per run of touching
+            // underlined glyphs of the same size and color, under the text.
+            let mut bars: Vec<(f32, f32, f32, f32, String)> = Vec::new();
             for g in &line.glyphs {
                 let size = g.height;
                 if !(size.is_finite() && size > 0.0) {
                     continue;
+                }
+                if g.underline && g.width > 0.0 {
+                    let gx = frame.rect.x + g.x;
+                    let uy = base_y + size * 0.12;
+                    let thickness = (size * 0.06).max(0.4);
+                    let color = line.color_of(g).map_or_else(|| "#000000".to_string(), |c| c.to_css_rgb());
+                    match bars.last_mut() {
+                        Some(last)
+                            if (last.1 - gx).abs() <= 0.5
+                                && (last.2 - uy).abs() <= 0.2
+                                && (last.3 - thickness).abs() <= 0.1
+                                && last.4 == color =>
+                        {
+                            last.1 = gx + g.width;
+                        }
+                        _ => bars.push((gx, gx + g.width, uy, thickness, color)),
+                    }
                 }
                 let family = line.font_of(g).unwrap_or("").to_string();
                 let font = fonts
@@ -121,6 +141,15 @@ pub fn page_svg(page: &PageLayoutBox, fm: &FontManager, cache: &mut GlyphCache, 
                         glyph.id, -s
                     );
                 }
+            }
+            for (x0, x1, uy, t, color) in bars {
+                let _ = write!(
+                    body,
+                    r#"<rect x="{:.3}" y="{:.3}" width="{:.3}" height="{t:.3}" fill="{color}"/>"#,
+                    x0.min(x1),
+                    uy - t / 2.0,
+                    (x1 - x0).abs()
+                );
             }
         }
     }

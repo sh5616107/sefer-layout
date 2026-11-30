@@ -470,17 +470,12 @@ fn apply_openings(doc: &mut DocumentRoot, meta: &UiMeta) {
                         }
                     }
                     if end > 0 {
-                        let mut spans = std::mem::take(&mut p.spans);
-                        spans.push(tok_core::spans::TextSpan::new(
-                            0,
-                            end,
-                            tok_core::styles::CharacterFormat {
-                                font_weight: Some(700),
-                                font_size_pt: if d.opening_size > 0.0 { Some(d.opening_size) } else { None },
-                                ..Default::default()
-                            },
-                        ));
-                        p.spans = tok_core::spans::normalize_spans(spans, chars.len());
+                        let bold = tok_core::styles::CharacterFormat {
+                            font_weight: Some(700),
+                            font_size_pt: if d.opening_size > 0.0 { Some(d.opening_size) } else { None },
+                            ..Default::default()
+                        };
+                        p.spans = overlay_format(&p.spans, chars.len(), 0, end, &bold);
                     }
                 }
             }
@@ -832,6 +827,42 @@ fn lead_chapters(doc: &mut DocumentRoot, d: &Design) {
             }
         }
     }
+}
+
+/// Lays `add` over `[start, end)`, keeping whatever other formatting the
+/// text there already has (an underlined opening word stays underlined).
+fn overlay_format(
+    spans: &[tok_core::spans::TextSpan],
+    len: usize,
+    start: usize,
+    end: usize,
+    add: &tok_core::styles::CharacterFormat,
+) -> Vec<tok_core::spans::TextSpan> {
+    let (start, end) = (start.min(len), end.min(len));
+    let mut out: Vec<tok_core::spans::TextSpan> = Vec::new();
+    let mut covered = start;
+    for s in tok_core::spans::normalize_spans(spans.to_vec(), len) {
+        let (a, b) = (s.start.max(start), s.end.min(end));
+        if a >= b {
+            out.push(s);
+            continue;
+        }
+        if covered < a {
+            out.push(tok_core::spans::TextSpan::new(covered, a, add.clone()));
+        }
+        if s.start < a {
+            out.push(tok_core::spans::TextSpan::new(s.start, a, s.format.clone()));
+        }
+        out.push(tok_core::spans::TextSpan::new(a, b, s.format.merged_with(add)));
+        if s.end > b {
+            out.push(tok_core::spans::TextSpan::new(b, s.end, s.format.clone()));
+        }
+        covered = b;
+    }
+    if covered < end {
+        out.push(tok_core::spans::TextSpan::new(covered, end, add.clone()));
+    }
+    tok_core::spans::normalize_spans(out, len)
 }
 
 /// Scales the text of every matched bracket pair, brackets included, keeping
@@ -3656,4 +3687,35 @@ pub fn debug_timing(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngi
         full.diags.len() == trial.diags.len()
     ));
     out
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::overlay_format;
+    use tok_core::spans::TextSpan;
+    use tok_core::styles::CharacterFormat;
+
+    #[test]
+    fn bold_opening_keeps_underline() {
+        let under = CharacterFormat { underline: Some(true), ..Default::default() };
+        let bold = CharacterFormat { font_weight: Some(700), ..Default::default() };
+        // "ולענין הלכה, ..." underlined over its first 11 chars, bold over the first word.
+        let out = overlay_format(&[TextSpan::new(0, 11, under.clone())], 20, 0, 6, &bold);
+        assert_eq!(out.len(), 2);
+        assert_eq!((out[0].start, out[0].end), (0, 6));
+        assert_eq!(out[0].format.underline, Some(true));
+        assert_eq!(out[0].format.font_weight, Some(700));
+        assert_eq!((out[1].start, out[1].end), (6, 11));
+        assert_eq!(out[1].format, under);
+    }
+
+    #[test]
+    fn bold_opening_fills_gaps() {
+        let under = CharacterFormat { underline: Some(true), ..Default::default() };
+        let bold = CharacterFormat { font_weight: Some(700), ..Default::default() };
+        let out = overlay_format(&[TextSpan::new(2, 4, under)], 20, 0, 6, &bold);
+        let parts: Vec<(usize, usize, Option<bool>, Option<u16>)> =
+            out.iter().map(|s| (s.start, s.end, s.format.underline, s.format.font_weight)).collect();
+        assert_eq!(parts, vec![(0, 2, None, Some(700)), (2, 4, Some(true), Some(700)), (4, 6, None, Some(700))]);
+    }
 }
