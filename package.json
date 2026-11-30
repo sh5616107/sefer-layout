@@ -1,7 +1,7 @@
 {
   "name": "typeset-ui",
   "private": true,
-  "version": "0.0.3",
+  "version": "0.0.4",
   "type": "module",
   "description": "ממשק עימוד לספרי קודש. מבוסס על TypesetOK.",
   "license": "SEE LICENSE IN LICENSE.md",
