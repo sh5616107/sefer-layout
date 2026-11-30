@@ -6,7 +6,7 @@
 use crate::column_flow::{
     ColumnFlowConfig, ColumnGeometry, ColumnParagraphInput, ContinuousColumnPaginator,
 };
-use crate::font::{FontManager, ShapingSession};
+use crate::font::{FontChoice, FontManager, ShapingSession};
 use crate::footnote_paginator::{DynamicFootnotePaginator, FootnotePaginatorConfig};
 use crate::gematria::GematriaEngine;
 use crate::geometry::{
@@ -773,6 +773,8 @@ impl TypesettingEngine {
         let mut fonts: Vec<String> = Vec::new();
         let space_font = font_slot(&mut fonts, session.family_of(session.space_choice()));
         let space_gid = session.space_glyph_id().unwrap_or(3);
+        let paragraph_family = session.family_of(FontChoice::Primary).map(str::to_string);
+        let mut span_sessions: HashMap<String, ShapingSession<'_>> = HashMap::new();
         // Paragraph tightness (to gain or lose a line): letter spacing in em,
         // with the word space scaled ten times as much (-0.01em = 10% less).
         let tracking_em = paragraph
@@ -933,7 +935,23 @@ impl TypesettingEngine {
                             .extend(crate::masoretic::convert_opentype_settings(span_features));
                     }
                 }
-                let (mut run, choice) = session.shape_with_features(
+                // A span asking for another family is shaped with that font (from upstream
+                // 8bbd62b): the glyph ids must belong to the font the run is tagged with, or
+                // the PDF draws them with the wrong font and the text comes out as garbage.
+                // A span that only asks for bold keeps the paragraph's font, as before: the
+                // bold is drawn by `fake_bold` (or Frank Ruhl Libre / David Libre Bold, which
+                // share glyph order with their regular faces).
+                let requested_family: Option<String> = span_opt
+                    .and_then(|sp| sp.format.font_family.as_deref())
+                    .map(|fam| session.face_for(fam, run_weight));
+                let shaper: &ShapingSession<'_> = match requested_family {
+                    Some(fam) if Some(&fam) != paragraph_family.as_ref() => span_sessions
+                        .entry(fam)
+                        .or_insert_with_key(|fam| session.sibling(fam)),
+                    _ => session,
+                };
+                let shaped_by_sibling = !std::ptr::eq(shaper, session);
+                let (mut run, choice) = shaper.shape_with_features(
                     run_text,
                     run_font_size,
                     level % 2 == 1,
@@ -952,18 +970,11 @@ impl TypesettingEngine {
                         }
                     }
                 }
-                let resolved_family_owned: Option<String> = if let Some(sp) = span_opt {
+                let resolved_family_owned: Option<String> = if shaped_by_sibling {
+                    shaper.family_of(choice).map(ToString::to_string)
+                } else if let Some(sp) = span_opt {
                     let is_bold_span = sp.format.font_weight.is_some_and(|w| w >= 600);
-                    if let Some(ref fam) = sp.format.font_family {
-                        if is_bold_span
-                            && !fam.ends_with(" Bold")
-                            && (fam == "Frank Ruhl Libre" || fam == "David Libre")
-                        {
-                            Some(format!("{} Bold", fam))
-                        } else {
-                            Some(fam.clone())
-                        }
-                    } else if let Some(base_fam) = session.family_of(choice) {
+                    if let Some(base_fam) = session.family_of(choice) {
                         if is_bold_span
                             && !base_fam.ends_with(" Bold")
                             && (base_fam == "Frank Ruhl Libre" || base_fam == "David Libre")
