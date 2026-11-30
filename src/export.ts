@@ -1,6 +1,7 @@
 import { call } from "./api";
 import { S, emit } from "./state";
 import { h, modal, toast } from "./ui";
+import { tip } from "./help";
 
 interface Check { id: string; title: string; status: "Pass" | "Warning" | "Fail"; summary: string; details: string[] }
 interface Pre {
@@ -62,7 +63,7 @@ export async function openExport() {
     if (st.kind === "print") {
       const bleed = h("div", { class: "seg wide" }, ...([[0, "בלי"], [3, "3 מ״מ"], [5, "5 מ״מ"]] as const).map(([v, t]) => h("button", { class: st.bleed === v ? "on" : "", text: t, onclick: () => { st.bleed = v; drawLeft(); } })));
       const crop = h("div", { class: "seg wide" }, ...([[true, "עם סימני חיתוך"], [false, "בלי"]] as const).map(([v, t]) => h("button", { class: st.crop === v ? "on" : "", text: t, onclick: () => { st.crop = v; drawLeft(); } })));
-      left.append(h("div", { class: "lbl", text: "גלישה" }), bleed, h("div", { class: "lbl", text: "סימני חיתוך" }), crop);
+      left.append(h("div", { class: "lbl" }, "גלישה", tip("גלישה היא שטח קטן מעבר לקצה הדף, שבית הדפוס חותך אחרי ההדפסה. החיתוך אף פעם לא מדויק לגמרי, ולכן כל מה שאמור להגיע עד הקצה (תמונה עד קצה הדף, מסגרת או רקע) ממשיך עוד קצת מעבר לקו החיתוך, כדי שלא יישאר פס לבן. התקן המקובל הוא 3 מ״מ. אם בדף אין שום דבר שנוגע בקצה ובית הדפוס לא דורש גלישה, אפשר לבחור ״בלי״. כדאי לשאול את בית הדפוס.")), bleed, h("div", { class: "lbl" }, "סימני חיתוך", tip("קווים דקים בפינות הגיליון שמראים לבית הדפוס איפה לחתוך. הם מודפסים מחוץ לגבול הדף ונחתכים יחד עם הגלישה.")), crop);
     }
     left.append(h("div", { class: "lbl", text: st.kind === "print" ? "בדיקה לפני דפוס" : "בדיקות (לידיעה בלבד)" }));
     // What stops a print export comes first, bold and framed in red; then
