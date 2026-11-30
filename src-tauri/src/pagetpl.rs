@@ -876,6 +876,9 @@ pub fn chapter_end_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f
 /// between its top and bottom).
 pub fn frame_cover(doc: &mut DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine) {
     let c = &meta.cover;
+    if c.image.is_none() && !c.rows.is_empty() {
+        return rows_cover(doc, meta, engine);
+    }
     let placed = c.placed();
     if c.image.is_some() || c.frame.is_none() && c.ornament.is_none() && !placed {
         return;
@@ -996,6 +999,136 @@ pub fn frame_cover(doc: &mut DocumentRoot, meta: &UiMeta, engine: &TypesettingEn
     }
     if let Some(fl) = doc.sections[i].main_flow_mut() {
         fl.paragraphs = pars;
+    }
+}
+
+/// The paragraphs of the title page's rows, each with the space above it in
+/// points (None: a flexible space). A row of several lines is set as one
+/// paragraph per line, with no space between them.
+pub fn cover_row_pars(meta: &UiMeta) -> Vec<(ParagraphNode, Option<f32>)> {
+    let c = &meta.cover;
+    let mut out = Vec::new();
+    let mut idx = None;
+    for r in &c.rows {
+        let lines: Vec<&str> = r.text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        for (n, line) in lines.iter().enumerate() {
+            let mut p = ParagraphNode::new(next_idx(&mut idx), r.style_id(), line);
+            let font = if r.font.trim().is_empty() { c.font.trim() } else { r.font.trim() };
+            let color = crate::meta::hex_color(if r.color.trim().is_empty() { &c.color } else { &r.color });
+            p.style_patches.push(StylePatch {
+                font_family: (!font.is_empty()).then(|| font.to_string()),
+                font_size_pt: (r.size > 0.5).then_some(r.size),
+                line_height_pt: (r.size > 0.5).then(|| (r.size * 1.3).round()),
+                font_weight: r.bold.map(|b| if b { 700 } else { 400 }),
+                color,
+                alignment: Some(TextAlignment::Center),
+                first_line_indent_pt: Some(0.0),
+                space_after_pt: Some(0.0),
+                ..Default::default()
+            });
+            let gap = if n > 0 {
+                Some(0.0)
+            } else if r.gap < 0.0 {
+                None
+            } else {
+                Some(mm_to_pt(r.gap))
+            };
+            out.push((p, gap));
+        }
+    }
+    out
+}
+
+/// The title page built from rows: each row the space it asked for below
+/// the one before, the flexible spaces sharing what is left of the page,
+/// inside the frame's opening when there is a frame. When the rows do not
+/// fit, the fixed spaces shrink until they do.
+fn rows_cover(doc: &mut DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine) {
+    let c = &meta.cover;
+    let Some(i) = doc.sections.iter().position(|s| meta.parts.get(&s.id.to_string()).is_some_and(|m| m.kind == "cover")) else { return };
+    let content = engine.content_rect_for_side(SpreadSide::Recto);
+    let mut items = cover_row_pars(meta);
+    if items.is_empty() {
+        return;
+    }
+    if let Some(o) = c.ornament.as_ref() {
+        let a = img_aspect(o);
+        let width = if a < 0.34 { content.width * 0.5 } else { (content.width * 0.3 / a.max(0.5)).min(content.width * 0.4) };
+        let at = items.iter().rposition(|(p, _)| p.style_id == "cover-title" || p.style_id == "cover-sub").map_or(0, |k| k + 1);
+        let mut p = ParagraphNode::new(FractionalIndex::initial(), "cover-sub", "");
+        p.style_patches.push(StylePatch { space_after_pt: Some(0.0), ..Default::default() });
+        p.ornament = Some(lib_ornament(o, width, OrnamentPlacement::AfterParagraph));
+        items.insert(at, (p, Some(18.0)));
+    }
+    let (start, avail, side) = match c.frame.as_ref() {
+        Some(f) => {
+            let e = reach(meta);
+            let frame = frame_rect(&content, e);
+            let tpl = PageTpl { look: "img".into(), frame_img: Some(f.clone()), ..PageTpl::default() };
+            let (pad_side, pad_top, pad_bottom) = padding(&tpl, frame.width, frame.height);
+            ((pad_top - e).max(0.0), (frame.height - pad_top - pad_bottom).max(40.0), (pad_side - e).max(0.0) + 6.0)
+        }
+        None => (0.0, content.height, 0.0),
+    };
+    // The lines with the fixed spaces cut by `k` and `flex` above each
+    // flexible one, the first line's own space left to the spacer.
+    let build = |k: f32, flex: f32| -> Vec<ParagraphNode> {
+        items
+            .iter()
+            .enumerate()
+            .map(|(n, (p, gap))| {
+                let mut p = p.clone();
+                let before = if n == 0 { 0.0 } else { gap.map_or(flex, |g| g * k) };
+                p.style_patches.push(StylePatch {
+                    indent_start_pt: Some(side),
+                    indent_end_pt: Some(side),
+                    space_before_pt: Some(before),
+                    ..Default::default()
+                });
+                p
+            })
+            .collect()
+    };
+    let measure_pars = |pars: &[ParagraphNode]| {
+        let mut mini = doc.clone();
+        let mut sec = mini.sections[i].clone();
+        if let Some(fl) = sec.main_flow_mut() {
+            fl.paragraphs = pars.to_vec();
+        }
+        sec.flows.retain(|f| f.flow_type == tok_core::model::FlowType::Main);
+        mini.sections = vec![sec];
+        measure(engine, &mini, &content)
+    };
+    let nflex = items.iter().filter(|(_, g)| g.is_none()).count();
+    let mut out = build(1.0, 0.0);
+    for k in [1.0, 0.7, 0.45, 0.25, 0.1, 0.0] {
+        let tight = build(k, 0.0);
+        let Some((lead, bottom, n)) = measure_pars(&tight) else { break };
+        let height = bottom - lead;
+        let first = items[0].1.map(|g| g * k);
+        let room = avail - height - first.unwrap_or(0.0);
+        if (room < -0.5 || n > 1) && k > 0.0 {
+            continue;
+        }
+        let flex = if nflex > 0 { room.max(0.0) / nflex as f32 } else { 0.0 };
+        let offset = match first {
+            None => flex,
+            Some(_) if nflex == 0 && c.valign == "center" => ((avail - height) / 2.0).max(0.0),
+            Some(g) => g,
+        };
+        out = build(k, flex);
+        let push = start + offset - lead;
+        if push > 1.0 {
+            out.insert(0, spacer(push));
+        }
+        break;
+    }
+    let mut idx = None;
+    for p in out.iter_mut() {
+        p.index = next_idx(&mut idx);
+    }
+    if let Some(fl) = doc.sections[i].main_flow_mut() {
+        fl.paragraphs = out;
     }
 }
 
