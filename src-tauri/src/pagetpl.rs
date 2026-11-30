@@ -1011,6 +1011,39 @@ pub fn cover_row_pars(meta: &UiMeta) -> Vec<(ParagraphNode, Option<f32>)> {
     let mut idx = None;
     for r in &c.rows {
         let lines: Vec<&str> = r.text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        if lines.is_empty() {
+            continue;
+        }
+        // On the line before, in its own look.
+        if r.join {
+            if let Some((p, _)) = out.last_mut() {
+                let p: &mut ParagraphNode = p;
+                let font = if r.font.trim().is_empty() { c.font.trim() } else { r.font.trim() };
+                let color = crate::meta::hex_color(if r.color.trim().is_empty() { &c.color } else { &r.color });
+                let size = if r.size > 0.5 { r.size } else { role_size(&r.role) };
+                let start = p.text.chars().count() + 1;
+                let add = lines.join(" ");
+                p.text.push(' ');
+                p.text.push_str(&add);
+                let end = p.text.chars().count();
+                let fmt = CharacterFormat {
+                    font_family: (!font.is_empty()).then(|| font.to_string()),
+                    font_size_pt: Some(size),
+                    font_weight: Some(if r.bold.unwrap_or(matches!(r.role.as_str(), "title" | "author")) { 700 } else { 400 }),
+                    color,
+                    ..Default::default()
+                };
+                p.spans.push(TextSpan::new(start, end, fmt));
+                // The line as tall as its biggest letters.
+                let lh = (size * 1.3).round();
+                if let Some(sp) = p.style_patches.last_mut() {
+                    if sp.line_height_pt.is_none_or(|h| h < lh) {
+                        sp.line_height_pt = Some(lh);
+                    }
+                }
+                continue;
+            }
+        }
         for (n, line) in lines.iter().enumerate() {
             let mut p = ParagraphNode::new(next_idx(&mut idx), r.style_id(), line);
             let font = if r.font.trim().is_empty() { c.font.trim() } else { r.font.trim() };
@@ -1018,7 +1051,7 @@ pub fn cover_row_pars(meta: &UiMeta) -> Vec<(ParagraphNode, Option<f32>)> {
             p.style_patches.push(StylePatch {
                 font_family: (!font.is_empty()).then(|| font.to_string()),
                 font_size_pt: (r.size > 0.5).then_some(r.size),
-                line_height_pt: (r.size > 0.5).then(|| (r.size * 1.3).round()),
+                line_height_pt: Some((if r.size > 0.5 { r.size } else { role_size(&r.role) } * 1.3).round()),
                 font_weight: r.bold.map(|b| if b { 700 } else { 400 }),
                 color,
                 alignment: Some(TextAlignment::Center),
@@ -1037,6 +1070,17 @@ pub fn cover_row_pars(meta: &UiMeta) -> Vec<(ParagraphNode, Option<f32>)> {
         }
     }
     out
+}
+
+/// The usual size of a row of the title page (the styles `cover-*`).
+fn role_size(role: &str) -> f32 {
+    match role {
+        "title" => 34.0,
+        "subtitle" => 17.0,
+        "author" => 18.0,
+        "place" | "year" => 12.0,
+        _ => 14.0,
+    }
 }
 
 /// The title page built from rows: each row the space it asked for below

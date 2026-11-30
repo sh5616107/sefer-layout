@@ -226,8 +226,12 @@ export function coverForm(): HTMLElement {
   let rows: CoverRow[] = c.rows?.length ? c.rows.map((r) => ({ ...r })) : rowsFromFields(c);
   const page = { color: c.color ?? "", font: c.font ?? "", valign: c.valign ?? (!c.rows?.length && c.frame ? "center" : "") };
   const rowText = (role: string) => {
-    const r = rows.find((x) => x.role === role);
-    return r ? r.text.split("\n").map((l) => l.trim()).filter(Boolean).join(" ") : null;
+    const k = rows.findIndex((x) => x.role === role);
+    if (k < 0) return null;
+    // With the rows set on the same line after it.
+    let e = k + 1;
+    while (e < rows.length && rows[e].join) e++;
+    return rows.slice(k, e).flatMap((r) => r.text.split("\n")).map((l) => l.trim()).filter(Boolean).join(" ");
   };
   // The title page is laid out again once the typing stops (or the field is left), not at every letter.
   const save = debounce(async () => {
@@ -287,7 +291,7 @@ export function coverForm(): HTMLElement {
   const rowsBox = h("div", { class: "cover-rows" });
   const drawRows = () => {
     rowsBox.replaceChildren(
-      h("div", { class: "lbl" }, "שורות השער", tip("כל שורה בשער מקבלת גודל, הדגשה, גופן וצבע משלה, ואפשר לכתוב בה כמה שורות זו מתחת לזו. ״רווח״ הוא המרחק מהשורה שמעליה במילימטרים (מעל השורה הראשונה: מראש העמוד). רווח ״גמיש״ מתחלק בשווה במקום שנשאר בעמוד, למשל כדי להוריד את המקום והשנה לתחתית. שם הספר והמחבר נלקחים לכותרת העליונה ולמאפייני ה-PDF מהשורות שסומנו כך.")),
+      h("div", { class: "lbl" }, "שורות השער", tip("כל שורה בשער מקבלת גודל, הדגשה, גופן וצבע משלה, ואפשר לכתוב בה כמה שורות זו מתחת לזו. ״רווח״ הוא המרחק מהשורה שמעליה במילימטרים (מעל השורה הראשונה: מראש העמוד). רווח ״גמיש״ מתחלק בשווה במקום שנשאר בעמוד, למשל כדי להוריד את המקום והשנה לתחתית. ״באותה שורה״ ממשיך את השורה הקודמת באותו קו, למשל כדי לכתוב חלק מהמילים באותיות קטנות יותר. שם הספר והמחבר נלקחים לכותרת העליונה ולמאפייני ה-PDF מהשורות שסומנו כך.")),
       ...rows.map((r, i) => {
         const roleSel = h("select", { class: "field cover-role", "aria-label": "סוג השורה" }) as HTMLSelectElement;
         for (const [v, t] of ROLES) roleSel.append(h("option", { value: v, text: t, selected: r.role === v }));
@@ -338,7 +342,14 @@ export function coverForm(): HTMLElement {
           drawRows();
           save();
         } });
-        return h("div", { class: "cover-row" },
+        const join = !!r.join && i > 0;
+        const joinBtn = i > 0 ? h("button", { class: "chip small" + (join ? " on" : ""), text: "באותה שורה", "aria-pressed": String(join), title: "המשך את השורה הקודמת, בגודל ובמראה של השורה הזו", onclick: () => {
+          if (join) delete r.join;
+          else r.join = true;
+          drawRows();
+          save();
+        } }) : null;
+        return h("div", { class: "cover-row" + (join ? " joined" : "") },
           h("div", { class: "row cover-opts" },
             roleSel,
             fontSel(r.font ?? "", "גופן השער", "גופן השורה", (v) => { r.font = v; save(); }),
@@ -355,7 +366,8 @@ export function coverForm(): HTMLElement {
           h("div", { class: "row cover-opts" },
             h("span", { class: "muted small", text: "גודל" }), size, boldBtn,
             colorPick(r.color ?? "", page.color, "צבע השורה", (v) => { r.color = v; save(); }),
-            h("span", { class: "muted small", text: "רווח מעל" }), gap, flexBtn,
+            ...(join ? [] : [h("span", { class: "muted small", text: "רווח מעל" }), gap, flexBtn]),
+            joinBtn,
           ),
         );
       }),
