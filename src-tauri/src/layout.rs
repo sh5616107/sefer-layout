@@ -2323,7 +2323,9 @@ fn diagnose(
         if page_part.get(pi - 1) != page_part.get(pi) || col_lines(prev) == 0 {
             continue;
         }
-        let longest = p.frames.iter().filter(|f| f.frame_id.contains("_col_")).map(|f| f.lines.len()).max().unwrap_or(0);
+        // Lines of text only: the section's end ornament has a line of its own.
+        let text_lines = |f: &TextFrameBox| f.lines.iter().filter(|l| !l.glyphs.is_empty()).count();
+        let longest = p.frames.iter().filter(|f| f.frame_id.contains("_col_")).map(text_lines).max().unwrap_or(0);
         if longest == 0 || longest > SHORT_END_LINES {
             continue;
         }
@@ -2332,7 +2334,7 @@ fn diagnose(
         }
         let first = page_pars(p).first().copied();
         let part = first.and_then(|id| part_of_par.get(&id).copied()).unwrap_or(0);
-        let n = col_lines(p);
+        let n: usize = p.frames.iter().filter(|f| f.frame_id.contains("_col_")).map(text_lines).sum();
         // Its lines are the whole problem: no separate report for their columns.
         out.retain(|d| !(d.page == p.page_index && (d.code == "COLUMN_BALANCE_DELTA_EXCEEDED" || d.code == LONE_LINE)));
         out.push(DiagItem {
@@ -2732,8 +2734,9 @@ fn page_delta(lay: &Layout, page: usize) -> f32 {
 const LONE_LINE: &str = "COLUMN_WIDOW_ORPHAN_RELAXED";
 /// The last page of a section with only a few lines (see `diagnose`).
 const SHORT_END: &str = "SHORT_LAST_PAGE";
-/// A closing page whose longest column has at most this many lines is short.
-const SHORT_END_LINES: usize = 4;
+/// A closing page whose longest column has at most this many lines of text
+/// is short (four lines in a column already read as a page of text).
+const SHORT_END_LINES: usize = 3;
 
 /// Open problems other than the one being fixed (`code` on `page`).
 fn other_problems(lay: &Layout, page: usize, code: &str) -> usize {
@@ -3029,7 +3032,9 @@ fn page_ends_flow(root: &DocumentRoot, meta: &UiMeta, lay: &Layout, page: usize)
 }
 fn ends_flow(root: &DocumentRoot, meta: &UiMeta, pages: &[PageLayoutBox], page_part: &[String], page: usize) -> Option<String> {
     let p = pages.get(page)?;
-    let last = p.frames.iter().filter(|f| f.frame_id.contains("_col_")).flat_map(|f| f.lines.iter()).filter_map(|l| l.paragraph_id).last()?;
+    // The last line of text: the section's end ornament, on a line of its
+    // own after it, is a paragraph made anew in each layout.
+    let last = p.frames.iter().filter(|f| f.frame_id.contains("_col_")).flat_map(|f| f.lines.iter()).filter(|l| !l.glyphs.is_empty()).filter_map(|l| l.paragraph_id).last()?;
     let last = last.to_string();
     let Some(next) = pages.get(page + 1) else { return Some(last) };
     if page_part.get(page + 1) != page_part.get(page) {
