@@ -2794,30 +2794,25 @@ pub async fn fix_columns(page: usize, fill: bool, app: AppHandle, st: State<'_, 
                 }
             }
         });
-        let list = fix
-            .changes
-            .iter()
-            .map(|c| {
-                let what = if c.space {
-                    format!("הרווח סביב הכותרת \"{}…\" הוקטן בעמוד הזה", c.text.trim())
-                } else {
-                    format!("הפסקה \"{}…\" {}", c.text.trim(), if c.level < 0 { "צומצמה" } else { "רווחה" })
-                };
-                what
-            })
-            .collect::<Vec<_>>()
-            .join("; ");
+        // A short summary, not the list of paragraphs: a long list of
+        // quotes reads as alarming, and the page itself shows the result.
+        let tight = fix.changes.iter().filter(|c| !c.space && c.level < 0).count();
+        let loose = fix.changes.iter().filter(|c| !c.space && c.level > 0).count();
+        let spaced = fix.changes.iter().any(|c| c.space);
+        let count = |n: usize, one: &str, many: &str| if n == 1 { one.to_string() } else { many.replace("{n}", &n.to_string()) };
+        let mut what = Vec::new();
+        if tight > 0 {
+            what.push(count(tight, "צומצמה מעט פסקה אחת", "צומצמו מעט {n} פסקאות"));
+        }
+        if loose > 0 {
+            what.push(count(loose, "רווחה מעט פסקה אחת", "רווחו מעט {n} פסקאות"));
+        }
+        if spaced {
+            what.push("הרווח בין הפסקאות הוקטן מעט".to_string());
+        }
+        let list = what.join(" ו");
         let message = if short {
-            let tight = fix.changes.iter().filter(|c| !c.space).count();
-            let spaced = fix.changes.iter().any(|c| c.space);
-            let mut what = Vec::new();
-            if tight > 0 {
-                what.push(if tight == 1 { "צומצמה מעט פסקה אחת".to_string() } else { format!("צומצמו מעט {tight} פסקאות") });
-            }
-            if spaced {
-                what.push("הרווח בין הפסקאות הוקטן מעט".to_string());
-            }
-            format!("בעמודים שלפניו {}. השורות נכנסו לשם, והעמוד הכמעט ריק נעלם.", what.join(" ו"))
+            format!("בעמודים שלפניו {list}. השורות נכנסו לשם, והעמוד הכמעט ריק נעלם.")
         } else if fix.remaining <= crate::layout::GAP_TOLERANCE {
             format!("{list}. העמוד תוקן.")
         } else if fix.remaining >= 100.0 {
