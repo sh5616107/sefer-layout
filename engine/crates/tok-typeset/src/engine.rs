@@ -6,7 +6,7 @@
 use crate::column_flow::{
     ColumnFlowConfig, ColumnGeometry, ColumnParagraphInput, ContinuousColumnPaginator,
 };
-use crate::font::{FontManager, ShapingSession};
+use crate::font::{FontChoice, FontManager, ShapingSession};
 use crate::footnote_paginator::{DynamicFootnotePaginator, FootnotePaginatorConfig};
 use crate::gematria::GematriaEngine;
 use crate::geometry::{
@@ -202,7 +202,7 @@ impl TypesettingEngine {
 
     /// Invalidates cached layout lines for a specific paragraph.
     pub fn invalidate_paragraph(&self, node_id: tok_core::id::NodeId) -> bool {
-        self.paragraph_cache.write().unwrap().invalidate(node_id)
+        self.paragraph_cache.write().unwrap_or_else(|p| p.into_inner()).invalidate(node_id)
     }
 
     /// Invalidates cached layout lines for a collection of paragraph IDs.
@@ -210,7 +210,7 @@ impl TypesettingEngine {
         &self,
         ids: I,
     ) -> usize {
-        let mut cache = self.paragraph_cache.write().unwrap();
+        let mut cache = self.paragraph_cache.write().unwrap_or_else(|p| p.into_inner());
         let mut count = 0;
         for id in ids {
             if cache.invalidate(id) {
@@ -222,12 +222,12 @@ impl TypesettingEngine {
 
     /// Clears the entire paragraph layout cache.
     pub fn clear_cache(&self) {
-        self.paragraph_cache.write().unwrap().clear();
+        self.paragraph_cache.write().unwrap_or_else(|p| p.into_inner()).clear();
     }
 
     /// Returns layout cache metrics (hits, misses, entry count, memory bytes).
     pub fn cache_metrics(&self) -> crate::layout_cache::CacheMetricsSnapshot {
-        self.paragraph_cache.read().unwrap().snapshot()
+        self.paragraph_cache.read().unwrap_or_else(|p| p.into_inner()).snapshot()
     }
 
     /// Typesets a single paragraph into formatted, justified LineBoxes using default font.
@@ -773,6 +773,8 @@ impl TypesettingEngine {
         let mut fonts: Vec<String> = Vec::new();
         let space_font = font_slot(&mut fonts, session.family_of(session.space_choice()));
         let space_gid = session.space_glyph_id().unwrap_or(3);
+        let paragraph_family = session.family_of(FontChoice::Primary).map(str::to_string);
+        let mut span_sessions: HashMap<String, ShapingSession<'_>> = HashMap::new();
         // Paragraph tightness (to gain or lose a line): letter spacing in em,
         // with the word space scaled ten times as much (-0.01em = 10% less).
         let tracking_em = paragraph
@@ -784,17 +786,27 @@ impl TypesettingEngine {
             .clamp(-0.05, 0.05);
         let base_space = font_size * SPACE_EM * (1.0 + tracking_em * 10.0).clamp(0.5, 1.5);
 
-        // Map byte offsets to active span index (if paragraph.spans is non-empty)
+        // Map byte offsets to active span index in O(chars + spans) (from upstream 32412f0).
+        // The first span that covers a character wins, as before.
         let span_at_byte: Vec<Option<usize>> = if paragraph.spans.is_empty() {
             Vec::new()
         } else {
+            let mut char_bytes: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
+            char_bytes.push(text.len());
+            let total_chars = char_bytes.len().saturating_sub(1);
             let mut map = vec![None; text.len() + 1];
-            for (char_idx, (byte_idx, ch)) in text.char_indices().enumerate() {
-                let active_span = paragraph
-                    .spans
-                    .iter()
-                    .position(|s| char_idx >= s.start && char_idx < s.end);
-                map[byte_idx..byte_idx + ch.len_utf8()].fill(active_span);
+            for (span_idx, s) in paragraph.spans.iter().enumerate() {
+                let c_start = s.start.min(total_chars);
+                let c_end = s.end.min(total_chars);
+                if c_start < c_end {
+                    let b_start = char_bytes[c_start];
+                    let b_end = char_bytes[c_end];
+                    for slot in &mut map[b_start..b_end] {
+                        if slot.is_none() {
+                            *slot = Some(span_idx);
+                        }
+                    }
+                }
             }
             map
         };
@@ -933,7 +945,23 @@ impl TypesettingEngine {
                             .extend(crate::masoretic::convert_opentype_settings(span_features));
                     }
                 }
-                let (mut run, choice) = session.shape_with_features(
+                // A span asking for another family is shaped with that font (from upstream
+                // 8bbd62b): the glyph ids must belong to the font the run is tagged with, or
+                // the PDF draws them with the wrong font and the text comes out as garbage.
+                // A span that only asks for bold keeps the paragraph's font, as before: the
+                // bold is drawn by `fake_bold` (or Frank Ruhl Libre / David Libre Bold, which
+                // share glyph order with their regular faces).
+                let requested_family: Option<String> = span_opt
+                    .and_then(|sp| sp.format.font_family.as_deref())
+                    .map(|fam| session.face_for(fam, run_weight));
+                let shaper: &ShapingSession<'_> = match requested_family {
+                    Some(fam) if Some(&fam) != paragraph_family.as_ref() => span_sessions
+                        .entry(fam)
+                        .or_insert_with_key(|fam| session.sibling(fam)),
+                    _ => session,
+                };
+                let shaped_by_sibling = !std::ptr::eq(shaper, session);
+                let (mut run, choice) = shaper.shape_with_features(
                     run_text,
                     run_font_size,
                     level % 2 == 1,
@@ -952,18 +980,11 @@ impl TypesettingEngine {
                         }
                     }
                 }
-                let resolved_family_owned: Option<String> = if let Some(sp) = span_opt {
+                let resolved_family_owned: Option<String> = if shaped_by_sibling {
+                    shaper.family_of(choice).map(ToString::to_string)
+                } else if let Some(sp) = span_opt {
                     let is_bold_span = sp.format.font_weight.is_some_and(|w| w >= 600);
-                    if let Some(ref fam) = sp.format.font_family {
-                        if is_bold_span
-                            && !fam.ends_with(" Bold")
-                            && (fam == "Frank Ruhl Libre" || fam == "David Libre")
-                        {
-                            Some(format!("{} Bold", fam))
-                        } else {
-                            Some(fam.clone())
-                        }
-                    } else if let Some(base_fam) = session.family_of(choice) {
+                    if let Some(base_fam) = session.family_of(choice) {
                         if is_bold_span
                             && !base_fam.ends_with(" Bold")
                             && (base_fam == "Frank Ruhl Libre" || base_fam == "David Libre")
@@ -1430,7 +1451,7 @@ impl TypesettingEngine {
         let default_style = tok_core::styles::ParagraphStyle::default();
         let has_spans_to_resolve = !doc.grep_rules.is_empty() || !doc.character_styles.is_empty();
         let cached_lookup: Vec<(crate::layout_cache::ParagraphCacheKey, Option<Vec<LineBox>>)> = {
-            let cache = self.paragraph_cache.read().unwrap();
+            let cache = self.paragraph_cache.read().unwrap_or_else(|p| p.into_inner());
             jobs.iter()
                 .map(|&(_, _, p, width_pt, flow_id)| {
                     let style = doc
@@ -1536,7 +1557,7 @@ impl TypesettingEngine {
             .collect();
 
         if !computed.is_empty() {
-            let mut cache = self.paragraph_cache.write().unwrap();
+            let mut cache = self.paragraph_cache.write().unwrap_or_else(|p| p.into_inner());
             for (_, key, lines) in &computed {
                 cache.insert(key.clone(), lines.clone());
             }
@@ -2267,7 +2288,7 @@ impl TypesettingEngine {
 
         let default_style = tok_core::styles::ParagraphStyle::default();
         let cached_lookup: Vec<(crate::layout_cache::ParagraphCacheKey, Option<Vec<LineBox>>)> = {
-            let cache = self.paragraph_cache.read().unwrap();
+            let cache = self.paragraph_cache.read().unwrap_or_else(|p| p.into_inner());
             jobs.iter()
                 .map(|&(_, _, p)| {
                     let style = doc
@@ -2363,7 +2384,7 @@ impl TypesettingEngine {
             .collect();
 
         if !computed.is_empty() {
-            let mut cache = self.paragraph_cache.write().unwrap();
+            let mut cache = self.paragraph_cache.write().unwrap_or_else(|p| p.into_inner());
             for (_, key, lines) in &computed {
                 cache.insert(key.clone(), lines.clone());
             }
@@ -2944,7 +2965,7 @@ impl TypesettingEngine {
                 let key =
                     crate::layout_cache::ParagraphLayoutCache::make_key(p_ref, &style, flow_width);
                 let cached_lines = {
-                    let cache = self.paragraph_cache.read().unwrap();
+                    let cache = self.paragraph_cache.read().unwrap_or_else(|p| p.into_inner());
                     cache.get(&key).map(|c| c.lines.clone())
                 };
 
@@ -2960,7 +2981,7 @@ impl TypesettingEngine {
                         font_size,
                         line_height,
                     );
-                    let mut cache = self.paragraph_cache.write().unwrap();
+                    let mut cache = self.paragraph_cache.write().unwrap_or_else(|p| p.into_inner());
                     cache.insert(key, computed.clone());
                     computed
                 } else {
@@ -2977,7 +2998,7 @@ impl TypesettingEngine {
                         line_height,
                         Some(&self.config.masoretic_typography),
                     );
-                    let mut cache = self.paragraph_cache.write().unwrap();
+                    let mut cache = self.paragraph_cache.write().unwrap_or_else(|p| p.into_inner());
                     cache.insert(key, computed.clone());
                     computed
                 };
@@ -3505,7 +3526,7 @@ impl TypesettingEngine {
                                     && frame_lines.len() >= 2
                                     && current_h > active_drop_cap_bottom
                                 {
-                                    let _ = frame_lines.pop().unwrap();
+                                    let _ = frame_lines.pop();
                                     idx -= 1;
                                 }
                             }
@@ -3808,14 +3829,21 @@ impl TypesettingEngine {
                 .collect();
 
             if col_indices.len() >= 2 {
-                let mut cols_subset: Vec<TextFrameBox> =
-                    col_indices.iter().map(|&i| bal_frames[i].clone()).collect();
+                let mut cols_subset: Vec<TextFrameBox> = col_indices
+                    .iter()
+                    .map(|&i| std::mem::replace(&mut bal_frames[i], TextFrameBox {
+                        frame_id: String::new(),
+                        flow_id: String::new(),
+                        rect: crate::geometry::PhysicalRect::new(0.0, 0.0, 0.0, 0.0),
+                        lines: Vec::new(),
+                    }))
+                    .collect();
                 crate::co_pagination::SharedColumnHeightBalancer::balance_page_frames(
                     &mut cols_subset,
                     &height_balance_config,
                 );
-                for (subset_idx, &orig_idx) in col_indices.iter().enumerate() {
-                    bal_frames[orig_idx] = cols_subset[subset_idx].clone();
+                for (orig_idx, balanced) in col_indices.into_iter().zip(cols_subset) {
+                    bal_frames[orig_idx] = balanced;
                 }
             }
             page_frames = bal_frames;
@@ -3980,12 +4008,12 @@ impl TypesettingEngine {
                                             );
                                         self.paragraph_cache
                                             .write()
-                                            .unwrap()
+                                            .unwrap_or_else(|p| p.into_inner())
                                             .insert(key, new_lines.clone());
 
                                         let mut new_pages = previous_pages.to_vec();
-                                        let page = &mut new_pages[page_idx];
-                                        for frame in &mut page.frames {
+                                        if let Some(page) = new_pages.get_mut(page_idx) {
+                                            for frame in &mut page.frames {
                                             if frame.flow_id == flow.id.0 {
                                                 let mut new_frame_lines =
                                                     Vec::with_capacity(frame.lines.len());
@@ -4006,6 +4034,7 @@ impl TypesettingEngine {
                                                     new_frame_lines.push(line);
                                                 }
                                                 frame.lines = new_frame_lines;
+                                            }
                                             }
                                         }
 
@@ -5352,33 +5381,33 @@ mod tests {
         flow.add_paragraph(p2);
 
         let eng = engine();
-        assert_eq!(eng.paragraph_cache.read().unwrap().len(), 0);
+        assert_eq!(eng.paragraph_cache.read().unwrap_or_else(|p| p.into_inner()).len(), 0);
 
         // Run 1: Cold cache -> 2 misses
         let pages1 = eng.typeset_document(&doc);
         assert!(!pages1.is_empty());
-        assert_eq!(eng.paragraph_cache.read().unwrap().len(), 2);
-        let misses1 = eng.paragraph_cache.read().unwrap().metrics().miss_count();
-        let hits1 = eng.paragraph_cache.read().unwrap().metrics().hit_count();
+        assert_eq!(eng.paragraph_cache.read().unwrap_or_else(|p| p.into_inner()).len(), 2);
+        let misses1 = eng.paragraph_cache.read().unwrap_or_else(|p| p.into_inner()).metrics().miss_count();
+        let hits1 = eng.paragraph_cache.read().unwrap_or_else(|p| p.into_inner()).metrics().hit_count();
         assert_eq!(misses1, 2);
         assert_eq!(hits1, 0);
 
         // Run 2: Warm cache -> 2 hits, 0 new misses
         let pages2 = eng.typeset_document(&doc);
         assert_eq!(pages1.len(), pages2.len());
-        let hits2 = eng.paragraph_cache.read().unwrap().metrics().hit_count();
-        let misses2 = eng.paragraph_cache.read().unwrap().metrics().miss_count();
+        let hits2 = eng.paragraph_cache.read().unwrap_or_else(|p| p.into_inner()).metrics().hit_count();
+        let misses2 = eng.paragraph_cache.read().unwrap_or_else(|p| p.into_inner()).metrics().miss_count();
         assert_eq!(hits2, 2);
         assert_eq!(misses2, 2);
 
         // Invalidate p1
         assert!(eng.invalidate_paragraph(p1_id));
-        assert_eq!(eng.paragraph_cache.read().unwrap().len(), 1);
+        assert_eq!(eng.paragraph_cache.read().unwrap_or_else(|p| p.into_inner()).len(), 1);
 
         // Run 3: p1 is recomputed (1 miss), p2 is hit (1 hit)
         let _pages3 = eng.typeset_document(&doc);
-        let hits3 = eng.paragraph_cache.read().unwrap().metrics().hit_count();
-        let misses3 = eng.paragraph_cache.read().unwrap().metrics().miss_count();
+        let hits3 = eng.paragraph_cache.read().unwrap_or_else(|p| p.into_inner()).metrics().hit_count();
+        let misses3 = eng.paragraph_cache.read().unwrap_or_else(|p| p.into_inner()).metrics().miss_count();
         assert_eq!(hits3, 3);
         assert_eq!(misses3, 3);
     }
