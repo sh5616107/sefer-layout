@@ -128,5 +128,17 @@ pub fn open_path(path: String) {
 
 #[tauri::command]
 pub fn open_folder(path: String) {
-    let _ = std::process::Command::new("explorer").arg(format!("/select,{path}")).spawn();
+    // Explorer reads "/select," only when the quotes wrap the path alone. Rust's
+    // .arg() quotes the whole argument when the path has spaces, and Explorer
+    // then falls back to Documents, so the argument is passed raw.
+    let path = path.replace('/', "\\");
+    let mut cmd = std::process::Command::new("explorer");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.raw_arg(format!("/select,\"{path}\""));
+    }
+    #[cfg(not(windows))]
+    cmd.arg(format!("/select,{path}"));
+    let _ = cmd.spawn();
 }
