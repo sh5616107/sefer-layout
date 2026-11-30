@@ -421,6 +421,7 @@ body.readonly .float-top { display: none; }
 .palette-item { display: flex; justify-content: space-between; width: 100%; border: 0; background: none; text-align: start; padding: 8px 14px; border-radius: var(--radius-sm); } .palette-item.sel, .palette-item:hover { background: var(--accent-soft); }
 .find-list { max-height: 220px; overflow: auto; margin: 8px 0; display: flex; flex-direction: column; } .find-item { text-align: start; border: 0; border-bottom: 1px solid var(--line); background: none; padding: 5px 4px; }
 .find-item:hover { background: var(--accent-soft); }
+.find-tag { display: inline-block; margin-inline-end: 6px; padding: 0 6px; border-radius: 8px; font-size: 11px; background: var(--accent-soft); color: var(--accent); }
 .kbd-list { display: flex; flex-direction: column; gap: 3px; } kbd { font-family: inherit; border: 1px solid var(--line-strong); border-radius: 4px; padding: 0 6px; background: var(--card); font-size: 12px; direction: ltr; }
 
 /* export & proof */
