@@ -2776,6 +2776,7 @@ pub async fn fix_columns(page: usize, fill: bool, app: AppHandle, st: State<'_, 
         });
     };
     let short = lay.diags.iter().any(|d| d.page == page && d.code == "SHORT_LAST_PAGE" && d.status != "waived");
+    let orn = lay.diags.iter().any(|d| d.page == page && d.code == "SHORT_LAST_PAGE" && d.status != "waived" && d.id.starts_with("SHORT_LAST_PAGE:orn:"));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
     let fix = tauri::async_runtime::spawn_blocking(move || crate::layout::solve_balance(&root, &meta, &engine, &lay, page, deadline))
         .await
@@ -2796,6 +2797,11 @@ pub async fn fix_columns(page: usize, fill: bool, app: AppHandle, st: State<'_, 
             return Ok(BalanceResult { fixed: false, message: "הספר השתנה בזמן החיפוש. לחץ שוב על תקן.".into() });
         }
         b.edit("איזון טורים", |_, meta| {
+            if let Some(id) = &fix.drop_orn {
+                if !meta.end_orn_skip.contains(id) {
+                    meta.end_orn_skip.push(id.clone());
+                }
+            }
             for c in &fix.changes {
                 if c.space {
                     meta.par_space.insert(c.id.clone(), c.level);
@@ -2821,8 +2827,10 @@ pub async fn fix_columns(page: usize, fill: bool, app: AppHandle, st: State<'_, 
             what.push("הרווח בין הפסקאות הוקטן מעט".to_string());
         }
         let list = what.join(" ו");
-        let message = if short {
-            format!("בעמודים שלפניו {list}. השורות נכנסו לשם, והעמוד הכמעט ריק נעלם.")
+        let message = if fix.drop_orn.is_some() {
+            "לא נמצאו בעמודים שלפניו פסקאות שצמצום קל שלהן מכניס את העיטור, ולכן העיטור הושמט בסוף הקטע הזה בלבד.".to_string()
+        } else if short {
+            format!("בעמודים שלפניו {list}. {}", if orn { "העיטור נכנס לשם, והעמוד שהיה בו רק עיטור נעלם." } else { "השורות נכנסו לשם, והעמוד הכמעט ריק נעלם." })
         } else if fix.remaining <= crate::layout::GAP_TOLERANCE {
             format!("{list}. העמוד תוקן.")
         } else if fix.remaining >= 100.0 {

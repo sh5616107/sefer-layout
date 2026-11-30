@@ -836,6 +836,7 @@ pub fn chapter_end_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f
         if let (Some(k), true) = (last, seen_text) {
             ends.push(k);
         }
+        ends.retain(|&k| !meta.end_orn_skip.contains(&pars[k].id.to_string()));
         if cols_of(pm) <= 1 {
             for k in ends {
                 if pars[k].ornament.is_none() {

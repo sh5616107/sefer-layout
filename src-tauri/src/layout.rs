@@ -2359,6 +2359,33 @@ fn diagnose(
         if page_part.get(pi - 1) != page_part.get(pi) || col_lines(prev) == 0 {
             continue;
         }
+        // Only the section's end ornament went over onto the page.
+        if orn_alone(p) {
+            let first = prev.frames.iter().filter(|f| f.frame_id.contains("_col_")).flat_map(|f| f.lines.iter()).filter(|l| !l.glyphs.is_empty()).filter_map(|l| l.paragraph_id).last();
+            let Some(end) = first.map(|i| i.to_string()) else { continue };
+            let part = first.and_then(|id| part_of_par.get(&id).copied()).unwrap_or(0);
+            out.retain(|d| !(d.page == p.page_index && (d.code == "COLUMN_BALANCE_DELTA_EXCEEDED" || d.code == LONE_LINE)));
+            out.push(DiagItem {
+                id: format!("{SHORT_END}:orn:{end}"),
+                code: SHORT_END.into(),
+                severity: "warning".into(),
+                page: p.page_index,
+                title: "עמוד שיש בו רק עיטור".into(),
+                message: "בעמוד הזה נשאר רק עיטור סוף הקטע, בלי טקסט.".into(),
+                suggestion: "התוכנה תצמצם מעט פסקאות בעמודים שלפניו כדי שהעיטור ייכנס לשם, ואם זה לא אפשרי, תשמיט את העיטור במקום הזה בלבד.".into(),
+                anchor: Some(end.clone()),
+                anchor_hash: first.and_then(|id| infos.get(&id)).map(|i| text_hash(&i.node.text)),
+                part_id: part_id(part),
+                part_name: part_name(part),
+                status: "open".into(),
+                waiver_reason: None,
+                waiver_scope: None,
+                mark: None,
+                size: None,
+                fix: "balance".into(),
+            });
+            continue;
+        }
         // Lines of text only: the section's end ornament has a line of its own.
         let text_lines = |f: &TextFrameBox| f.lines.iter().filter(|l| !l.glyphs.is_empty()).count();
         let longest = p.frames.iter().filter(|f| f.frame_id.contains("_col_")).map(text_lines).max().unwrap_or(0);
@@ -2742,6 +2769,9 @@ pub struct BalanceFix {
     pub changes: Vec<FitChange>,
     /// Difference left between the column bottoms, in points.
     pub remaining: f32,
+    /// The section end (its closing paragraph) whose end ornament is left
+    /// out, when it stood alone on a page and could not be brought back.
+    pub drop_orn: Option<String>,
 }
 
 /// Largest difference between column bottoms on a page, in points.
@@ -2830,6 +2860,17 @@ fn page_score(lay: &Layout, page: usize, lone: bool, end_of: Option<&str>) -> f3
 }
 
 /// Lines in the columns of a page.
+/// A page whose columns hold only the section's end ornament, no text.
+fn orn_alone(p: &PageLayoutBox) -> bool {
+    let mut lines = p.frames.iter().filter(|f| f.frame_id.contains("_col_")).flat_map(|f| f.lines.iter()).peekable();
+    lines.peek().is_some() && lines.all(|l| l.glyphs.is_empty())
+}
+
+/// The last paragraph with text on a page.
+fn last_text_par(p: &PageLayoutBox) -> Option<String> {
+    p.frames.iter().filter(|f| f.frame_id.contains("_col_")).flat_map(|f| f.lines.iter()).filter(|l| !l.glyphs.is_empty()).filter_map(|l| l.paragraph_id).last().map(|i| i.to_string())
+}
+
 fn col_lines(p: &PageLayoutBox) -> usize {
     p.frames.iter().filter(|f| f.frame_id.contains("_col_")).map(|f| f.lines.len()).sum()
 }
@@ -2876,7 +2917,8 @@ fn pull_back_short_end(
     let open = |d: &&DiagItem| d.status != "waived" && (d.severity == "error" || d.severity == "warning") && d.code != SHORT_END;
     let before: HashSet<String> = lay.diags.iter().filter(open).map(key).collect();
     let clean = |l: &Layout| l.pages.len() <= lay.pages.len() && !l.diags.iter().filter(open).any(|d| !before.contains(&key(d)));
-    let gone = |l: &Layout| last_page_of_par(l, end_par).is_some_and(|lp| lp < page);
+    // The text ends before the page, and its end ornament with it.
+    let gone = |l: &Layout| last_page_of_par(l, end_par).is_some_and(|lp| lp < page && !l.pages.get(lp + 1).is_some_and(orn_alone));
     let doc = prepared(root, meta);
     let mut cands: Vec<(String, f32, i8)> = Vec::new();
     for p in lay.pages.iter().take(page).skip(page.saturating_sub(PAGES_BACK)) {
@@ -3000,7 +3042,7 @@ fn pull_back_short_end(
             space: true,
         }))
         .collect();
-    Some(BalanceFix { changes, remaining: 0.0 })
+    Some(BalanceFix { changes, remaining: 0.0, drop_orn: None })
 }
 
 fn empty_flow_end(
@@ -3088,7 +3130,7 @@ fn empty_flow_end(
             space: false,
         })
         .collect();
-    Some(BalanceFix { changes, remaining: 0.0 })
+    Some(BalanceFix { changes, remaining: 0.0, drop_orn: None })
 }
 
 /// The page with the last line of a paragraph.
@@ -3132,6 +3174,12 @@ pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEng
     lay.pages.get(page)?;
     // A short last page of a section: its lines go back onto the pages before.
     if lay.diags.iter().any(|d| d.page == page && d.code == SHORT_END && d.status != "waived") {
+        // Only the end ornament on the page: it goes back with a little
+        // tightening, or else is left out at this section end only.
+        if orn_alone(&lay.pages[page]) {
+            let par = last_text_par(lay.pages.get(page.checked_sub(1)?)?)?;
+            return pull_back_short_end(root, meta, engine, lay, page, &par, deadline).or(Some(BalanceFix { changes: Vec::new(), remaining: 0.0, drop_orn: Some(par) }));
+        }
         let par = page_ends_flow(root, meta, lay, page)?;
         return pull_back_short_end(root, meta, engine, lay, page, &par, deadline);
     }
@@ -3266,7 +3314,7 @@ pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEng
                         changes.retain(|c| !(c.id == id && c.space == space));
                         changes.push(FitChange { id, level, space });
                         changes.extend(f.changes);
-                        return Some(BalanceFix { changes, remaining: 0.0 });
+                        return Some(BalanceFix { changes, remaining: 0.0, drop_orn: None });
                     }
                 }
             }
@@ -3303,7 +3351,7 @@ pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEng
             }
         }
     }
-    best_valid.map(|(changes, _, remaining)| BalanceFix { changes, remaining })
+    best_valid.map(|(changes, _, remaining)| BalanceFix { changes, remaining, drop_orn: None })
 }
 
 // ---------------------------------------------------------------------------

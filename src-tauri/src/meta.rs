@@ -293,6 +293,9 @@ pub struct UiMeta {
     /// Pages (by their first paragraph) whose short columns may take as much
     /// extra space between lines and paragraphs as needed to end evenly.
     pub page_fill: Vec<String>,
+    /// Section ends (by the paragraph that closes the section) whose end
+    /// ornament is left out: it would stand alone on a page of its own.
+    pub end_orn_skip: Vec<String>,
     /// An ornament at every chapter opening (each heading 1), from the
     /// ornaments library, "before" or "after" the heading.
     pub chapter_orn: Option<crate::library::LibImg>,
@@ -372,6 +375,7 @@ impl Default for UiMeta {
             par_space: HashMap::new(),
             par_numbered: Vec::new(),
             page_fill: Vec::new(),
+            end_orn_skip: Vec::new(),
             chapter_orn: None,
             chapter_orn_pos: "before".into(),
             chapter_orn_size: 0.0,
