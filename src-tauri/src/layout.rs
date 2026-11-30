@@ -2732,8 +2732,6 @@ pub struct FitChange {
     pub id: String,
     /// New tightness, or with `space` the new cut of the space around it.
     pub level: i8,
-    /// Start of the paragraph's text.
-    pub text: String,
     /// The space before and after the paragraph was cut, on its page only.
     pub space: bool,
 }
@@ -2992,11 +2990,9 @@ fn pull_back_short_end(
         .map(|&i| FitChange {
             id: cands[i].0.clone(),
             level: cands[i].2,
-            text: find_par(root, &cands[i].0).map(|p| p.text.chars().take(30).collect()).unwrap_or_default(),
             space: false,
         })
         .chain(spaced.into_iter().map(|(id, level)| FitChange {
-            text: find_par(root, &id).map(|p| p.text.chars().take(30).collect()).unwrap_or_default(),
             id,
             level,
             space: true,
@@ -3087,7 +3083,6 @@ fn empty_flow_end(
         .map(|(c, _)| FitChange {
             id: c.0.clone(),
             level: c.2,
-            text: find_par(root, &c.0).map(|p| p.text.chars().take(30).collect()).unwrap_or_default(),
             space: false,
         })
         .collect();
@@ -3266,9 +3261,8 @@ pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEng
                 chained = true;
                 if let Some(par) = page_ends_flow(root, &m2, &lay2, page) {
                     if let Some(f) = pull_back_short_end(root, &m2, engine, &lay2, page, &par, deadline) {
-                        let text = find_par(root, &id).map(|p| p.text.chars().take(30).collect()).unwrap_or_default();
                         changes.retain(|c| !(c.id == id && c.space == space));
-                        changes.push(FitChange { id, level, text, space });
+                        changes.push(FitChange { id, level, space });
                         changes.extend(f.changes);
                         return Some(BalanceFix { changes, remaining: 0.0 });
                     }
@@ -3288,9 +3282,8 @@ pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEng
         } else {
             cur_meta.par_tight.insert(id.clone(), level);
         }
-        let text = find_par(root, &id).map(|p| p.text.chars().take(30).collect()).unwrap_or_default();
         changes.retain(|c| !(c.id == id && c.space == space));
-        changes.push(FitChange { id, level, text, space });
+        changes.push(FitChange { id, level, space });
         delta = d2;
         // On the way, the page itself may get worse in another way (one line
         // left after pulling one back); only a clean state is offered.
