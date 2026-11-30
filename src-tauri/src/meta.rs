@@ -306,6 +306,10 @@ pub struct UiMeta {
     /// Space between it and the heading, in points.
     #[serde(default)]
     pub chapter_orn_gap: f32,
+    /// Below the heading: under the lower headings that follow it at once
+    /// too (a source line in brackets), not right under it.
+    #[serde(default)]
+    pub chapter_orn_group: bool,
     /// The same for every heading 2 (that does not open a chapter): the
     /// ornament, "before" or "after" it, its width and its space to it.
     #[serde(default)]
@@ -316,6 +320,8 @@ pub struct UiMeta {
     pub head2_orn_size: f32,
     #[serde(default)]
     pub head2_orn_gap: f32,
+    #[serde(default)]
+    pub head2_orn_group: bool,
     /// An ornament at the end of every section (חבורה), from the library.
     #[serde(default)]
     pub chapter_end_orn: Option<crate::library::LibImg>,
@@ -380,10 +386,12 @@ impl Default for UiMeta {
             chapter_orn_pos: "before".into(),
             chapter_orn_size: 0.0,
             chapter_orn_gap: 0.0,
+            chapter_orn_group: false,
             head2_orn: None,
             head2_orn_pos: "before".into(),
             head2_orn_size: 0.0,
             head2_orn_gap: 0.0,
+            head2_orn_group: false,
             chapter_end_orn: None,
             chapter_end_level: 1,
             chapter_end_size: 0.0,
