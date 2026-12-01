@@ -148,17 +148,22 @@ const KINDS: [string, string][] = [
   ["perush", "פירוש"],
   ["other", "אחר"],
 ];
-const SIZES: [string, string][] = [
-  ["17x24", "17×24"],
-  ["15x21", "15×21"],
-  ["12x17", "12×17"],
-  ["a5", "A5"],
-  ["a4", "A4"],
-  ["custom", "מותאם"],
+/** The ready-made page sizes, as in the design panel: key, name, mm. */
+const SIZES: [string, string, number, number][] = [
+  ["17x24", "17×24", 170, 240],
+  ["15x21", "15×21", 150, 210],
+  ["12x17", "12×17", 120, 170],
+  ["a5", "A5", 148, 210],
+  ["b5", "B5", 176, 250],
+  ["a4", "A4", 210, 297],
 ];
+/** A page outline drawn to scale (A4 is the tallest), for the size tiles. */
+const sizeVis = (w: number, hh: number, own = false) =>
+  h("span", { class: "st-vis" + (own ? " own" : ""), "aria-hidden": "true", style: { width: `${Math.max(14, (w / 297) * 46)}px`, height: `${Math.max(18, (hh / 297) * 46)}px` } });
 
 export function newBookWizard(wordFirst = false, dropped: string[] = []) {
-  const m = modal("ספר חדש", { width: 920 });
+  const m = modal("ספר חדש", { width: 960 });
+  m.el.classList.add("wiz-modal");
   const st = {
     title: "",
     author: "",
@@ -176,17 +181,24 @@ export function newBookWizard(wordFirst = false, dropped: string[] = []) {
   };
   const title = h("input", { class: "field", placeholder: "שם הספר", "aria-label": "שם הספר" }) as HTMLInputElement;
   const author = h("input", { class: "field", placeholder: "שם המחבר", "aria-label": "שם המחבר" }) as HTMLInputElement;
-  const kindBox = h("div", { class: "chips" });
-  const sizeBox = h("div", { class: "chips" });
-  const custom = h("div", { class: "row", hidden: true });
-  const wIn = h("input", { class: "field num", type: "number", value: "170", min: "60" }) as HTMLInputElement;
-  const hIn = h("input", { class: "field num", type: "number", value: "240", min: "60" }) as HTMLInputElement;
-  custom.append(wIn, "×", hIn, h("span", { class: "muted", text: "מ״מ" }));
-  const srcBox = h("div", { class: "chips" });
+  const kindBox = h("div", { class: "seg wide wiz-kinds", role: "group", "aria-label": "סוג הספר" });
+  const sizeBox = h("div", { class: "size-tiles", role: "group", "aria-label": "גודל העמוד" });
+  const custom = h("div", { class: "custom-size", hidden: true });
+  const wIn = h("input", { class: "field num", type: "number", value: "170", min: "60", "aria-label": "רוחב במ״מ" }) as HTMLInputElement;
+  const hIn = h("input", { class: "field num", type: "number", value: "240", min: "60", "aria-label": "גובה במ״מ" }) as HTMLInputElement;
+  custom.append(
+    h("label", { class: "row tight" }, h("span", { class: "muted", text: "רוחב" }), wIn),
+    h("span", { class: "muted", text: "×" }),
+    h("label", { class: "row tight" }, h("span", { class: "muted", text: "גובה" }), hIn),
+    h("span", { class: "muted", text: "מ״מ" }),
+  );
+  const srcBox = h("div", { class: "src-opts", role: "group", "aria-label": "מקור הטקסט" });
   const srcBody = h("div", { class: "src-body" });
   const prev = h("div", { class: "wiz-preview" });
+  const capSize = h("span", { class: "strong", dir: "ltr" });
+  const capKind = h("span", { class: "muted" });
   const create = h("button", { class: "pill primary big-pill", text: "צור ספר" });
-  const empty = h("button", { class: "pill", text: "ספר ריק" });
+  const empty = h("button", { class: "pill big-pill", text: "ספר ריק", title: "ספר בלי טקסט: מה שהודבק או הקבצים שנבחרו לא ייכנסו" });
 
   let previewTimer: number | undefined;
   const refreshPreview = () => {
@@ -207,45 +219,73 @@ export function newBookWizard(wordFirst = false, dropped: string[] = []) {
     }, 250);
   };
 
+  const curMm = (): [number, number] => {
+    const f = SIZES.find(([k]) => k === st.size);
+    return f ? [f[2], f[3]] : [Number(wIn.value) || 170, Number(hIn.value) || 240];
+  };
+  const drawCaption = () => {
+    const [w, hh] = curMm();
+    capSize.textContent = `${Math.round(w) / 10}×${Math.round(hh) / 10}`;
+    capKind.textContent = KINDS.find(([k]) => k === st.kind)?.[1] ?? "";
+  };
+  const srcOpt = (k: "word" | "paste", name: string, sub: string) =>
+    h("button", { class: "src-opt" + (st.source === k ? " on" : ""), "aria-pressed": String(st.source === k), onclick: () => { if (st.source !== k) { st.source = k; drawChips(); } } },
+      h("span", { class: "src-radio", "aria-hidden": "true" }),
+      h("span", { class: "src-txt" }, h("span", { class: "strong", text: name }), h("span", { class: "muted small", text: sub })),
+    );
   const drawChips = () => {
     kindBox.replaceChildren(
       ...KINDS.map(([k, n]) =>
-        h("button", { class: "chip" + (st.kind === k ? " on" : ""), "aria-pressed": String(st.kind === k), text: n, onclick: () => { st.kind = k; drawChips(); refreshPreview(); } }),
+        h("button", { class: st.kind === k ? "on" : "", "aria-pressed": String(st.kind === k), text: n, onclick: () => { st.kind = k; drawChips(); refreshPreview(); } }),
       ),
     );
+    const tile = (k: string, n: string, vis: HTMLElement, tipText: string) =>
+      h("button", { class: "size-tile" + (st.size === k ? " on" : ""), "aria-pressed": String(st.size === k), title: tipText, onclick: () => { st.size = k; drawChips(); refreshPreview(); if (k === "custom") wIn.focus(); } },
+        h("span", { class: "st-box" }, vis),
+        h("span", { class: "st-name", dir: k === "custom" ? "rtl" : "ltr", text: n }),
+      );
     sizeBox.replaceChildren(
-      ...SIZES.map(([k, n]) =>
-        h("button", { class: "chip" + (st.size === k ? " on" : ""), dir: "auto", "aria-pressed": String(st.size === k), text: n, onclick: () => { st.size = k; drawChips(); refreshPreview(); } }),
-      ),
+      ...SIZES.map(([k, n, w, hh]) => tile(k, n, sizeVis(w, hh), `${w}×${hh} מ״מ`)),
+      tile("custom", "מותאם", sizeVis(Number(wIn.value) || 170, Number(hIn.value) || 240, true), "גודל אחר, במ״מ"),
     );
     custom.hidden = st.size !== "custom";
     srcBox.replaceChildren(
-      h("button", { class: "chip" + (st.source === "word" ? " on" : ""), text: "קובץ Word", onclick: () => { st.source = "word"; drawChips(); } }),
-      h("button", { class: "chip" + (st.source === "paste" ? " on" : ""), text: "הדבקה והקלדה", onclick: () => { st.source = "paste"; drawChips(); } }),
+      srcOpt("word", "קובץ Word", "קובץ אחד או כמה, עם ההערות והכותרות"),
+      srcOpt("paste", "הדבקה והקלדה", "הדבק טקסט, או התחל מדף ריק"),
     );
+    drawCaption();
     drawSource();
   };
 
   const drawSource = () => {
     srcBody.replaceChildren();
     if (st.source === "paste") {
-      const ta = h("textarea", { class: "field area", placeholder: "הדבק כאן את הטקסט, או השאר ריק", rows: 5, value: st.text }) as HTMLTextAreaElement;
+      const ta = h("textarea", { class: "field area src-area", placeholder: "הדבק כאן את הטקסט, או השאר ריק", "aria-label": "הטקסט של הספר", value: st.text }) as HTMLTextAreaElement;
       ta.addEventListener("input", () => { st.text = ta.value; refreshPreview(); });
       srcBody.append(ta);
+      return;
+    }
+    if (!st.files.length) {
+      srcBody.append(
+        h("div", { class: "drop-zone" },
+          h("button", { class: "pill primary", text: "בחר קבצי Word…", onclick: pickWord }),
+          h("span", { class: "muted small", text: "אפשר לבחור כמה קבצים יחד, או לגרור אותם לחלון" }),
+        ),
+      );
       return;
     }
     srcBody.append(
       h(
         "div",
-        { class: "row" },
-        h("button", { class: "pill", text: st.files.length ? "הוסף עוד קבצים…" : "בחר קבצי Word…", onclick: pickWord }),
-        h("span", { class: "muted ellipsis", text: st.files.length ? (st.files.length > 1 ? `${st.files.length} קבצים, לפי הסדר הזה` : "אפשר להוסיף עוד קבצים, והם ייכנסו לפי הסדר") : "אפשר לבחור כמה קבצים יחד, או לגרור אותם לחלון" }),
+        { class: "row between files-head" },
+        h("span", { class: "muted small", text: st.files.length > 1 ? `${st.files.length} קבצים, לפי הסדר הזה` : "אפשר להוסיף עוד קבצים, והם ייכנסו לפי הסדר" }),
+        h("button", { class: "pill small", text: "הוסף עוד קבצים…", onclick: pickWord }),
       ),
     );
     if (st.files.length) srcBody.append(filesList());
     if (st.preview) {
       const p = st.preview;
-      const tbl = h("div", { class: "map" });
+      const tbl = h("div", { class: "map wiz-box" });
       tbl.append(h("div", { class: "muted small", text: `${p.words.toLocaleString("he-IL")} מילים, ${p.chapters.length} קטעים. לכל קטע בחר לאיזה חלק בספר ישויך:` }));
       p.chapters.forEach((c, i) => {
         const sel = h("select", { class: "field sel", "aria-label": `חלק עבור ${c.title}` }) as HTMLSelectElement;
@@ -257,7 +297,7 @@ export function newBookWizard(wordFirst = false, dropped: string[] = []) {
       });
       const rep = h("div", { class: "report" });
       for (const r of p.report) rep.append(h("div", { class: "rep " + r.kind }, h("span", { class: "dot" }), r.text));
-      srcBody.append(...(autoHeads().length ? [autoBar()] : []), ...(p.heads.some((x) => !x.auto) ? [headsTable()] : []), tbl, h("div", { class: "strong small", text: "מה נשמר" }), rep);
+      srcBody.append(...(autoHeads().length ? [autoBar()] : []), ...(p.heads.some((x) => !x.auto) ? [headsTable()] : []), tbl, h("div", { class: "wiz-box" }, h("div", { class: "strong small", text: "מה נשמר" }), rep));
     }
   };
 
@@ -265,7 +305,7 @@ export function newBookWizard(wordFirst = false, dropped: string[] = []) {
   // its name; here the user picks its level, whether it opens a chapter, and
   // whether it goes into the table of contents.
   const headsTable = () => {
-    const box = h("div", { class: "map heads-map" });
+    const box = h("div", { class: "map heads-map wiz-box" });
     box.append(h("div", { class: "muted small", text: "סגנונות כותרת מהקובץ. כל סגנון נשמר בשמו, ואפשר לעצב אותו בנפרד בשלב ״סגנונות״:" }));
     st.heads.filter((x) => !x.auto).forEach((hd) => {
       const lvl = h("select", { class: "field sel", "aria-label": `רמה עבור ${hd.name}` }) as HTMLSelectElement;
@@ -380,7 +420,7 @@ export function newBookWizard(wordFirst = false, dropped: string[] = []) {
   // The chosen files, in order: each can move up or down or come out.
   const fileName = (p: string) => p.split(/[\\/]/).pop()!;
   const filesList = () => {
-    const box = h("ol", { class: "map files-list" });
+    const box = h("ol", { class: "map files-list wiz-box" });
     st.files.forEach((f, i) => {
       const move = (d: number) => {
         const j = i + d;
@@ -466,9 +506,13 @@ export function newBookWizard(wordFirst = false, dropped: string[] = []) {
   };
   create.addEventListener("click", () => go(false));
   empty.addEventListener("click", () => go(true));
-  for (const i of [title, author, wIn, hIn]) i.addEventListener("input", () => { i.classList.remove("bad"); refreshPreview(); });
+  for (const i of [title, author]) i.addEventListener("input", () => { i.classList.remove("bad"); refreshPreview(); });
+  // The custom tile's outline follows the numbers as they are typed.
+  for (const i of [wIn, hIn]) i.addEventListener("input", () => { drawChips(); refreshPreview(); });
 
   drawChips();
+  const field = (name: string, input: HTMLElement) => h("label", { class: "wiz-field" }, h("span", { class: "lbl", text: name }), input);
+  const section = (name: string, ...kids: (HTMLElement | null)[]) => h("section", { class: "wiz-sec" }, h("div", { class: "lbl", text: name }), ...kids);
   m.body.append(
     h(
       "div",
@@ -476,19 +520,19 @@ export function newBookWizard(wordFirst = false, dropped: string[] = []) {
       h(
         "div",
         { class: "wiz-form" },
-        h("label", { class: "lbl", text: "שם הספר" }, title),
-        h("label", { class: "lbl", text: "שם המחבר" }, author),
-        h("div", { class: "lbl", text: "סוג הספר" }),
-        kindBox,
-        h("div", { class: "lbl", text: "גודל (ס״מ)" }),
-        sizeBox,
-        custom,
-        h("div", { class: "lbl", text: "מקור הטקסט" }),
-        srcBox,
-        srcBody,
-        h("div", { class: "row end" }, empty, create),
+        h("div", { class: "wiz-two" }, field("שם הספר", title), field("שם המחבר", author)),
+        section("סוג הספר", kindBox),
+        section("גודל העמוד", sizeBox, custom),
+        section("מקור הטקסט", srcBox, srcBody),
       ),
-      prev,
+      h("aside", { class: "wiz-side", "aria-label": "תצוגה מקדימה" }, prev, h("div", { class: "wiz-cap" }, h("span", {}, capSize, " ס״מ"), capKind)),
+    ),
+  );
+  m.el.append(
+    h("div", { class: "wiz-foot" },
+      h("span", { class: "muted small grow", text: "את הכול אפשר לשנות גם אחר כך, בפאנל העיצוב." }),
+      empty,
+      create,
     ),
   );
   if (dropped.length) void addFiles(dropped);
