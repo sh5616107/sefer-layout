@@ -180,7 +180,9 @@ fn fill_generated(
                 head = head.with_ornament(orn);
             }
             pars.push(head);
-            let fam = &d.body_font;
+            // The font the entries are set in (`Design::paragraph_styles`):
+            // measured in another, a line comes out too full.
+            let fam = if d.toc_font.is_empty() { &d.body_font } else { &d.toc_font };
             let fm = &engine.font_manager;
             let (reg, bold) = (fm.session(&fm.face_for(fam, 400)), fm.session(&fm.face_for(fam, 700)));
             let measure = |s: &str, size: f32, b: bool| (if b { &bold } else { &reg }).shape(s, size, true).0.total_width_pt;
@@ -1047,7 +1049,7 @@ fn layout_once(
         h.page = firsts.get(&h.id).copied().unwrap_or(0);
     }
 
-    align_toc_lines(&mut pages, meta, &page_part);
+    align_toc_lines(&mut pages, &doc, meta, &page_part);
     align_window_lines(&mut pages, &doc);
     add_note_rules(&mut pages, &doc, meta, engine);
     settle_drop_caps(&mut pages, usize::from(meta.design.dropcap_lines.clamp(2, 5)));
@@ -2322,8 +2324,31 @@ fn add_headers(
 /// Table of contents lines are `title NBSP leader NBSP number`. The leader is
 /// a whole number of dots, so the numbers end at slightly different places.
 /// Moves each number flush to the frame's left edge and spreads the leader
-/// over the freed space, so every entry spans the full width.
-fn align_toc_lines(pages: &mut [PageLayoutBox], meta: &UiMeta, page_part: &[String]) {
+/// over the freed space, so every entry spans the full width. The title
+/// ends at its level's indent: a line set too full runs into the indent
+/// (the engine keeps its left edge), and would start out of line with the
+/// entries of its level.
+fn align_toc_lines(pages: &mut [PageLayoutBox], doc: &DocumentRoot, meta: &UiMeta, page_part: &[String]) {
+    let d = &meta.design;
+    let mut indent_of: HashMap<NodeId, f32> = HashMap::new();
+    for s in &doc.sections {
+        if !meta.parts.get(&s.id.to_string()).is_some_and(|p| p.kind == "toc") {
+            continue;
+        }
+        for f in &s.flows {
+            for p in &f.paragraphs {
+                let Some(id) = p.style_id.strip_prefix("toc-") else { continue };
+                let indent = match id {
+                    "1" => 0.0,
+                    "2" => 14.0,
+                    "3" => 28.0,
+                    "title" => continue,
+                    _ => d.toc_style(id).indent_pt(id),
+                };
+                indent_of.insert(p.id, indent);
+            }
+        }
+    }
     for (i, page) in pages.iter_mut().enumerate() {
         let is_toc = page_part
             .get(i)
@@ -2351,15 +2376,16 @@ fn align_toc_lines(pages: &mut [PageLayoutBox], meta: &UiMeta, page_part: &[Stri
                 let shift = first.x - left;
                 // The title ends at the column's edge: a line set a little
                 // too full would stick out of it.
+                let indent = line.paragraph_id.and_then(|id| indent_of.get(&id)).copied().unwrap_or(0.0);
                 let right = line.glyphs[b..].iter().map(|g| g.x + g.width).fold(f32::MIN, f32::max);
-                let over = right - frame.rect.width;
-                if shift.abs() < 0.05 && over <= 0.05 {
+                let over = right - (frame.rect.width - indent);
+                if shift.abs() < 0.05 && over.abs() <= 0.05 {
                     continue;
                 }
                 for g in &mut line.glyphs[..=a] {
                     g.x -= shift;
                 }
-                if over > 0.05 {
+                if over.abs() > 0.05 {
                     for g in &mut line.glyphs[b..] {
                         g.x -= over;
                     }
