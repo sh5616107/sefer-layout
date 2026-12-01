@@ -455,11 +455,15 @@ fn frame_rect(content: &PhysicalRect, e: f32) -> PhysicalRect {
 /// it is cut away: 6 mm.
 const COVER_FRAME_SAFE_MM: f32 = 6.0;
 
-/// The title page's frame: over the whole page, a little in from its edges
-/// (not inside the margins, as the other pages' frames are).
+/// Bleed past the trim for the title page's frame run off the page: 3 mm.
+const COVER_FRAME_BLEED_MM: f32 = 3.0;
+
+/// The title page's frame: over the whole page (not inside the margins, as
+/// the other pages' frames are), a little in from its edges, or past them
+/// into the bleed when asked.
 fn cover_frame_rect(meta: &UiMeta) -> PhysicalRect {
     let d = &meta.design;
-    let s = mm_to_pt(COVER_FRAME_SAFE_MM);
+    let s = if meta.cover.frame_bleed { -mm_to_pt(COVER_FRAME_BLEED_MM) } else { mm_to_pt(COVER_FRAME_SAFE_MM) };
     let (w, h) = (mm_to_pt(d.page_w), mm_to_pt(d.page_h));
     PhysicalRect { x: s, y: s, width: (w - 2.0 * s).max(1.0), height: (h - 2.0 * s).max(1.0) }
 }

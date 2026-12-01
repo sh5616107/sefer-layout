@@ -95,6 +95,10 @@ pub struct Cover {
     /// A frame around the title page, from the ornaments library.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame: Option<crate::library::LibImg>,
+    /// The frame runs to the edges of the page and past them into the
+    /// bleed, instead of keeping a little in from the trim.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub frame_bleed: bool,
     /// An ornament under the title, from the ornaments library.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ornament: Option<crate::library::LibImg>,

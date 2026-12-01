@@ -3235,6 +3235,29 @@ mod library_page_tests {
         assert!(n >= 3, "title, author and place ({n})");
     }
 
+    /// Asked to, the title page's frame runs off the page into the bleed,
+    /// and the lines stay inside the text block.
+    #[test]
+    fn cover_frame_into_the_bleed() {
+        let mut b = new_book("שורה ראשונה");
+        b.meta.cover.title = "שם הספר".into();
+        b.meta.cover.author = "המחבר".into();
+        b.meta.cover.frame = Some(LibImg { asset: "ornaments/g.svg".into(), w_px: 700, h_px: 1000, opening: None, name: "g".into(), inset: Some(0.14), inset_tb: Some([0.34, 0.24]) });
+        b.meta.cover.frame_bleed = true;
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let cover_id = b.meta.parts.iter().find(|(_, m)| m.kind == "cover").map(|(k, _)| k.clone()).expect("a cover");
+        let first = b.root.sections.iter().position(|s| s.id.to_string() == cover_id).unwrap();
+        let page = lay.pages.iter().filter(|p| !p.is_blank).nth(first).expect("cover page");
+        let fr = page.ornaments.iter().find(|o| o.ornament_id == "libframe").expect("the gate").rect;
+        let (pw, ph) = (page.dimensions.width, page.dimensions.height);
+        let bleed = crate::design::mm_to_pt(3.0);
+        assert!((fr.x + bleed).abs() < 0.5 && (fr.y + bleed).abs() < 0.5, "past the corner: {fr:?}");
+        assert!((fr.width - (pw + 2.0 * bleed)).abs() < 0.5 && (fr.height - (ph + 2.0 * bleed)).abs() < 0.5, "past the other edges: {fr:?}");
+        let n = page.frames.iter().flat_map(|f| f.lines.iter()).filter(|l| !l.glyphs.is_empty()).count();
+        assert!(n >= 2, "title and author ({n})");
+    }
+
     /// Every chapter heading gets the ornament above it.
     #[test]
     fn ornament_at_each_chapter() {
