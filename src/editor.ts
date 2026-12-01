@@ -395,9 +395,12 @@ export function coverForm(): HTMLElement {
       drawLib();
     };
     lib.replaceChildren(
-      h("div", { class: "lbl", text: "מהספרייה" }),
-      libSlot("מסגרת", "frame", cv.frame, (img) => set({ frame: img })),
-      libSlot("עיטור", "ornament", cv.ornament, (img) => set({ ornament: img })),
+      ...[
+        h("div", { class: "lbl", text: "מהספרייה" }),
+        libSlot("מסגרת", "frame", cv.frame, (img) => set({ frame: img })),
+        cv.frame ? frameBleed(cv.frame_bleed, (v) => set({ frame_bleed: v })) : null,
+        libSlot("עיטור", "ornament", cv.ornament, (img) => set({ ornament: img })),
+      ].filter((x): x is HTMLElement => !!x),
     );
   };
   drawLib();
@@ -477,6 +480,19 @@ export function coverForm(): HTMLElement {
   form.prepend(modeBox);
   drawMode();
   return form;
+}
+
+/** Whether the title page's frame runs off the page, into the bleed. */
+function frameBleed(on: boolean | undefined, set: (v: boolean) => void): HTMLElement {
+  const box = h("input", { type: "checkbox", checked: !!on, disabled: !!S.st?.readonly }) as HTMLInputElement;
+  box.addEventListener("change", () => set(box.checked));
+  return h(
+    "label",
+    { class: "chk" },
+    box,
+    "המסגרת עד קצה הדף",
+    tip("המסגרת נמשכת עד קצה הדף ו-3 מ״מ מעבר לו, אל שולי הגלישה, והחיתוך עובר בתוכה. בלי הסימון היא נעצרת 6 מ״מ לפני הקצה, כדי שלא ייחתך ממנה דבר."),
+  );
 }
 
 /** The back of the title page: free lines, set small and low on the page. */

@@ -451,6 +451,37 @@ fn frame_rect(content: &PhysicalRect, e: f32) -> PhysicalRect {
     PhysicalRect { x: content.x - e, y: content.y - e, width: content.width + 2.0 * e, height: content.height + 2.0 * e }
 }
 
+/// How far the title page's frame keeps from the trim, so that no part of
+/// it is cut away: 6 mm.
+const COVER_FRAME_SAFE_MM: f32 = 6.0;
+
+/// Bleed past the trim for the title page's frame run off the page: 3 mm.
+const COVER_FRAME_BLEED_MM: f32 = 3.0;
+
+/// The title page's frame: over the whole page (not inside the margins, as
+/// the other pages' frames are), a little in from its edges, or past them
+/// into the bleed when asked.
+fn cover_frame_rect(meta: &UiMeta) -> PhysicalRect {
+    let d = &meta.design;
+    let s = if meta.cover.frame_bleed { -mm_to_pt(COVER_FRAME_BLEED_MM) } else { mm_to_pt(COVER_FRAME_SAFE_MM) };
+    let (w, h) = (mm_to_pt(d.page_w), mm_to_pt(d.page_h));
+    PhysicalRect { x: s, y: s, width: (w - 2.0 * s).max(1.0), height: (h - 2.0 * s).max(1.0) }
+}
+
+/// Where the title page's lines may go inside its frame `f`: (top from the
+/// text block's top, height, indent on each side), all kept in the text block.
+fn cover_text_area(meta: &UiMeta, content: &PhysicalRect, f: &LibImg) -> (f32, f32, f32) {
+    let frame = cover_frame_rect(meta);
+    let tpl = PageTpl { look: "img".into(), frame_img: Some(f.clone()), ..PageTpl::default() };
+    let (pad_side, pad_top, pad_bottom) = padding(&tpl, frame.width, frame.height);
+    let top = (frame.y + pad_top).max(content.y);
+    let bottom = (frame.y + frame.height - pad_bottom).min(content.y + content.height);
+    let left = frame.x + pad_side - content.x;
+    let right = (content.x + content.width) - (frame.x + frame.width - pad_side);
+    let side = left.max(right).max(0.0) + 6.0;
+    (top - content.y, (bottom - top).max(40.0), side)
+}
+
 /// Top of the text and bottom of its last line on the first page, from content top.
 fn measure(engine: &TypesettingEngine, doc: &DocumentRoot, content: &PhysicalRect) -> Option<(f32, f32, usize)> {
     let pages = engine.typeset_document(doc);
@@ -565,9 +596,7 @@ pub fn add_frames(pages: &mut [PageLayoutBox], page_part: &[String], meta: &UiMe
             continue;
         }
         if let (true, Some(im)) = (is_cover, meta.cover.frame.as_ref()) {
-            let side = if p.page_index % 2 == 0 { SpreadSide::Recto } else { SpreadSide::Verso };
-            let r = frame_rect(&engine.content_rect_for_side(side), e);
-            place_frame(p, im, r);
+            place_frame(p, im, cover_frame_rect(meta));
             continue;
         }
         let Some(t) = t else { continue };
@@ -948,24 +977,12 @@ pub fn frame_cover(doc: &mut DocumentRoot, meta: &UiMeta, engine: &TypesettingEn
     }
     if placed {
         let (start, avail, side) = match c.frame.as_ref() {
-            Some(f) => {
-                let e = reach(meta);
-                let frame = frame_rect(&content, e);
-                let tpl = PageTpl { look: "img".into(), frame_img: Some(f.clone()), ..PageTpl::default() };
-                let (pad_side, pad_top, pad_bottom) = padding(&tpl, frame.width, frame.height);
-                ((pad_top - e).max(0.0), (frame.height - pad_top - pad_bottom).max(40.0), (pad_side - e).max(0.0) + 6.0)
-            }
+            Some(f) => cover_text_area(meta, &content, f),
             None => (0.0, content.height, 0.0),
         };
         pars = place_lines(doc, i, engine, &content, pars, &places, start, avail, side);
     } else if let Some(f) = c.frame.as_ref() {
-        let e = reach(meta);
-        let frame = frame_rect(&content, e);
-        let tpl = PageTpl { look: "img".into(), frame_img: Some(f.clone()), ..PageTpl::default() };
-        let (pad_side, pad_top, pad_bottom) = padding(&tpl, frame.width, frame.height);
-        let side = (pad_side - e).max(0.0) + 6.0;
-        let start = (pad_top - e).max(0.0);
-        let avail = (frame.height - pad_top - pad_bottom).max(40.0);
+        let (start, avail, side) = cover_text_area(meta, &content, f);
         let base: Vec<f32> = pars
             .iter()
             .map(|p| {
@@ -1135,13 +1152,7 @@ fn rows_cover(doc: &mut DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine)
         items.insert(at, (p, Some(18.0)));
     }
     let (start, avail, side) = match c.frame.as_ref() {
-        Some(f) => {
-            let e = reach(meta);
-            let frame = frame_rect(&content, e);
-            let tpl = PageTpl { look: "img".into(), frame_img: Some(f.clone()), ..PageTpl::default() };
-            let (pad_side, pad_top, pad_bottom) = padding(&tpl, frame.width, frame.height);
-            ((pad_top - e).max(0.0), (frame.height - pad_top - pad_bottom).max(40.0), (pad_side - e).max(0.0) + 6.0)
-        }
+        Some(f) => cover_text_area(meta, &content, f),
         None => (0.0, content.height, 0.0),
     };
     // The lines with the fixed spaces cut by `k` and `flex` above each

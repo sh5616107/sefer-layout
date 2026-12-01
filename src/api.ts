@@ -23,6 +23,8 @@ export interface Cover {
   frame?: import("./library").LibImg | null; ornament?: import("./library").LibImg | null;
   /** Lines of free text, and where on the page each field goes ("top" | "middle" | "bottom"; none: its usual place). */
   lines?: CoverLine[]; pos?: Record<string, string>;
+  /** The frame runs to the page's edges and into the bleed, instead of a little in from the trim. */
+  frame_bleed?: boolean;
   /** The whole title page as one picture of the user's, in place of the lines, frame and ornament:
    * where it goes ("page": to the edges, "margins": inside them; "" is "page"), and stretched or in proportion. */
   image?: import("./library").LibImg | null; image_fill?: string; image_stretch?: boolean;
