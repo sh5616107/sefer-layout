@@ -322,6 +322,34 @@ function card(label: string, sub: string, selected: boolean, onClick: () => void
   return h("button", { class: "card" + (selected ? " sel" : ""), "aria-pressed": String(selected), onclick: onClick }, visual, h("div", { class: "strong", dir: "auto", text: label }), sub ? h("div", { class: "muted small", text: sub }) : null);
 }
 
+/** A row of ready-made cards folded to the chosen one, one more when the panel
+ * is wide enough, and a card that opens the whole list ("הצג פחות" folds it).
+ * `make(i, extra)` builds card i; `own` stands for a choice that is none of them. */
+function foldedCards(cls: string, count: number, sel: number, more: string, open: { v: boolean }, make: (i: number) => HTMLElement, own?: () => HTMLElement): HTMLElement {
+  const grid = h("div", { class: "cards three " + cls });
+  const fewer = h("button", { class: "link fold-fewer", text: "הצג פחות", onclick: () => { open.v = false; fill(); } }) as HTMLButtonElement;
+  const fill = () => {
+    grid.replaceChildren();
+    grid.classList.toggle("folded", !open.v);
+    fewer.hidden = !open.v;
+    if (open.v) {
+      for (let i = 0; i < count; i++) grid.append(make(i));
+      return;
+    }
+    if (sel >= 0) grid.append(make(sel));
+    else if (own) grid.append(own());
+    const extra = make(sel === 0 ? 1 : 0);
+    extra.classList.add("fold-extra");
+    grid.append(extra);
+    const m = card(more, "", false, () => { open.v = true; fill(); }, h("div", { class: "fold-more-vis", "aria-hidden": "true" }, "• • •"));
+    m.classList.add("fold-more-card");
+    m.setAttribute("aria-expanded", "false");
+    grid.append(m);
+  };
+  fill();
+  return h("div", { class: "fold-box" }, grid, fewer);
+}
+
 // 1. templates with live thumbnails of the user's own text
 function stepTemplate(b: HTMLElement) {
   b.append(h("p", { class: "muted small", text: "כל כרטיס מראה את הטקסט שלך בתבנית. העבר עכבר כדי לראות על העמוד, לחץ כדי להחיל." }));
@@ -414,13 +442,15 @@ const SIZES: [string, string, number, number][] = [
   ["B5", "", 176, 250],
   ["A4", "", 210, 297],
 ];
+const sizesOpen = { v: false };
 function stepPage(b: HTMLElement) {
   const d = D();
-  const grid = h("div", { class: "cards three" });
-  for (const [n, sub, w, hh] of SIZES) {
-    const vis = h("div", { class: "size-vis", style: { aspectRatio: `${w} / ${hh}` } });
-    grid.append(card(n, sub, Math.abs(d.page_w - w) < 0.6 && Math.abs(d.page_h - hh) < 0.6, () => setD({ page_w: w, page_h: hh }, "גודל עמוד", true), vis));
-  }
+  const isSize = ([, , w, hh]: (typeof SIZES)[number]) => Math.abs(d.page_w - w) < 0.6 && Math.abs(d.page_h - hh) < 0.6;
+  const sizeVis = (w: number, hh: number) => h("div", { class: "size-vis", style: { aspectRatio: `${w} / ${hh}` } });
+  const grid = foldedCards("size-cards", SIZES.length, SIZES.findIndex(isSize), "גדלים נוספים…", sizesOpen, (i) => {
+    const [n, sub, w, hh] = SIZES[i];
+    return card(n, sub, isSize(SIZES[i]), () => setD({ page_w: w, page_h: hh }, "גודל עמוד", true), sizeVis(w, hh));
+  }, () => card(`${round1(d.page_w / 10)}×${round1(d.page_h / 10)}`, "מותאם אישית", true, () => { sizesOpen.v = true; draw(); }, sizeVis(d.page_w, d.page_h)));
   b.append(h("div", { class: "lbl", text: "גודל עמוד (ס״מ)" }), grid);
   const margins: [string, number[]][] = [
     ["צרים", [14, 16, 16, 12]],
@@ -1540,43 +1570,18 @@ function noteSeparator(): HTMLElement {
     if (img) await setOrn(side, img);
     return !!img;
   };
-  // Folded, the row shows only the chosen kind, one more when the panel is
-  // wide enough, and a card that opens the full list.
-  const kinds = h("div", { class: "cards three sep-cards" });
-  const kindCard = ([, name, patch, orn]: (typeof SEP_KINDS)[number], extra = false) => {
+  const kindCard = (i: number) => {
+    const [, name, patch, orn] = SEP_KINDS[i];
     const look = { ...cur, ...patch } as Sep;
     const same = (Object.keys(patch) as (keyof Sep)[]).every((k) => cur[k] === patch[k]);
-    const c = card(name, "", same, async () => {
+    return card(name, "", same, async () => {
       const need = (orn === "mid" && !st.note_sep_orn) || (orn === "side" && !st.note_sep_side_orn);
       if (need && !(await pickOrn(orn === "side", patch.note_sep_ends === "orn1"))) return;
       setD({ ...patch, note_sep_text: patch.note_sep_mid === "text" && !d.note_sep_text.trim() ? "הערות" : d.note_sep_text }, "קו ההערות", true);
     }, sepSketch(look));
-    if (extra) c.classList.add("sep-extra");
-    return c;
   };
-  const fewer = h("button", { class: "link sep-fewer", text: "הצג פחות", onclick: () => { sepAll = false; fill(); } }) as HTMLButtonElement;
-  const fill = () => {
-    kinds.replaceChildren();
-    kinds.classList.toggle("folded", !sepAll);
-    fewer.hidden = !sepAll;
-    if (sepAll) {
-      for (const k of SEP_KINDS) kinds.append(kindCard(k));
-      return;
-    }
-    const at = SEP_KINDS.findIndex(([, , patch]) => (Object.keys(patch) as (keyof Sep)[]).every((k) => cur[k] === patch[k]));
-    if (at >= 0) kinds.append(kindCard(SEP_KINDS[at]));
-    else {
-      const mine = card("התאמה אישית", "", true, () => { sepOpen = true; draw(); }, sepSketch(cur));
-      kinds.append(mine);
-    }
-    kinds.append(kindCard(SEP_KINDS[at === 0 ? 1 : 0], true));
-    const dots = h("div", { class: "sep-more-vis", "aria-hidden": "true" }, "• • •");
-    const more = card("עיטורים נוספים…", "", false, () => { sepAll = true; fill(); }, dots);
-    more.classList.add("sep-more-card");
-    more.setAttribute("aria-expanded", "false");
-    kinds.append(more);
-  };
-  fill();
+  const at = SEP_KINDS.findIndex(([, , patch]) => (Object.keys(patch) as (keyof Sep)[]).every((k) => cur[k] === patch[k]));
+  const kinds = foldedCards("sep-cards", SEP_KINDS.length, at, "עיטורים נוספים…", sepAll, kindCard, () => card("התאמה אישית", "", true, () => { sepOpen = true; draw(); }, sepSketch(cur)));
   const later = debounce((patch: Partial<Design>) => setD(patch, "קו ההערות"), 300);
   const textIn = h("input", { class: "field", type: "text", dir: "rtl", value: d.note_sep_text, placeholder: "למשל: הערות", "aria-label": "המילים באמצע הקו" }) as HTMLInputElement;
   textIn.addEventListener("input", () => later({ note_sep_text: textIn.value }));
@@ -1586,7 +1591,6 @@ function noteSeparator(): HTMLElement {
     { class: "sep-box" },
     lbl("קו ההפרדה מעל ההערות", TIP.noteSep),
     kinds,
-    fewer,
     h("details", { class: "sep-more", open: sepOpen, ontoggle: (e: Event) => { sepOpen = (e.target as HTMLDetailsElement).open; } },
       h("summary", { text: "התאמה אישית" }),
       h("div", { class: "lbl", text: "הקו" }),
@@ -1620,7 +1624,7 @@ function noteSeparator(): HTMLElement {
 }
 
 let sepOpen = false;
-let sepAll = false;
+const sepAll = { v: false };
 
 // 6. cover
 function stepCover(b: HTMLElement) {
