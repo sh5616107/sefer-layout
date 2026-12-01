@@ -66,6 +66,8 @@ pub struct TypesettingEngineConfig {
     pub masoretic_typography: crate::masoretic::MasoreticTypographyConfig,
     /// Space between the body text and the footnotes below it, in points.
     pub footnote_gap_pt: f32,
+    /// Extra space between two footnotes, in points.
+    pub footnote_para_gap_pt: f32,
     /// The book is bound on the right (Hebrew): the first page is a left-hand
     /// page, so odd pages have their inner margin on the right.
     pub binding_right: bool,
@@ -83,6 +85,7 @@ impl Default for TypesettingEngineConfig {
             margin_outer_pt: 56.69, // 20mm outer
             masoretic_typography: crate::masoretic::MasoreticTypographyConfig::default(),
             footnote_gap_pt: 6.0,
+            footnote_para_gap_pt: 0.0,
             binding_right: false,
         }
     }
@@ -2139,6 +2142,7 @@ impl TypesettingEngine {
                         footnote_flow_id: fn_flow_id,
                         footnote_config: FootnotePaginatorConfig {
                             separator_gap_pt: self.config.footnote_gap_pt.max(0.0),
+                            para_gap_pt: self.config.footnote_para_gap_pt.max(0.0),
                             ..FootnotePaginatorConfig::default()
                         },
                         footnote_anchors: Self::footnote_anchors(sec),

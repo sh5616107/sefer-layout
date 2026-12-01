@@ -129,3 +129,7 @@
 ## רווח לפני ואחרי פסקה מתחברים, כמו ב-Word
 
 `tok-typeset/src/engine.rs`: בחלקים של טור אחד בלי הערות (שני המקומות שמחשבים `effective_space_before`), הרווח בין פסקאות היה הגדול מבין "אחרי" של הפסקה הקודמת ו"לפני" של הבאה (כמו ב-CSS). כך, למשל, הגדלת הרווח מעל כותרת לא השפיעה כל עוד הוא היה קטן מהרווח שאחרי פסקת הגוף. עכשיו שני הרווחים מתחברים, כמו ב-Word וכמו בעימוד הטורים (`column_flow.rs`). פסקה ריקה עדיין מתמזגת עם הרווח שלפניה. הבדיקה `test_paragraph_space_before_after_margin_collapsing` נקראת עכשיו `test_paragraph_space_before_after_add_up`.
+
+## רווח בין הערות שוליים
+
+`tok-typeset/src/footnote_paginator.rs`: שדה חדש `FootnotePaginatorConfig.para_gap_pt` (ברירת מחדל 0): רווח נוסף מעל השורה הראשונה של כל הערה, חוץ מהראשונה ברצועת ההערות של העמוד. הרווח נכלל בחישוב הגובה שההערות צריכות (`calculate_target_height`) ובחלוקה לעמודים (`slice_for_allocated_band`, וגם בגרסה עם כמה טורים). `tok-typeset/src/engine.rs`: שדה חדש `TypesettingEngineConfig.footnote_para_gap_pt` שמועבר אליו. עד עכשיו ההערות נערמו שורה אחרי שורה, ו-`space_after_pt` של סגנון ההערה לא הופעל בהן.

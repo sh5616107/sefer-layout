@@ -75,7 +75,7 @@ export interface Design {
   note_size: number; note_leading: number; note_marker: string; note_restart: string; note_rule_ratio: number; note_allow_split: boolean;
   /** The separator above the notes: its line, place, thickness, middle (and words), ends and ornament height. */
   note_sep_line: string; note_sep_pos: string; note_sep_weight: number; note_sep_mid: string; note_sep_text: string; note_sep_ends: string; note_sep_orn_size: number; note_marker_inline: boolean;
-  paren_size: number; bracket_size: number; brace_size: number; folio_marks: boolean; note_gap: number; binding_right: boolean;
+  paren_size: number; bracket_size: number; brace_size: number; folio_marks: boolean; note_gap: number; note_space: number; binding_right: boolean;
   header_on: boolean; header_recto: string; header_verso: string; header_rule: boolean; header_leader: boolean; header_leader_orn_size: number; header_right_tpl: string; header_left_tpl: string; header_size: number; header_font: string; header_bold: boolean; header_big: number; header_align: string; header_on_openers: boolean; folio: string; folio_bottom: boolean;
   toc_depth: number; toc_leader: string; toc_columns: number; profile: string;
   /** The words at the head of the table of contents ("": "תוכן העניינים") and their size (0: 20pt). */
