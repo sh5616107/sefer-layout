@@ -713,6 +713,9 @@ impl TypesettingEngine {
             };
         }
 
+        // The measure before the window under the first word narrows it: a
+        // centered last line inside the window is centered on this one.
+        let unhung_profile = effective_profile.clone();
         // An empty window under the first word: the next lines are indented by
         // the word's width (and the space after it), the first line is normal.
         let hang_lines = base_style.map_or(0, |s| s.hang_first_word_lines);
@@ -1234,7 +1237,14 @@ impl TypesettingEngine {
                             is_rtl,
                         )
                     } else if center_last_line {
-                        span.x_offset + (target_w - line_width).max(0.0) * 0.5
+                        // In the middle of the whole measure, even on a line
+                        // beside the window under the first word (a paragraph
+                        // of two lines), but never into the window itself.
+                        let full_w = unhung_profile.width_for_line(idx);
+                        let full_x = unhung_profile.offset_for_line(idx);
+                        let centered = full_x + (full_w - line_width).max(0.0) * 0.5;
+                        let room = (target_w - line_width).max(0.0);
+                        centered.clamp(span.x_offset, span.x_offset + room)
                     } else {
                         HebrewJustifier::calculate_line_start_x(
                             line_width,
@@ -5929,5 +5939,54 @@ mod tests {
             "RTL column 0 must be on the right"
         );
         assert_eq!(pages[2].column_rules.len(), 1);
+    }
+
+    #[test]
+    fn centered_last_line_beside_window_is_centered_on_the_measure() {
+        let eng = engine();
+        let st = tok_core::styles::ParagraphStyle {
+            alignment: tok_core::styles::TextAlignment::Justified,
+            center_last_line: true,
+            first_line_indent_pt: 0.0,
+            hang_first_word_lines: 2,
+            ..Default::default()
+        };
+        let col_w = 200.0;
+        let profile = MeasureProfile::uniform(col_w);
+        let edges = |text: &str| {
+            let lines = eng.typeset_paragraph_shaped_with_style(
+                &para(text),
+                Some(&st),
+                DEFAULT_FONT_FAMILY,
+                &profile,
+                11.0,
+                15.0,
+            );
+            assert_eq!(lines.len(), 2, "{text}");
+            let first = &lines[0];
+            let last = &lines[1];
+            let left = last.glyphs.iter().map(|g| g.x).fold(f32::MAX, f32::min);
+            let right = last.glyphs.iter().map(|g| g.x + g.width).fold(f32::MIN, f32::max);
+            // The window: under the first word, at the start (right) edge.
+            let first_word = first
+                .glyphs
+                .iter()
+                .rev()
+                .take_while(|g| g.character != Some(' '))
+                .map(|g| g.x)
+                .fold(f32::MAX, f32::min);
+            (left, col_w - right, first_word)
+        };
+
+        // A short last line: in the middle of the whole column.
+        let (left, right, _) =
+            edges("השתא נשאר לנו לברר, האם גם בשאר ברכות - ישנן ברכות שחשובות זו מזו.");
+        assert!((left - right).abs() < 1.0, "left {left} right {right}");
+
+        // A long last line: as near the middle as the window lets it.
+        let (_, right, window) =
+            edges("השתא נשאר לנו לברר, האם גם בשאר ברכות ישנן ברכות שחשובות זו מזו וגם אלו.");
+        let right_edge = col_w - right;
+        assert!(right_edge <= window + 0.5, "into the window: {right_edge} > {window}");
     }
 }
