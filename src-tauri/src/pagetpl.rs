@@ -738,13 +738,13 @@ pub fn chapter_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f32) 
     let d = &meta.design;
     if let Some(img) = meta.chapter_orn.as_ref() {
         let span = d.head_span.first().copied().unwrap_or(true);
-        heading_ornaments(doc, meta, content_w, img, &meta.chapter_orn_pos, meta.chapter_orn_size, meta.chapter_orn_gap, meta.chapter_orn_group, |s| {
+        heading_ornaments(doc, meta, content_w, img, &meta.chapter_orn_pos, meta.chapter_orn_size, meta.chapter_orn_gap, meta.chapter_orn_group.then_some(meta.chapter_orn_group_n), |s| {
             d.opens_chapter(s).then(|| d.extra_head(s).map_or(span, |e| e.span))
         });
     }
     if let Some(img) = meta.head2_orn.as_ref() {
         let span = d.head_span.get(1).copied().unwrap_or(false);
-        heading_ornaments(doc, meta, content_w, img, &meta.head2_orn_pos, meta.head2_orn_size, meta.head2_orn_gap, meta.head2_orn_group, |s| {
+        heading_ornaments(doc, meta, content_w, img, &meta.head2_orn_pos, meta.head2_orn_size, meta.head2_orn_gap, meta.head2_orn_group.then_some(meta.head2_orn_group_n), |s| {
             (head_level(s) == Some(2) && !d.opens_chapter(s)).then(|| d.extra_head(s).map_or(span, |e| e.span))
         });
     }
@@ -752,7 +752,8 @@ pub fn chapter_ornaments(doc: &mut DocumentRoot, meta: &UiMeta, content_w: f32) 
 
 /// The ornament `img` at every heading `span_of` takes (it tells whether
 /// the heading spans the columns), "before" or "after" it. With `group`,
-/// "after" is after the lower headings that follow it at once (`group_end`).
+/// "after" is after the lower headings that follow it at once, that many
+/// of them at most (0: all; see `group_end`).
 #[allow(clippy::too_many_arguments)]
 fn heading_ornaments(
     doc: &mut DocumentRoot,
@@ -762,7 +763,7 @@ fn heading_ornaments(
     pos: &str,
     size: f32,
     gap: f32,
-    group: bool,
+    group: Option<u8>,
     span_of: impl Fn(&str) -> Option<bool>,
 ) {
     let a = img_aspect(img);
@@ -805,7 +806,10 @@ fn heading_ornaments(
             // Under the whole group: the lower headings that follow it at
             // once (a source line in brackets under a סימן) stay with it,
             // above the ornament.
-            let (at, span) = if after && group { group_end(pars, i, &meta.design).unwrap_or((i, span)) } else { (i, span) };
+            let (at, span) = match (after, group) {
+                (true, Some(n)) => group_end(pars, i, n, &meta.design).unwrap_or((i, span)),
+                _ => (i, span),
+            };
             if pars[at].ornament.is_none() {
                 pars[at].ornament = Some(ornament_for(cols, span));
             }
@@ -813,12 +817,14 @@ fn heading_ornaments(
     }
 }
 
-/// The last of the lower headings that follow heading `i` at once, with
-/// whether it spans the columns; None when the next paragraph is not one.
-fn group_end(pars: &[ParagraphNode], i: usize, d: &crate::design::Design) -> Option<(usize, bool)> {
+/// The last of the lower headings that follow heading `i` at once (`most`
+/// of them at most, 0: all), with whether it spans the columns; None when
+/// the next paragraph is not one.
+fn group_end(pars: &[ParagraphNode], i: usize, most: u8, d: &crate::design::Design) -> Option<(usize, bool)> {
     let level = head_level(&pars[i].style_id)?;
     let mut end = None;
-    for (j, p) in pars.iter().enumerate().skip(i + 1) {
+    let most = if most == 0 { usize::MAX } else { usize::from(most) };
+    for (j, p) in pars.iter().enumerate().skip(i + 1).take(most) {
         let deeper = head_level(&p.style_id).is_some_and(|l| l > level) && !d.opens_chapter(&p.style_id);
         if !deeper || p.image.is_some() || p.text.trim().is_empty() {
             break;

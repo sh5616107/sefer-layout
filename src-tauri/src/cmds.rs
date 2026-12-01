@@ -647,11 +647,13 @@ pub struct Structure {
     chapter_orn_size: f32,
     chapter_orn_gap: f32,
     chapter_orn_group: bool,
+    chapter_orn_group_n: u8,
     head2_orn: Option<crate::library::LibImg>,
     head2_orn_pos: String,
     head2_orn_size: f32,
     head2_orn_gap: f32,
     head2_orn_group: bool,
+    head2_orn_group_n: u8,
     chapter_end_orn: Option<crate::library::LibImg>,
     chapter_end_level: u8,
     chapter_end_size: f32,
@@ -756,11 +758,13 @@ fn structure_of(b: &Book) -> Structure {
         chapter_orn_size: b.meta.chapter_orn_size,
         chapter_orn_gap: b.meta.chapter_orn_gap,
         chapter_orn_group: b.meta.chapter_orn_group,
+        chapter_orn_group_n: b.meta.chapter_orn_group_n,
         head2_orn: b.meta.head2_orn.clone(),
         head2_orn_pos: b.meta.head2_orn_pos.clone(),
         head2_orn_size: b.meta.head2_orn_size,
         head2_orn_gap: b.meta.head2_orn_gap,
         head2_orn_group: b.meta.head2_orn_group,
+        head2_orn_group_n: b.meta.head2_orn_group_n,
         chapter_end_orn: b.meta.chapter_end_orn.clone(),
         chapter_end_level: b.meta.chapter_end_level.max(1),
         chapter_end_size: b.meta.chapter_end_size,
@@ -1851,7 +1855,8 @@ pub fn set_note_sep_ornament(img: Option<crate::library::LibImg>, side: bool, ap
 /// The ornament at every chapter opening (None takes it away), where it
 /// goes ("before" or "after" the heading), its width in percent (0: by its
 /// shape), the space between it and the heading in points, and whether below
-/// the heading it goes under the lower headings that follow it at once too.
+/// the heading it goes under the lower headings that follow it at once too
+/// (`group_n` of them, 0: all).
 /// With `level` 2 it is the ornament at every heading 2 instead.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -1861,6 +1866,7 @@ pub fn set_chapter_ornament(
     size: Option<f32>,
     gap: Option<f32>,
     group: Option<bool>,
+    group_n: Option<u8>,
     level: Option<u8>,
     app: AppHandle,
     st: State<'_, AppState>,
@@ -1868,13 +1874,16 @@ pub fn set_chapter_ornament(
     let two = level == Some(2);
     with_book(&st, |b| {
         b.edit(if two { "עיטור בכותרת 2" } else { "עיטור בפתיחת פרק" }, |_, meta| {
-            let (o, p0, s0, g0, gr0) = if two {
-                (&mut meta.head2_orn, &mut meta.head2_orn_pos, &mut meta.head2_orn_size, &mut meta.head2_orn_gap, &mut meta.head2_orn_group)
+            let (o, p0, s0, g0, gr0, n0) = if two {
+                (&mut meta.head2_orn, &mut meta.head2_orn_pos, &mut meta.head2_orn_size, &mut meta.head2_orn_gap, &mut meta.head2_orn_group, &mut meta.head2_orn_group_n)
             } else {
-                (&mut meta.chapter_orn, &mut meta.chapter_orn_pos, &mut meta.chapter_orn_size, &mut meta.chapter_orn_gap, &mut meta.chapter_orn_group)
+                (&mut meta.chapter_orn, &mut meta.chapter_orn_pos, &mut meta.chapter_orn_size, &mut meta.chapter_orn_gap, &mut meta.chapter_orn_group, &mut meta.chapter_orn_group_n)
             };
             if let Some(g) = group {
                 *gr0 = g;
+            }
+            if let Some(n) = group_n {
+                *n0 = n.min(9);
             }
             *o = img;
             if let Some(p) = pos {
@@ -3485,6 +3494,18 @@ mod library_page_tests {
         meta.head2_orn_group = true;
         crate::pagetpl::chapter_ornaments(&mut doc, &meta, 300.0);
         assert_eq!(has(&doc), vec![false, false, true], "switch on: under heading 4");
+        // Under one of the lower headings only: between the second and the third.
+        let mut b2 = new_book("סימן א\nבדין ברכה\nנושא\n(או״ח סימן רב)\nטקסט של הסימן");
+        let f = b2.root.sections.iter_mut().find_map(|s| s.main_flow_mut().filter(|f| f.paragraphs.len() >= 5)).expect("text");
+        for (k, st) in ["h1", "h2", "h3", "h4"].iter().enumerate() {
+            f.paragraphs[k].style_id = (*st).into();
+        }
+        let mut doc = b2.root.clone();
+        meta.head2_orn_group_n = 1;
+        crate::pagetpl::chapter_ornaments(&mut doc, &meta, 300.0);
+        let f = doc.sections.iter().find_map(|s| s.main_flow().filter(|f| f.paragraphs.len() >= 5)).expect("text");
+        let got: Vec<bool> = f.paragraphs.iter().take(4).map(|p| p.ornament.is_some()).collect();
+        assert_eq!(got, vec![false, false, true, false], "under one more heading only");
     }
 
     /// A dedication page with a frame and an ornament from the library: the
