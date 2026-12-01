@@ -146,7 +146,7 @@ const TIP = {
   headSpan: "בספר עם כמה טורים: הכותרת נפרשת מעל כל הטורים, והטקסט שאחריה ממשיך בטורים מתחתיה.",
   chapterSide: "בספרים רבים פרק חדש נפתח תמיד באותו צד של הפריסה. כשהפרק הקודם נגמר באותו צד, נוסף לפניו עמוד ריק.",
   noteRestart: "מתי מספור הערות השוליים חוזר להתחלה: בכל עמוד, בכל פרק, או ברצף לאורך הספר.",
-  headOrnaments: "עיטורים מהספרייה שהתוכנה מציבה לבד: בפתיחת כל פרק, בכל כותרת 2, ובסוף כל חבורה. לכל אחד בוחרים אם הוא מעל הכותרת או מתחתיה, את רוחבו ואת הרווח. ״מתחת לכל קבוצת הכותרות״ מוריד את העיטור מתחת לכותרות הנמוכות שבאות מיד אחרי הכותרת, כמו שורת מקור בסוגריים.",
+  headOrnaments: "עיטורים מהספרייה שהתוכנה מציבה לבד: בפתיחת כל פרק, בכל כותרת 2, ובסוף כל חבורה. לכל אחד בוחרים אם הוא מעל הכותרת או מתחתיה, את רוחבו ואת הרווח. ״מתחת לכל קבוצת הכותרות״ מוריד את העיטור מתחת לכותרות הנמוכות שבאות מיד אחרי הכותרת, כמו שורת מקור בסוגריים. אפשר לבחור מתחת לכמה מהן, כך שהעיטור יעמוד למשל אחרי שתי כותרות ומעל השלישית.",
   divider: "איך מוסיפים חוצץ: לוחצים בטקסט על הפסקה האחרונה של המדור הקודם, ואז על הכפתור ״חוצץ״ בסרגל שמעל הטקסט (או לחיצה ימנית על הפסקה ← ״חוצץ אחרי הפסקה״). נוספת אחריה שורה חדשה, ובה כותבים את שם המדור. החוצץ יופיע בעמוד משלו, והטקסט שאחריו יתחיל בעמוד חדש.",
   dividerDim: "כמה בהירים (חיוורים) שמות שאר המדורים בעמוד החוצץ, לעומת המדור הנוכחי שתמיד בשחור. מספר גבוה = בהיר יותר: 30% אפור כהה, 90% כמעט לבן.",
   noteGap: "המרחק משורת הטקסט האחרונה בעמוד עד קו ההפרדה של ההערות. כשנשאר מקום עודף שאין בו שורה שלמה, הרווחים בין הפסקאות ובין השורות נפתחים מעט, כך שהטקסט מגיע בדיוק לרווח הזה. בסוף פרק, כשהטקסט נגמר באמצע העמוד, הרווח נשאר כמו שהוא.",
@@ -1332,11 +1332,11 @@ function chapterOrnament(level: 1 | 2 = 1): HTMLElement {
   const cur = () => {
     const st = S.st!;
     return level === 2
-      ? { img: st.head2_orn, pos: st.head2_orn_pos, size: st.head2_orn_size, gap: st.head2_orn_gap, group: !!st.head2_orn_group }
-      : { img: st.chapter_orn, pos: st.chapter_orn_pos, size: st.chapter_orn_size, gap: st.chapter_orn_gap, group: !!st.chapter_orn_group };
+      ? { img: st.head2_orn, pos: st.head2_orn_pos, size: st.head2_orn_size, gap: st.head2_orn_gap, group: !!st.head2_orn_group, groupN: st.head2_orn_group_n ?? 0 }
+      : { img: st.chapter_orn, pos: st.chapter_orn_pos, size: st.chapter_orn_size, gap: st.chapter_orn_gap, group: !!st.chapter_orn_group, groupN: st.chapter_orn_group_n ?? 0 };
   };
-  const set = async (img: LibImg | null, more: { pos?: string; size?: number; gap?: number; group?: boolean } = {}, redraw = true) => {
-    await mutate(call("set_chapter_ornament", { img, pos: more.pos ?? null, size: more.size ?? null, gap: more.gap ?? null, group: more.group ?? null, level }));
+  const set = async (img: LibImg | null, more: { pos?: string; size?: number; gap?: number; group?: boolean; groupN?: number } = {}, redraw = true) => {
+    await mutate(call("set_chapter_ornament", { img, pos: more.pos ?? null, size: more.size ?? null, gap: more.gap ?? null, group: more.group ?? null, groupN: more.groupN ?? null, level }));
     if (redraw) draw();
   };
   // Sliders send their value once the hand rests, without redrawing the step
@@ -1354,6 +1354,10 @@ function chapterOrnament(level: 1 | 2 = 1): HTMLElement {
       : null,
     o.img && o.pos === "after"
       ? toggle("מתחת לכל קבוצת הכותרות", o.group, (v) => void set(o.img, { group: v }))
+      : null,
+    o.img && o.pos === "after" && o.group ? h("div", { class: "lbl", text: "מתחת לכמה כותרות נוספות" }) : null,
+    o.img && o.pos === "after" && o.group
+      ? segmented([["1", "1"], ["2", "2"], ["3", "3"], ["0", "כולן"]], String(o.groupN), (v) => void set(o.img, { groupN: Number(v) }))
       : null,
     o.img ? toggle("גודל אוטומטי לפי צורת העיטור", auto, (v) => void set(o.img, { size: v ? 0 : 40 })) : null,
     o.img && !auto
