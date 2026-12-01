@@ -461,10 +461,10 @@ impl Design {
         let mut d = Self {
             page_w: 170.0,
             page_h: 240.0,
-            margin_top: 20.0,
-            margin_bottom: 22.0,
-            margin_inner: 22.0,
-            margin_outer: 16.0,
+            margin_top: 27.0,
+            margin_bottom: 27.0,
+            margin_inner: 20.0,
+            margin_outer: 20.0,
             body_font: "Frank Ruhl Libre".into(),
             body_size: 11.0,
             leading: 15.0,
@@ -483,12 +483,12 @@ impl Design {
             chapter_new_page: true,
             chapter_side: String::new(),
             columns: 1,
-            gutter_mm: 5.0,
+            gutter_mm: 7.5,
             column_rule: false,
-            opening: "off".into(),
+            opening: "window".into(),
             opening_scope: "all".into(),
             opening_size: 0.0,
-            last_line_center: false,
+            last_line_center: true,
             dropcap_lines: 2,
             dropcap_words: 1,
             par_numbers: "off".into(),
@@ -562,8 +562,6 @@ impl Design {
             "shut" => {
                 d.page_w = 150.0;
                 d.page_h = 210.0;
-                d.margin_inner = 20.0;
-                d.margin_outer = 15.0;
                 d.head_align = "right".into();
                 d.head_sizes = [17.0, 13.5, 12.0, 11.0];
                 d.head_space_before = [20.0, 14.0, 10.0, 8.0];
@@ -576,7 +574,6 @@ impl Design {
                 d.page_w = 170.0;
                 d.page_h = 240.0;
                 d.columns = 2;
-                d.gutter_mm = 4.5;
                 d.body_size = 10.0;
                 d.leading = 13.0;
                 d.head_sizes = [18.0, 13.0, 11.5, 10.0];

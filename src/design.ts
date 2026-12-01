@@ -454,8 +454,8 @@ function stepPage(b: HTMLElement) {
   b.append(h("div", { class: "lbl", text: "גודל עמוד (ס״מ)" }), grid);
   const margins: [string, number[]][] = [
     ["צרים", [14, 16, 16, 12]],
-    ["רגילים", [20, 22, 22, 16]],
-    ["רחבים", [26, 28, 28, 22]],
+    ["רגילים", [27, 27, 20, 20]],
+    ["רחבים", [33, 33, 26, 26]],
   ];
   const k = d.page_w / 170;
   const mg = h("div", { class: "cards four" });
