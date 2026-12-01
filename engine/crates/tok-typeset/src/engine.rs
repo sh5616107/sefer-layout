@@ -1765,7 +1765,9 @@ impl TypesettingEngine {
                 continue;
             }
 
-            let effective_space_before = prev_space_after.max(space_before);
+            // The space after the previous paragraph and the space before this
+            // one add up, as in Word (and as in the column paginator).
+            let effective_space_before = prev_space_after + space_before;
             let total_lines = p_lines.len();
             for (l_idx, line) in p_lines.iter().cloned().enumerate() {
                 let char_offset = line
@@ -2574,7 +2576,9 @@ impl TypesettingEngine {
                 continue;
             }
 
-            let effective_space_before = prev_space_after.max(space_before);
+            // The space after the previous paragraph and the space before this
+            // one add up, as in Word (and as in the column paginator).
+            let effective_space_before = prev_space_after + space_before;
             let total_lines = p_lines.len();
             for (l_idx, line) in p_lines.iter().enumerate() {
                 let char_offset = line
@@ -4358,7 +4362,7 @@ mod tests {
     }
 
     #[test]
-    fn test_paragraph_space_before_after_margin_collapsing() {
+    fn test_paragraph_space_before_after_add_up() {
         use tok_core::styles::ParagraphStyle;
 
         let mut doc = DocumentRoot::new("test");
@@ -4410,13 +4414,13 @@ mod tests {
         // Top of page: space_before collapses to 0.0
         assert_eq!(lines[0].baseline_y, 14.0);
 
-        // Collapsed margin between s1.after (10.0) and s2.before (6.0) is 10.0.max(6.0) = 10.0
-        // baseline = 14.0 + 10.0 + 14.0 = 38.0
-        assert_eq!(lines[1].baseline_y, 38.0);
+        // s1.after (10.0) and s2.before (6.0) add up, as in Word:
+        // baseline = 14.0 + 16.0 + 14.0 = 44.0
+        assert_eq!(lines[1].baseline_y, 44.0);
 
-        // Collapsed margin between s2.after (4.0) and s3.before (15.0) is 4.0.max(15.0) = 15.0
-        // baseline = 38.0 + 15.0 + 14.0 = 67.0
-        assert_eq!(lines[2].baseline_y, 67.0);
+        // s2.after (4.0) + s3.before (15.0) = 19.0
+        // baseline = 44.0 + 19.0 + 14.0 = 77.0
+        assert_eq!(lines[2].baseline_y, 77.0);
     }
 
     #[test]
@@ -4586,9 +4590,10 @@ mod tests {
         let lines = &pages[0].frames[0].lines;
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].baseline_y, 14.0);
-        // Margins collapsed: 5.0.max(12.0).max(8.0).max(6.0) = 12.0
-        // baseline = 14.0 + 12.0 + 14.0 = 40.0
-        assert_eq!(lines[1].baseline_y, 40.0);
+        // The empty paragraph's spaces collapse with the space after the one
+        // before it (5.0.max(12.0).max(8.0) = 12.0); the next paragraph's
+        // space before adds to that: baseline = 14.0 + 12.0 + 6.0 + 14.0 = 46.0
+        assert_eq!(lines[1].baseline_y, 46.0);
     }
 
     #[test]
