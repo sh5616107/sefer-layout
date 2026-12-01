@@ -823,6 +823,9 @@ impl Design {
                 indent_start_pt: t.indent_pt(&id),
                 alignment: TextAlignment::Right,
                 color: Color::default(),
+                // A line set alone, without a page number ("סימן א" over the
+                // subject), stays on the page of the line it heads.
+                keep_with_next: !t.page,
                 ..Default::default()
             });
         }
