@@ -101,6 +101,8 @@ pub struct Design {
     pub note_allow_split: bool,
     /// Space between the body text and the footnote rule, in points.
     pub note_gap: f32,
+    /// Extra space between two footnotes, in points (0 = none).
+    pub note_space: f32,
     /// The number at the start of each footnote: same size as the note text,
     /// bold, with a dot right after it ("א."), instead of a small raised number.
     pub note_marker_inline: bool,
@@ -508,6 +510,7 @@ impl Design {
             note_sep_orn_size: 10.0,
             note_allow_split: true,
             note_gap: 6.0,
+            note_space: 0.0,
             note_marker_inline: true,
             paren_size: 0.0,
             bracket_size: 0.0,

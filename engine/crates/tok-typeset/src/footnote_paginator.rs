@@ -26,6 +26,9 @@ pub struct FootnotePaginatorConfig {
     /// Minimum lines for footnote orphan/widow control.
     pub orphan_control: u8,
     pub widow_control: u8,
+    /// Extra space (pt) between two footnotes, above the first line of each
+    /// footnote but the first in the band.
+    pub para_gap_pt: f32,
 }
 
 impl Default for FootnotePaginatorConfig {
@@ -39,6 +42,7 @@ impl Default for FootnotePaginatorConfig {
             separator_gap_pt: 6.0,
             orphan_control: 2,
             widow_control: 2,
+            para_gap_pt: 0.0,
         }
     }
 }
@@ -54,6 +58,7 @@ impl FootnotePaginatorConfig {
             separator_gap_pt: cfg.space_above_pt,
             orphan_control: 2,
             widow_control: 2,
+            para_gap_pt: 0.0,
         }
     }
 }
@@ -87,6 +92,7 @@ impl DynamicFootnotePaginator {
         if total_line_h <= 0.0 {
             return None;
         }
+        let total_line_h = total_line_h + Self::gaps_in(remaining_lines, config.para_gap_pt);
 
         let cols = config.columns.max(1) as f32;
         let vertical_demand = total_line_h / cols;
@@ -184,12 +190,16 @@ impl DynamicFootnotePaginator {
             };
 
             let mut curr_y = 0.0;
+            let mut prev_pid = None;
 
             while idx < remaining_lines.len() {
                 let line = &remaining_lines[idx];
-                if curr_y + line.height > allocated_height && curr_y > 0.0 {
+                let before = if curr_y > 0.0 && prev_pid != line.paragraph_id { config.para_gap_pt.max(0.0) } else { 0.0 };
+                if curr_y + before + line.height > allocated_height && curr_y > 0.0 {
                     break;
                 }
+                curr_y += before;
+                prev_pid = line.paragraph_id;
 
                 let mut positioned = line.clone();
                 let dx = x_off - positioned.x_offset;
@@ -220,6 +230,21 @@ impl DynamicFootnotePaginator {
         }
     }
 
+    /// The space between footnotes inside `lines`: `gap` above every line
+    /// that starts a footnote, except the first.
+    fn gaps_in(lines: &[LineBox], gap: f32) -> f32 {
+        if gap <= 0.0 {
+            return 0.0;
+        }
+        lines.windows(2).filter(|w| w[1].paragraph_id != w[0].paragraph_id).count() as f32 * gap
+    }
+
+    /// Height of lines placed one under the other, with the space between
+    /// footnotes.
+    fn stacked_height(lines: &[LineBox], gap: f32) -> f32 {
+        lines.iter().map(|l| l.height).sum::<f32>() + Self::gaps_in(lines, gap)
+    }
+
     /// Slices lines to fit within the actual allocated height granted by `GeometricConstraintSolver`.
     /// Positions lines vertically within the apparatus band and indicates whether remaining lines
     /// must carry over to the next page.
@@ -237,20 +262,25 @@ impl DynamicFootnotePaginator {
             };
         }
 
-        let mut placed = Vec::new();
+        let mut placed: Vec<LineBox> = Vec::new();
         let mut curr_y = 0.0;
         let mut idx = 0;
 
+        let gap = config.para_gap_pt.max(0.0);
         while idx < remaining_lines.len() {
             let line = &remaining_lines[idx];
-            if curr_y + line.height > allocated_height && !placed.is_empty() {
+            let before = match placed.last() {
+                Some(prev) if prev.paragraph_id != line.paragraph_id => gap,
+                _ => 0.0,
+            };
+            if curr_y + before + line.height > allocated_height && !placed.is_empty() {
                 break;
             }
 
             let mut positioned_line = line.clone();
-            positioned_line.baseline_y = curr_y + positioned_line.height;
+            positioned_line.baseline_y = curr_y + before + positioned_line.height;
             positioned_line.line_index = placed.len();
-            curr_y += positioned_line.height;
+            curr_y += before + positioned_line.height;
             placed.push(positioned_line);
             idx += 1;
         }
@@ -277,7 +307,7 @@ impl DynamicFootnotePaginator {
                         if placed.len() > rollback {
                             placed.truncate(placed.len() - rollback);
                             idx -= rollback;
-                            curr_y = placed.iter().map(|l| l.height).sum();
+                            curr_y = Self::stacked_height(&placed, gap);
                         }
                     }
                     // 2. Check widow control (fewer than widow_control lines remaining)
@@ -286,13 +316,13 @@ impl DynamicFootnotePaginator {
                         if p_placed_count >= orphan_min + needed_for_widow {
                             placed.truncate(placed.len() - needed_for_widow);
                             idx -= needed_for_widow;
-                            curr_y = placed.iter().map(|l| l.height).sum();
+                            curr_y = Self::stacked_height(&placed, gap);
                         } else {
                             let rollback = p_placed_count;
                             if placed.len() > rollback {
                                 placed.truncate(placed.len() - rollback);
                                 idx -= rollback;
-                                curr_y = placed.iter().map(|l| l.height).sum();
+                                curr_y = Self::stacked_height(&placed, gap);
                             }
                         }
                     }
@@ -512,5 +542,23 @@ mod tests {
         assert_eq!(slice.placed_lines[1].x_offset, 210.0);
         assert_eq!(slice.placed_lines[2].x_offset, 0.0);
         assert_eq!(slice.placed_lines[3].x_offset, 0.0);
+    }
+
+    #[test]
+    fn space_between_footnotes() {
+        // Two footnotes of two lines each, 10pt lines, 4pt between them.
+        let (a, b) = (tok_core::id::NodeId::new(), tok_core::id::NodeId::new());
+        let lines: Vec<LineBox> = (0..4)
+            .map(|i| LineBox { paragraph_id: Some(if i < 2 { a } else { b }), ..make_fn_line(i, 10.0) })
+            .collect();
+        let config = FootnotePaginatorConfig { para_gap_pt: 4.0, min_band_height_pt: 0.0, ..Default::default() };
+        assert_eq!(DynamicFootnotePaginator::calculate_target_height(&lines, 600.0, &config), Some(44.0));
+        let slice = DynamicFootnotePaginator::slice_for_allocated_band(&lines, 44.0, &config);
+        let ys: Vec<f32> = slice.placed_lines.iter().map(|l| l.baseline_y).collect();
+        assert_eq!(ys, vec![10.0, 20.0, 34.0, 44.0]);
+        assert_eq!(slice.actual_height_pt, 44.0);
+        // Without room for the gap, the second footnote waits for the next page.
+        let short = DynamicFootnotePaginator::slice_for_allocated_band(&lines, 40.0, &config);
+        assert_eq!(short.lines_consumed, 2);
     }
 }
