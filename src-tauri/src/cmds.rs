@@ -3217,6 +3217,11 @@ mod library_page_tests {
         let page = lay.pages.iter().filter(|p| !p.is_blank).nth(first).expect("cover page");
         let fr = page.ornaments.iter().find(|o| o.ornament_id == "libframe").expect("the gate").rect;
         assert!(page.ornaments[0].asset_path.as_deref().is_some_and(|a| a.starts_with("libframe/ornaments/g.svg/")));
+        // Over the whole page, a little in from its edges (not in the margins).
+        let (pw, ph) = (page.dimensions.width, page.dimensions.height);
+        let safe = crate::design::mm_to_pt(6.0);
+        assert!((fr.x - safe).abs() < 0.5 && (fr.y - safe).abs() < 0.5, "from near the corner: {fr:?}");
+        assert!((fr.width - (pw - 2.0 * safe)).abs() < 0.5 && (fr.height - (ph - 2.0 * safe)).abs() < 0.5, "to near the other edges: {fr:?}");
         let k = fr.width.min(fr.height);
         let (top, bottom) = (fr.y + 0.34 * k, fr.y + fr.height - 0.24 * k);
         let mut n = 0;
