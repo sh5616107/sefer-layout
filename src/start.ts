@@ -141,12 +141,13 @@ export async function openBook(path: string | undefined) {
   }
 }
 
-const KINDS: [string, string][] = [
-  ["kuntres", "קונטרס"],
-  ["shut", "שו״ת"],
-  ["iyun", "ספר עיון"],
-  ["perush", "פירוש"],
-  ["other", "אחר"],
+/** The starting designs (design.rs presets): key, name, what sets it apart.
+ *  The page size is chosen apart, so only the look of the text is told here. */
+const KINDS: [string, string, string][] = [
+  ["iyun", "ספר עיון", "טור אחד, הערות בתחתית העמוד"],
+  ["shut", "שו״ת", "כותרות לימין, אות פתיחה גדולה"],
+  ["perush", "פירוש", "שני טורים, גופן קטן"],
+  ["kuntres", "קונטרס", "צפוף, גופן קטן, פרקים ברצף"],
 ];
 /** The ready-made page sizes, as in the design panel: key, name, mm. */
 const SIZES: [string, string, number, number][] = [
@@ -181,7 +182,7 @@ export function newBookWizard(wordFirst = false, dropped: string[] = []) {
   };
   const title = h("input", { class: "field", placeholder: "שם הספר", "aria-label": "שם הספר" }) as HTMLInputElement;
   const author = h("input", { class: "field", placeholder: "שם המחבר", "aria-label": "שם המחבר" }) as HTMLInputElement;
-  const kindBox = h("div", { class: "seg wide wiz-kinds", role: "group", "aria-label": "סוג הספר" });
+  const kindBox = h("div", { class: "kind-opts", role: "group", "aria-label": "סגנון העימוד" });
   const sizeBox = h("div", { class: "size-tiles", role: "group", "aria-label": "גודל העמוד" });
   const custom = h("div", { class: "custom-size", hidden: true });
   const wIn = h("input", { class: "field num", type: "number", value: "170", min: "60", "aria-label": "רוחב במ״מ" }) as HTMLInputElement;
@@ -235,8 +236,10 @@ export function newBookWizard(wordFirst = false, dropped: string[] = []) {
     );
   const drawChips = () => {
     kindBox.replaceChildren(
-      ...KINDS.map(([k, n]) =>
-        h("button", { class: st.kind === k ? "on" : "", "aria-pressed": String(st.kind === k), text: n, onclick: () => { st.kind = k; drawChips(); refreshPreview(); } }),
+      ...KINDS.map(([k, n, sub]) =>
+        h("button", { class: "src-opt kind-opt" + (st.kind === k ? " on" : ""), "aria-pressed": String(st.kind === k), onclick: () => { st.kind = k; drawChips(); refreshPreview(); } },
+          h("span", { class: "src-txt" }, h("span", { class: "strong", text: n }), h("span", { class: "muted small", text: sub })),
+        ),
       ),
     );
     const tile = (k: string, n: string, vis: HTMLElement, tipText: string) =>
@@ -521,7 +524,10 @@ export function newBookWizard(wordFirst = false, dropped: string[] = []) {
         "div",
         { class: "wiz-form" },
         h("div", { class: "wiz-two" }, field("שם הספר", title), field("שם המחבר", author)),
-        section("סוג הספר", kindBox),
+        h("section", { class: "wiz-sec" },
+          h("div", { class: "lbl row tight" }, "סגנון העימוד",
+            tip("כל סגנון הוא נקודת התחלה: גופן, גודל אות, מרווחים, טורים וכותרות. התצוגה המקדימה מתעדכנת מיד, ואפשר לשנות כל פרט גם אחר כך בפאנל העיצוב.")),
+          kindBox),
         section("גודל העמוד", sizeBox, custom),
         section("מקור הטקסט", srcBox, srcBody),
       ),
