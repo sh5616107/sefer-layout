@@ -1053,6 +1053,7 @@ fn layout_once(
     settle_drop_caps(&mut pages, usize::from(meta.design.dropcap_lines.clamp(2, 5)));
     let raw_gap: Vec<f32> = pages.iter().map(column_gap).collect();
     balance_columns(&mut pages, &meta.page_fill);
+    fill_to_notes(&mut pages, crate::book::engine_config_for(&meta.design).footnote_gap_pt);
     crate::pagetpl::add_frames(&mut pages, &page_part, meta, engine);
 
     let page_first_par: Vec<Option<String>> = pages
@@ -1665,6 +1666,128 @@ fn balance_columns(pages: &mut [PageLayoutBox], fill: &[String]) {
                 bottom_delta_pt: Some(residual),
                 waiver: None,
             });
+        }
+    }
+}
+
+/// Most a space between paragraphs may open to bring the text down to the
+/// footnotes, and the space between lines, per line.
+const NOTES_PARA_MAX: f32 = 8.0;
+const NOTES_LINE_MAX: f32 = 1.0;
+/// Room above the footnotes of more than this many lines is where the text
+/// ends, and is left as it is.
+const NOTES_FILL_LINES: f32 = 3.0;
+
+/// The engine sets the footnotes at the foot of the page and the text from
+/// the top, in whole lines; a line that refers to a footnote brings at least
+/// two of its lines along. So above the footnotes there is often more room
+/// than the gap the user set (10 to 40pt), and a change of a few points to
+/// that gap does not show. Brings the text of the last band down to exactly
+/// the set gap above the footnotes, by opening the spaces between its
+/// paragraphs a little and then between its lines, each within a cap; what
+/// cannot be absorbed stays above the footnotes. The end of a part (the text
+/// ends on the page) and bands with pictures or ornaments are left as set.
+fn fill_to_notes(pages: &mut [PageLayoutBox], sep: f32) {
+    use std::collections::BTreeMap;
+    for p in pages.iter_mut() {
+        let Some(notes_y) = p.frames.iter().find(|f| f.flow_id == "notes").map(|f| f.rect.y) else { continue };
+        let target = notes_y - sep;
+        // The body's frames, by band (`frame_{page}_b{band}`).
+        let mut bands: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (i, f) in p.frames.iter().enumerate() {
+            if f.lines.is_empty() || f.rect.y >= notes_y {
+                continue;
+            }
+            if let Some(pos) = f.frame_id.find("_col_") {
+                bands.entry(f.frame_id[..pos].to_string()).or_default().push(i);
+            }
+        }
+        let bottom_of = |f: &TextFrameBox| f.lines.last().map_or(f.rect.y, |l| f.rect.y + l.baseline_y);
+        // The band right above the footnotes.
+        let Some((key, idxs)) = bands
+            .into_iter()
+            .max_by(|a, b| {
+                let ba = a.1.iter().map(|&i| bottom_of(&p.frames[i])).fold(f32::MIN, f32::max);
+                let bb = b.1.iter().map(|&i| bottom_of(&p.frames[i])).fold(f32::MIN, f32::max);
+                ba.total_cmp(&bb)
+            })
+        else {
+            continue;
+        };
+        let ends = p
+            .diagnostics
+            .iter()
+            .any(|d| (d.code == tok_typeset::column_flow::COLUMN_CLOSING || d.code == tok_typeset::column_flow::COLUMN_CLOSING_ODD) && d.message == key);
+        if ends {
+            continue;
+        }
+        let top = idxs.iter().map(|&i| p.frames[i].rect.y).fold(f32::MAX, f32::min);
+        let low = idxs.iter().map(|&i| bottom_of(&p.frames[i])).fold(f32::MIN, f32::max);
+        // More than a few lines short is the end of the text (a part set in
+        // one column is not marked as closing), not room the lines left.
+        let line = idxs.iter().flat_map(|&i| p.frames[i].lines.iter().map(|l| l.height)).fold(0.0f32, f32::max);
+        if target - low <= 0.3 || target - low > NOTES_FILL_LINES * line {
+            continue;
+        }
+        let inside = |y: f32, h: f32| y + h > top && y < low;
+        if p.images.iter().any(|im| inside(im.rect.y, im.rect.height)) || p.ornaments.iter().any(|o| inside(o.rect.y, o.rect.height)) {
+            continue;
+        }
+        // Every column comes down to the same line: as far as the one with
+        // the least room to open allows.
+        let gaps_of = |f: &TextFrameBox| -> Vec<usize> { (1..f.lines.len()).filter(|&j| f.lines[j].paragraph_id != f.lines[j - 1].paragraph_id).collect() };
+        let goal = idxs
+            .iter()
+            .map(|&i| {
+                let f = &p.frames[i];
+                let room = gaps_of(f).len() as f32 * NOTES_PARA_MAX + f.lines.len().saturating_sub(1) as f32 * NOTES_LINE_MAX;
+                bottom_of(f) + room
+            })
+            .fold(target, f32::min);
+        if goal - low <= 0.3 {
+            continue;
+        }
+        for &i in &idxs {
+            let f = &mut p.frames[i];
+            let delta = goal - bottom_of(f);
+            if delta <= 0.01 {
+                continue;
+            }
+            let n = f.lines.len();
+            let gaps = gaps_of(f);
+            // Spread evenly, a paragraph gap taking three times what a line
+            // takes; what one kind cannot take within its cap goes to the other.
+            let lines_n = n.saturating_sub(1) as f32;
+            let gaps_n = gaps.len() as f32;
+            let unit = delta / (lines_n + 3.0 * gaps_n).max(1.0);
+            let mut per_line = unit.min(NOTES_LINE_MAX);
+            let mut per_gap = (3.0 * unit).min(NOTES_PARA_MAX);
+            let left = delta - per_line * lines_n - per_gap * gaps_n;
+            if left > 0.01 && gaps_n > 0.0 {
+                per_gap = (per_gap + left / gaps_n).min(NOTES_PARA_MAX);
+            }
+            let left = delta - per_line * lines_n - per_gap * gaps_n;
+            if left > 0.01 && lines_n > 0.0 {
+                per_line = (per_line + left / lines_n).min(NOTES_LINE_MAX);
+            }
+            let mut extra = vec![per_line; n];
+            extra[0] = 0.0;
+            for &j in &gaps {
+                extra[j] += per_gap;
+            }
+            let mut cum = 0.0;
+            for (j, l) in f.lines.iter_mut().enumerate() {
+                cum += extra[j];
+                l.baseline_y += cum;
+            }
+            f.rect.height = f.rect.height.max(bottom_of(f) - f.rect.y);
+        }
+        // The rules between the columns reach down with them.
+        let new_low = idxs.iter().map(|&i| bottom_of(&p.frames[i])).fold(f32::MIN, f32::max);
+        for r in p.column_rules.iter_mut() {
+            if (r.0 - r.2).abs() < 0.01 && (r.1 - top).abs() < 1.0 && r.3 < new_low {
+                r.3 = new_low;
+            }
         }
     }
 }
@@ -3717,5 +3840,69 @@ mod overlay_tests {
         let parts: Vec<(usize, usize, Option<bool>, Option<u16>)> =
             out.iter().map(|s| (s.start, s.end, s.format.underline, s.format.font_weight)).collect();
         assert_eq!(parts, vec![(0, 2, None, Some(700)), (2, 4, Some(true), Some(700)), (4, 6, None, Some(700))]);
+    }
+}
+
+#[cfg(test)]
+mod fill_notes_tests {
+    use super::fill_to_notes;
+    use tok_core::id::NodeId;
+    use tok_typeset::geometry::{LineBox, PageLayoutBox, PhysicalRect, TextFrameBox};
+
+    /// A column of `n` lines 16pt apart, a new paragraph every `per` lines.
+    fn column(id: &str, n: usize, per: usize) -> TextFrameBox {
+        let mut pid = NodeId::new();
+        let lines = (0..n)
+            .map(|i| {
+                if i > 0 && i % per == 0 {
+                    pid = NodeId::new();
+                }
+                LineBox { line_index: i, paragraph_id: Some(pid.clone()), baseline_y: 16.0 * (i + 1) as f32, height: 16.0, ..Default::default() }
+            })
+            .collect();
+        TextFrameBox { frame_id: id.into(), flow_id: "main".into(), rect: PhysicalRect::new(50.0, 50.0, 150.0, 16.0 * n as f32), lines }
+    }
+
+    fn page(cols: Vec<TextFrameBox>, notes_y: f32) -> PageLayoutBox {
+        let mut frames = cols;
+        frames.push(TextFrameBox {
+            frame_id: "frame_1_footnote_notes".into(),
+            flow_id: "notes".into(),
+            rect: PhysicalRect::new(50.0, notes_y, 300.0, 40.0),
+            lines: vec![LineBox { baseline_y: 10.0, height: 10.0, ..Default::default() }],
+        });
+        PageLayoutBox::new(0, "א".into(), PhysicalRect::new(0.0, 0.0, 400.0, 600.0), frames, None)
+    }
+
+    fn bottom(f: &TextFrameBox) -> f32 {
+        f.rect.y + f.lines.last().unwrap().baseline_y
+    }
+
+    #[test]
+    fn text_comes_down_to_the_set_gap() {
+        // 20 lines end at 370; the notes start at 400 with a 9pt gap: 21pt to fill.
+        let mut pages = vec![page(vec![column("frame_1_b0_col_0", 20, 5), column("frame_1_b0_col_1", 20, 4)], 400.0)];
+        fill_to_notes(&mut pages, 9.0);
+        for f in &pages[0].frames[..2] {
+            assert!((bottom(f) - 391.0).abs() < 0.01, "{}", bottom(f));
+        }
+    }
+
+    #[test]
+    fn columns_stay_even_within_the_caps() {
+        // 40pt to fill: one column has no paragraph gap, so it can take only
+        // 19 x 1pt; both stop there.
+        let mut pages = vec![page(vec![column("frame_1_b0_col_0", 20, 100), column("frame_1_b0_col_1", 20, 4)], 419.0)];
+        fill_to_notes(&mut pages, 9.0);
+        let (a, b) = (bottom(&pages[0].frames[0]), bottom(&pages[0].frames[1]));
+        assert!((a - b).abs() < 0.01 && (a - 389.0).abs() < 0.01, "{a} {b}");
+    }
+
+    #[test]
+    fn end_of_text_is_left() {
+        // Far more than three lines above the notes: the text ends here.
+        let mut pages = vec![page(vec![column("frame_1_b0_col_0", 10, 5)], 400.0)];
+        fill_to_notes(&mut pages, 9.0);
+        assert!((bottom(&pages[0].frames[0]) - 210.0).abs() < 0.01);
     }
 }
