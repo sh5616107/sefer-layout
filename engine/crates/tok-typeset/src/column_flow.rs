@@ -1296,6 +1296,54 @@ impl ContinuousColumnPaginator {
             .collect()
     }
 
+    /// The end (exclusive) of the group of headings starting at `at`: the
+    /// headings kept with the next paragraph, one after the other, and the
+    /// first lines of the paragraph they introduce (its orphan lines, at
+    /// least one). Such a group is never cut between pages.
+    fn heading_group_end(items: &[ColumnLineItem], at: usize) -> usize {
+        let mut end = at;
+        while end < items.len() && items[end].keep_with_next {
+            end += 1;
+        }
+        if end < items.len() {
+            let first = &items[end];
+            let need = first.orphan_lines.min(first.para_line_count).max(1);
+            let mut taken = 0;
+            while end < items.len() && items[end].para_idx == first.para_idx && taken < need {
+                end += 1;
+                taken += 1;
+            }
+        }
+        end
+    }
+
+    /// The height the group of headings at `at` (see `heading_group_end`)
+    /// takes stacked in one column, with the space above it.
+    fn heading_group_height(items: &[ColumnLineItem], at: usize) -> f32 {
+        let end = Self::heading_group_end(items, at);
+        let mut h = Mpt::ZERO;
+        for (i, it) in items[at..end].iter().enumerate() {
+            if i > 0 || at > 0 {
+                h += it.advance_before_mpt;
+            }
+            if i == 0 && at > 0 {
+                h += items[at - 1].advance_after_mpt;
+            }
+            h += it.base_height_mpt;
+            if at + i + 1 < end {
+                h += it.advance_after_mpt;
+            }
+        }
+        h.to_pt()
+    }
+
+    /// Whether a group of headings starts at `at`: a heading's first line
+    /// that is not itself the continuation of a group above it.
+    fn starts_heading_group(items: &[ColumnLineItem], at: usize) -> bool {
+        let it = &items[at];
+        it.keep_with_next && it.line_idx_in_para == 0 && (at == 0 || !items[at - 1].keep_with_next)
+    }
+
     /// Places body lines from `start` on one page with `main_budget_h` of height.
     #[allow(clippy::too_many_arguments)]
     fn build_body(
@@ -1338,6 +1386,15 @@ impl ContinuousColumnPaginator {
             if avail_h < items[cursor].line.height && placed_any_on_page {
                 break;
             }
+            // A group of headings (for example a siman, its subject and a
+            // sub-heading) moves to the next page whole, with the first lines
+            // of its text, when it does not fit under what is already here.
+            if placed_any_on_page
+                && Self::starts_heading_group(items, cursor)
+                && y_cursor + Self::heading_group_height(items, cursor) > page_bottom_y + 0.5
+            {
+                break;
+            }
 
             let is_span_all =
                 items[cursor].column_span == ColumnSpanMode::SpanAllColumns || col_count == 1;
@@ -1364,12 +1421,30 @@ impl ContinuousColumnPaginator {
                 }
                 let slice = &items[cursor..run_end];
                 let prefix = PrefixMetrics::new(slice);
-                let take = Self::greedy_page_capacity(
+                let mut take = Self::greedy_page_capacity(
                     slice,
                     &prefix,
                     1,
                     Mpt::from_pt(avail_h.max(items[cursor].line.height)),
                 );
+                // A group of headings at the end of the band, after other
+                // lines, goes to the next page when the group does not fit
+                // under them.
+                if take == slice.len() && run_end < items.len() {
+                    let mut g = run_end;
+                    while g > cursor && items[g - 1].keep_with_next {
+                        g -= 1;
+                    }
+                    while g < run_end && items[g].line_idx_in_para != 0 {
+                        g += 1;
+                    }
+                    if g > cursor && g < run_end {
+                        let above = prefix.range_height(0, g - cursor).to_pt();
+                        if y_cursor + above + Self::heading_group_height(items, g) > page_bottom_y + 0.5 {
+                            take = g - cursor;
+                        }
+                    }
+                }
                 let full_band_rect = PhysicalRect::new(area.x, y_cursor, area.width, avail_h);
                 let outcome = ColumnBalanceSolver::solve_and_build(
                     &slice[..take],
@@ -1747,6 +1822,64 @@ mod tests {
             alignment: TextAlignment::Right,
             image: None,
             ornament: None,
+        }
+    }
+
+
+    #[test]
+    fn a_group_of_headings_is_never_cut_between_pages() {
+        // A siman, its subject and a sub-heading, at every height near the
+        // bottom of the page, with every mix of headings across the columns:
+        // the headings and the first lines of their text share one page.
+        let area = PhysicalRect::new(40.0, 40.0, 340.0, 200.0);
+        let span_mixes = [[true, true, false], [false, false, false], [true, false, false], [true, true, true]];
+        for filler in 16..30 {
+            for cols in [1u8, 2] {
+                for span_above in [false, true] {
+                    for spans in span_mixes {
+                        let mut above = make_para(0, filler, 14.0);
+                        if span_above {
+                            above = make_para(0, filler / 2, 14.0);
+                            above.column_span = ColumnSpanMode::SpanAllColumns;
+                        }
+                        let mut paras = vec![above];
+                        for (i, span) in spans.iter().enumerate() {
+                            let mut h = make_para(1 + i, 1, 20.0);
+                            h.keep_with_next = true;
+                            h.space_before_pt = 6.0;
+                            if *span {
+                                h.column_span = ColumnSpanMode::SpanAllColumns;
+                            }
+                            paras.push(h);
+                        }
+                        paras.push(make_para(4, 12, 14.0));
+                        let cfg = ColumnFlowConfig {
+                            column_count: cols,
+                            column_gutter_pt: 16.0,
+                            column_distribution: ColumnDistributionMode::Balanced,
+                            ..Default::default()
+                        };
+                        let pages = ContinuousColumnPaginator::paginate_section(&paras, &[], &cfg, |_| area);
+                        let page_of = |id: Option<NodeId>| {
+                            pages
+                                .iter()
+                                .position(|pg| pg.frames.iter().any(|f| f.lines.iter().any(|l| l.paragraph_id == id)))
+                                .unwrap()
+                        };
+                        let first = page_of(paras[1].paragraph_id);
+                        for p in &paras[2..] {
+                            assert_eq!(page_of(p.paragraph_id), first, "filler {filler}, {cols} cols, spans {spans:?}, span above {span_above}");
+                        }
+                        let text_lines = pages[first]
+                            .frames
+                            .iter()
+                            .flat_map(|f| f.lines.iter())
+                            .filter(|l| l.paragraph_id == paras[4].paragraph_id)
+                            .count();
+                        assert!(text_lines >= 2, "filler {filler}, {cols} cols, spans {spans:?}: {text_lines} text lines under the headings");
+                    }
+                }
+            }
         }
     }
 
