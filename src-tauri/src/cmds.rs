@@ -1119,6 +1119,9 @@ pub fn set_paragraph_style(
             if let Some(sec) = root.sections.iter_mut().find(|s| s.id.to_string() == part_id) {
                 if let Some(f) = sec.main_flow_mut() {
                     for p in f.paragraphs.iter_mut().filter(|p| ids.contains(&p.id.to_string())) {
+                        if heading_depth(&style).is_some() && heading_depth(&p.style_id).is_none() {
+                            clear_manual_format(p);
+                        }
                         p.style_id = style.clone();
                         p.heading_level = heading_level_of_style(&style);
                     }
@@ -1129,6 +1132,20 @@ pub fn set_paragraph_style(
     })?;
     schedule(&app, &st.0);
     Ok(())
+}
+
+/// Drops the bold, italic and underline typed into a paragraph that becomes
+/// a heading: a heading looks as its style says. Footnote references and
+/// marked sources stay.
+fn clear_manual_format(p: &mut ParagraphNode) {
+    let n = p.text.chars().count();
+    let kept = p
+        .spans
+        .iter()
+        .filter(|s| s.format.character_style_id.is_some())
+        .map(|s| TextSpan::new(s.start, s.end, CharacterFormat { character_style_id: s.format.character_style_id.clone(), ..Default::default() }))
+        .collect();
+    p.spans = tok_core::spans::normalize_spans(kept, n);
 }
 
 /// Gives every paragraph of style `from` the style `to` (None: back to the
@@ -4669,5 +4686,24 @@ mod find_tests {
         assert_eq!(all[1].note_id.as_deref(), Some(nid.as_str()));
         assert_eq!(all[1].par_id, pid, "a note's match points at the paragraph of its reference");
         assert_eq!(all[1].context, "שלום בהערה");
+    }
+}
+
+#[cfg(test)]
+mod restyle_tests {
+    use super::*;
+
+    /// A body paragraph made a heading loses its bold and italic, and keeps
+    /// its footnote reference.
+    #[test]
+    fn new_heading_drops_manual_format() {
+        let mut p = ParagraphNode::new(next_index(None, None), "body", "סימן א בדין ברכת הפירות");
+        let bold = CharacterFormat { font_weight: Some(700), italic: Some(true), ..Default::default() };
+        let note = CharacterFormat { character_style_id: Some("fn:x".into()), ..Default::default() };
+        p.spans = vec![TextSpan::new(0, 6, bold), TextSpan::new(10, 11, note)];
+        clear_manual_format(&mut p);
+        assert_eq!(p.spans.len(), 1);
+        assert_eq!(p.spans[0].format.character_style_id.as_deref(), Some("fn:x"));
+        assert_eq!(p.spans[0].format.font_weight, None);
     }
 }

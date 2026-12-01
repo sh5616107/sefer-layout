@@ -60,6 +60,9 @@ export function renderText(el: HTMLElement, text: string, spans: Span[]) {
   if (!cs.length || cs[cs.length - 1] === LINE_BREAK) el.append(document.createElement("br"));
 }
 
+/** A heading style: "h1" to "h4", or the user's own ("h2-…"). */
+const isHeading = (style: string) => /^h[1-4](-|$)/.test(style);
+
 interface Flags { bold: boolean; italic: boolean; underline: boolean; cs: string | null }
 
 /** The text and character formats of an editable block. A <br> is a line
@@ -1382,6 +1385,15 @@ export class Editor {
   async setStyle(blk: HTMLElement, style: string) {
     await this.flushAll();
     await mutate(call("set_paragraph_style", { partId: this.partId, ids: [blk.dataset.id], style }));
+    if (isHeading(style) && !isHeading(blk.dataset.style ?? "")) {
+      // As the book does: a new heading loses the bold, italic and underline
+      // typed into it, and keeps its footnote references and sources.
+      const el = blk.querySelector(".blk-text") as HTMLElement | null;
+      if (el) {
+        const { text, spans } = readText(el);
+        renderText(el, text, spans.filter((s) => s.cstyle).map((s) => ({ ...s, bold: false, italic: false, underline: false })));
+      }
+    }
     blk.className = `blk cur s-${style}`;
     blk.dataset.style = style;
     (blk.querySelector(".blk-style") as HTMLElement).textContent = this.styleName(style);
