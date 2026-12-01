@@ -1052,8 +1052,9 @@ fn layout_once(
     add_note_rules(&mut pages, &doc, meta, engine);
     settle_drop_caps(&mut pages, usize::from(meta.design.dropcap_lines.clamp(2, 5)));
     let raw_gap: Vec<f32> = pages.iter().map(column_gap).collect();
-    balance_columns(&mut pages, &meta.page_fill);
-    fill_to_notes(&mut pages, crate::book::engine_config_for(&meta.design).footnote_gap_pt);
+    let heads = heading_pars(&doc);
+    balance_columns(&mut pages, &meta.page_fill, &heads);
+    fill_to_notes(&mut pages, crate::book::engine_config_for(&meta.design).footnote_gap_pt, &heads);
     crate::pagetpl::add_frames(&mut pages, &page_part, meta, engine);
 
     let page_first_par: Vec<Option<String>> = pages
@@ -1574,7 +1575,26 @@ fn column_gap(p: &PageLayoutBox) -> f32 {
         .fold(0.0, f32::max)
 }
 
-fn balance_columns(pages: &mut [PageLayoutBox], fill: &[String]) {
+/// The paragraphs set as headings: the space around them is what the user
+/// set, and spreading a page never opens it.
+fn heading_pars(doc: &DocumentRoot) -> HashSet<NodeId> {
+    doc.sections
+        .iter()
+        .flat_map(|s| s.flows.iter())
+        .flat_map(|f| f.paragraphs.iter())
+        .filter(|p| crate::book::heading_depth(&p.style_id).is_some())
+        .map(|p| p.id)
+        .collect()
+}
+
+/// Where a column's paragraphs meet (the index of the line after each
+/// gap), leaving out the gaps above and below a heading.
+fn body_gaps(lines: &[tok_typeset::geometry::LineBox], heads: &HashSet<NodeId>) -> Vec<usize> {
+    let head = |j: usize| lines[j].paragraph_id.is_some_and(|id| heads.contains(&id));
+    (1..lines.len()).filter(|&j| lines[j].paragraph_id != lines[j - 1].paragraph_id && !head(j) && !head(j - 1)).collect()
+}
+
+fn balance_columns(pages: &mut [PageLayoutBox], fill: &[String], heads: &HashSet<NodeId>) {
     use std::collections::BTreeMap;
     let bottom_of = |f: &TextFrameBox| f.lines.last().map(|l| f.rect.y + l.baseline_y);
     for p in pages.iter_mut() {
@@ -1628,7 +1648,12 @@ fn balance_columns(pages: &mut [PageLayoutBox], fill: &[String]) {
                 let n = lines.len();
                 let mut extra = vec![0.0f32; n];
                 let mut left = delta;
-                let para_gaps: Vec<usize> = (1..n).filter(|&j| lines[j].paragraph_id != lines[j - 1].paragraph_id).collect();
+                // Between body paragraphs; only a column with no such gap
+                // opens the space around a heading, to come out even.
+                let mut para_gaps = body_gaps(lines, heads);
+                if para_gaps.is_empty() {
+                    para_gaps = (1..n).filter(|&j| lines[j].paragraph_id != lines[j - 1].paragraph_id).collect();
+                }
                 if !para_gaps.is_empty() {
                     let per = (left / para_gaps.len() as f32).min(para_gap_cap);
                     for &j in &para_gaps {
@@ -1687,7 +1712,7 @@ const NOTES_FILL_LINES: f32 = 3.0;
 /// paragraphs a little and then between its lines, each within a cap; what
 /// cannot be absorbed stays above the footnotes. The end of a part (the text
 /// ends on the page) and bands with pictures or ornaments are left as set.
-fn fill_to_notes(pages: &mut [PageLayoutBox], sep: f32) {
+fn fill_to_notes(pages: &mut [PageLayoutBox], sep: f32, heads: &HashSet<NodeId>) {
     use std::collections::BTreeMap;
     for p in pages.iter_mut() {
         let Some(notes_y) = p.frames.iter().find(|f| f.flow_id == "notes").map(|f| f.rect.y) else { continue };
@@ -1735,7 +1760,7 @@ fn fill_to_notes(pages: &mut [PageLayoutBox], sep: f32) {
         }
         // Every column comes down to the same line: as far as the one with
         // the least room to open allows.
-        let gaps_of = |f: &TextFrameBox| -> Vec<usize> { (1..f.lines.len()).filter(|&j| f.lines[j].paragraph_id != f.lines[j - 1].paragraph_id).collect() };
+        let gaps_of = |f: &TextFrameBox| body_gaps(&f.lines, heads);
         let goal = idxs
             .iter()
             .map(|&i| {
@@ -3882,7 +3907,7 @@ mod fill_notes_tests {
     fn text_comes_down_to_the_set_gap() {
         // 20 lines end at 370; the notes start at 400 with a 9pt gap: 21pt to fill.
         let mut pages = vec![page(vec![column("frame_1_b0_col_0", 20, 5), column("frame_1_b0_col_1", 20, 4)], 400.0)];
-        fill_to_notes(&mut pages, 9.0);
+        fill_to_notes(&mut pages, 9.0, &Default::default());
         for f in &pages[0].frames[..2] {
             assert!((bottom(f) - 391.0).abs() < 0.01, "{}", bottom(f));
         }
@@ -3893,7 +3918,7 @@ mod fill_notes_tests {
         // 40pt to fill: one column has no paragraph gap, so it can take only
         // 19 x 1pt; both stop there.
         let mut pages = vec![page(vec![column("frame_1_b0_col_0", 20, 100), column("frame_1_b0_col_1", 20, 4)], 419.0)];
-        fill_to_notes(&mut pages, 9.0);
+        fill_to_notes(&mut pages, 9.0, &Default::default());
         let (a, b) = (bottom(&pages[0].frames[0]), bottom(&pages[0].frames[1]));
         assert!((a - b).abs() < 0.01 && (a - 389.0).abs() < 0.01, "{a} {b}");
     }
@@ -3902,7 +3927,7 @@ mod fill_notes_tests {
     fn end_of_text_is_left() {
         // Far more than three lines above the notes: the text ends here.
         let mut pages = vec![page(vec![column("frame_1_b0_col_0", 10, 5)], 400.0)];
-        fill_to_notes(&mut pages, 9.0);
+        fill_to_notes(&mut pages, 9.0, &Default::default());
         assert!((bottom(&pages[0].frames[0]) - 210.0).abs() < 0.01);
     }
 }
