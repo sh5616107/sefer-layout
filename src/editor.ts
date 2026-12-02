@@ -1175,17 +1175,30 @@ export class Editor {
     this.showWidths();
   }
 
-  /** Gives the cells of each table with widths from Word their widths. */
+  /** Shows each table's settings in its cells: the widths from Word, the
+   * alignment of its columns, and its header row in bold. */
   private showWidths() {
-    let widths: number[] = [];
+    let meta: TableMeta | undefined;
+    let first = true;
     for (const b of this.blocks()) {
       if (!b.dataset.row) {
-        widths = [];
+        meta = undefined;
+        first = true;
         continue;
       }
-      if (b.dataset.tstart) widths = this.tableMeta(b)?.widths ?? [];
+      if (b.dataset.tstart) {
+        meta = this.tableMeta(b);
+        first = true;
+      }
+      const widths = meta?.widths ?? [];
       const cells = cellsOf(b.querySelector(".blk-text") as HTMLElement);
-      cells.forEach((c, i) => (c.style.flexGrow = widths.length === cells.length ? String(widths[i] * 100) : ""));
+      cells.forEach((c, i) => {
+        c.style.flexGrow = widths.length === cells.length ? String(widths[i] * 100) : "";
+        const a = meta?.align?.[i];
+        c.style.textAlign = a === "center" ? "center" : a === "left" ? "left" : "";
+      });
+      b.classList.toggle("thead", first && !!meta?.header);
+      first = false;
     }
   }
 
@@ -1469,7 +1482,7 @@ export class Editor {
           style: p.style,
           ...(p.page_break ? { pageBreak: "1" } : {}),
           ...(row ? { row: "1" } : {}),
-          ...(row && p.table ? { tstart: "1", widths: JSON.stringify(p.table.widths ?? []) } : {}),
+          ...(row && p.table ? { tstart: "1", table: JSON.stringify(p.table) } : {}),
         },
       },
       chip,
@@ -1489,7 +1502,10 @@ export class Editor {
       blk.classList.add("cur");
       // The table's tools show under its last row.
       this.el.querySelectorAll(".blk.tlast").forEach((b) => b.classList.remove("tlast"));
-      if (row) this.tableRows(blk).slice(-1)[0]?.classList.add("tlast");
+      if (row) {
+        this.tableRows(blk).slice(-1)[0]?.classList.add("tlast");
+        this.syncRowTools(blk);
+      }
       this.caretTimer();
     });
     text.addEventListener("focusout", () => void this.flushAll());
@@ -1529,7 +1545,60 @@ export class Editor {
       tool("מחק שורה", "מחיקת השורה הזו", (b) => this.deleteRow(b), "tool danger"),
       tool("מחק עמודה", "מחיקת העמודה שבה הסמן מכל השורות", (b, c) => this.deleteColumn(b, c), "tool danger"),
       tool("מחק טבלה", "מחיקת כל הטבלה", (b) => this.deleteTable(b), "tool danger"),
+      h("span", { class: "row-break" }),
+      h("span", { class: "muted small", text: "קווים:" }),
+      ...([["", "הכול", "קווים סביב כל תא"], ["rows", "רק לרוחב", "קווים רק בין השורות, מעל הטבלה ומתחתיה"], ["none", "בלי", "טבלה בלי קווים"]] as const).map(([v, t, tip]) => {
+        const b = tool(t, tip, (r) => this.setTable(r, { rules: v }, "קווי טבלה"));
+        b.dataset.rules = v;
+        return b;
+      }),
+      h("span", { class: "sep" }),
+      (() => {
+        const b = tool("שורת כותרת", "השורה הראשונה מודגשת, וחוזרת בראש כל עמוד שהטבלה ממשיכה אליו", async (r) => {
+          const first = this.tableRows(r)[0];
+          await this.setTable(r, { header: !this.tableMeta(first)?.header }, "שורת כותרת");
+        });
+        b.dataset.head = "1";
+        return b;
+      })(),
+      h("span", { class: "sep" }),
+      h("span", { class: "muted small", text: "יישור העמודה:" }),
+      ...([["", "ימין"], ["center", "מרכז"], ["left", "שמאל"]] as const).map(([v, t]) => {
+        const b = tool(t, `יישור העמודה שבה הסמן ל${t}`, (r, c) => this.setColumnAlign(r, c, v));
+        b.dataset.align = v;
+        return b;
+      }),
     );
+  }
+
+  /** Marks the tools under a table by its settings and the column of the caret. */
+  private syncRowTools(blk: HTMLElement) {
+    const rows = this.tableRows(blk);
+    const bar = rows[rows.length - 1]?.querySelector<HTMLElement>(".blk-row-tools");
+    if (!bar) return;
+    const m = this.tableMeta(rows[0]);
+    const c = this.cellIndex(blk);
+    bar.querySelectorAll<HTMLElement>("[data-rules]").forEach((b) => b.classList.toggle("on", (m?.rules ?? "") === b.dataset.rules));
+    bar.querySelector<HTMLElement>("[data-head]")?.classList.toggle("on", !!m?.header);
+    bar.querySelectorAll<HTMLElement>("[data-align]").forEach((b) => b.classList.toggle("on", (m?.align?.[c] ?? "") === b.dataset.align));
+  }
+
+  /** Changes the settings of the table that `blk` is in, as one step to undo. */
+  private async setTable(blk: HTMLElement, patch: Partial<TableMeta>, label: string, focus = this.cellIndex(blk)) {
+    if (this.readonlyNote()) return;
+    await this.flushAll();
+    const first = this.tableRows(blk)[0];
+    const meta: TableMeta = { widths: [], ...this.tableMeta(first), ...patch };
+    await mutate(call("replace_paragraphs", { partId: this.partId, remove: [], after: null, new: [{ ...this.toIn(first), table: meta }], label }));
+    await this.reloadAt(blk.dataset.id!, focus);
+  }
+
+  private async setColumnAlign(blk: HTMLElement, c: number, align: string) {
+    const rows = this.tableRows(blk);
+    const n = this.columnsOf(rows);
+    const cur = this.tableMeta(rows[0])?.align ?? [];
+    const next = Array.from({ length: n }, (_, i) => (i === c ? align : cur[i] ?? ""));
+    await this.setTable(blk, { align: next.every((a) => !a) ? [] : next }, "יישור עמודה", c);
   }
 
   /** The cell the caret is in, in the row `blk` (0 when it is not in one). */
@@ -1555,7 +1624,7 @@ export class Editor {
   private tableMeta(first: HTMLElement): TableMeta | undefined {
     if (!first.dataset.tstart) return undefined;
     try {
-      return { widths: JSON.parse(first.dataset.widths ?? "[]") };
+      return { widths: [], ...JSON.parse(first.dataset.table ?? "{}") };
     } catch {
       return { widths: [] };
     }
@@ -1657,7 +1726,9 @@ export class Editor {
       while (cells.length < n) cells.push({ text: "", spans: [] });
       const row = joinRow(edit(cells));
       const w = meta && meta.widths.length === n ? widths(meta.widths) : [];
-      return { ...x, ...row, ...(k === 0 && meta ? { table: { ...meta, widths: w } } : {}) };
+      // The alignment of the columns moves with them as the widths do.
+      const al = meta?.align?.length ? edit(Array.from({ length: n }, (_, i) => ({ text: meta.align![i] ?? "", spans: [] }))).map((c) => c.text) : [];
+      return { ...x, ...row, ...(k === 0 && meta ? { table: { ...meta, widths: w, align: al } } : {}) };
     });
     for (const r of rows) this.dirty.delete(r.dataset.id!);
     await mutate(call("replace_paragraphs", { partId: this.partId, remove: [], after: null, new: items, label }));

@@ -73,6 +73,9 @@ struct RawPara {
     /// The first row of a table: the widths of its columns in Word (any
     /// unit; empty when the file does not give them).
     table_start: Option<Vec<f32>>,
+    /// The first row of a table, marked in Word to repeat at the top of
+    /// every page (`w:tblHeader`).
+    table_header: bool,
 }
 
 impl RawPara {
@@ -128,9 +131,9 @@ pub struct ImpPara {
     pub head: Option<String>,
     /// A picture of the file, in a paragraph of its own (role "image").
     pub image: Option<ImpImage>,
-    /// The first row of a table (role "table"): the widths of its columns
-    /// as parts of the table's (empty: by their text).
-    pub table: Option<Vec<f32>>,
+    /// The first row of a table (role "table"): the table's settings, the
+    /// widths of its columns as parts of the table's (empty: by their text).
+    pub table: Option<crate::table::TableMeta>,
 }
 
 /// A picture brought from the Word file. Its bytes are in `Imported::assets`
@@ -498,7 +501,8 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
             let (name, role, known) = if rp.table_row { (String::new(), crate::table::TABLE.to_string(), true) } else { (name, role, known) };
             let table_widths = rp.table_start.as_ref().map(|g| {
                 let sum: f32 = g.iter().sum();
-                if sum > 0.0 && g.iter().all(|w| *w > 0.0) { g.iter().map(|w| w / sum).collect() } else { Vec::new() }
+                let widths = if sum > 0.0 && g.iter().all(|w| *w > 0.0) { g.iter().map(|w| w / sum).collect() } else { Vec::new() };
+                crate::table::TableMeta { widths, header: rp.table_header, ..Default::default() }
             });
             looks.push(if rp.table_row { None } else { look_of(&rp, &styles) });
             // A style of the user's own that is a heading by its outline level
@@ -1268,6 +1272,11 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
                         cell_has_text = false;
                         cell_span = 1;
                     }
+                    b"w:tblHeader" if tbl_depth == 1 => {
+                        if let Some(rw) = row.as_mut().filter(|r| r.table_start.is_some()) {
+                            rw.table_header = attr(e, b"w:val").is_none_or(|v| v != "0" && v != "false");
+                        }
+                    }
                     b"w:gridSpan" if tbl_depth == 1 => cell_span = attr(e, b"w:val").and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, 63),
                     _ => {}
                 }
@@ -1573,7 +1582,7 @@ pub fn apply_import(
             };
             let node = make_para(p, &style, idx, content_w, &mut notes_prev, &mut notes_acc);
             if let Some(w) = &p.table {
-                meta.tables.insert(node.id.to_string(), crate::table::TableMeta { widths: w.clone() });
+                meta.tables.insert(node.id.to_string(), w.clone());
             }
             flow.paragraphs.push(node);
         }
@@ -1741,7 +1750,7 @@ pub fn insert_into(
         .map(|p| {
             let node = make_para(p, &style_of(p, &head_ids), FractionalIndex::initial(), content_w, &mut notes_prev, &mut notes_acc);
             if let Some(w) = &p.table {
-                meta.tables.insert(node.id.to_string(), crate::table::TableMeta { widths: w.clone() });
+                meta.tables.insert(node.id.to_string(), w.clone());
             }
             node
         })
@@ -2514,7 +2523,7 @@ mod tests {
         let nested = format!("<w:tbl><w:tr>{}{}</w:tr></w:tbl>", tc(&p("פנימי א")), tc(&p("פנימי ב")));
         let wide = r#"<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>רחב</w:t></w:r></w:p></w:tc>"#;
         let body = format!(
-            r#"{}<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/></w:tblGrid><w:tr>{}{}{}</w:tr><w:tr>{}{}{}</w:tr><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl>{}"#,
+            r#"{}<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/></w:tblGrid><w:tr><w:trPr><w:tblHeader/></w:trPr>{}{}{}</w:tr><w:tr>{}{}{}</w:tr><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl>{}"#,
             p("לפני"),
             tc(&bold("שיטה")),
             tc(&bold("מקור")),
@@ -2542,6 +2551,7 @@ mod tests {
         assert!(raws[1..5].iter().all(|r| r.table_row) && !raws[0].table_row && !raws[5].table_row);
         assert_eq!(raws[1].table_start, Some(vec![2000.0, 1000.0, 1000.0]), "the first row carries the widths");
         assert!(raws[2..5].iter().all(|r| r.table_start.is_none()));
+        assert!(raws[1].table_header && !raws[2].table_header, "Word's repeated header row");
         // The footnote stays after its word.
         assert_eq!(raws[2].notes, [("רש״י\u{2028}שורה שנייה\t\tראה".chars().count(), "הערה בתא".to_string())]);
         assert!(report.iter().any(|r| r.text == "טבלה אחת יובאה כטבלה"));
@@ -2662,9 +2672,9 @@ mod tests {
         let page = &lay.pages[rows[0].0];
         for w in rows.windows(2) {
             assert!((w[0].3.rect.y + w[0].3.rect.height - w[1].3.rect.y).abs() < 0.5);
-            assert!(w[1].3.asset_path.as_deref().unwrap().ends_with("/0"), "the row below draws no top rule of its own");
+            assert!(w[1].3.asset_path.as_deref().unwrap().ends_with("/0/all"), "the row below draws no top rule of its own");
         }
-        assert!(rows[0].3.asset_path.as_deref().unwrap().ends_with("/1"));
+        assert!(rows[0].3.asset_path.as_deref().unwrap().ends_with("/1/all"));
         let (top, bottom) = (rows[0].3.rect.y, rows[3].3.rect.y + rows[3].3.rect.height);
         for f in page.frames.iter().filter(|f| f.flow_id != "table") {
             for l in f.lines.iter().filter(|l| !l.glyphs.is_empty()) {
@@ -2710,9 +2720,80 @@ mod tests {
         // The first row on a page draws its top rule.
         for w in rows.windows(2) {
             if w[0].0 != w[1].0 {
-                assert!(w[1].3.asset_path.as_deref().unwrap().ends_with("/1"));
+                assert!(w[1].3.asset_path.as_deref().unwrap().ends_with("/1/all"));
             }
         }
+    }
+
+    /// The settings of the table of a `table_book`.
+    fn set_table(b: &mut crate::book::Book, f: impl FnOnce(&mut crate::table::TableMeta)) {
+        let body = b.root.sections.iter().find(|s| b.part_meta(s).kind == "body").unwrap();
+        let first = body.main_flow().unwrap().paragraphs.iter().find(|p| p.style_id == crate::table::TABLE).unwrap().id.to_string();
+        f(b.meta.tables.entry(first).or_default());
+    }
+
+    /// A table with a header row has it again at the top of every page it
+    /// goes on to, in bold, above the rows and not over them.
+    #[test]
+    fn a_header_row_is_set_again_on_every_page() {
+        let mut b = table_book(40, 1);
+        set_table(&mut b, |t| t.header = true);
+        let lay = b.relayout_now();
+        let body = b.root.sections.iter().find(|s| b.part_meta(s).kind == "body").unwrap();
+        let rows: Vec<String> = body.main_flow().unwrap().paragraphs.iter().filter(|p| p.style_id == crate::table::TABLE).map(|p| p.id.to_string()).collect();
+        let head = rows[0].clone();
+        let pages: Vec<usize> = (0..lay.pages.len()).filter(|&i| lay.pages[i].frames.iter().any(|f| f.flow_id == "table")).collect();
+        assert!(pages.len() >= 3);
+        for &i in &pages {
+            let p = &lay.pages[i];
+            let table: Vec<_> = p.frames.iter().filter(|f| f.flow_id == "table").collect();
+            let top = table.iter().map(|f| f.rect.y).fold(f32::MAX, f32::min);
+            let at_top: Vec<_> = table.iter().filter(|f| (f.rect.y - top).abs() < 0.5).collect();
+            assert!(at_top.iter().all(|f| f.frame_id.starts_with(&format!("tbl_{head}_"))), "page {i} starts with the header");
+            // Bold: its glyphs are of the bold face.
+            let heads: Vec<_> = table.iter().filter(|f| f.frame_id.starts_with(&format!("tbl_{head}_"))).collect();
+            assert_eq!(heads.len(), 3, "once on page {i}");
+            let bottom = heads.iter().map(|f| f.rect.y + f.rect.height).fold(0.0f32, f32::max);
+            for f in table.iter().filter(|f| !f.frame_id.starts_with(&format!("tbl_{head}_"))) {
+                assert!(f.rect.y >= bottom, "a row on page {i} is under the header");
+            }
+        }
+        // Every row is still drawn once.
+        let drawn: std::collections::HashSet<String> = lay.pages.iter().flat_map(|p| p.frames.iter()).filter(|f| f.flow_id == "table").map(|f| f.frame_id.trim_start_matches("tbl_").rsplit_once('_').unwrap().0.to_string()).collect();
+        assert_eq!(drawn.len(), rows.len());
+        assert!(lay.table_heads == lay.table_heads_found, "the layout settled");
+        // The header's text is bold.
+        let p = &lay.pages[pages[1]];
+        let f = p.frames.iter().find(|f| f.frame_id == format!("tbl_{head}_0")).unwrap();
+        let plain = p.frames.iter().find(|f| f.flow_id == "table" && !f.frame_id.starts_with(&format!("tbl_{head}_"))).unwrap();
+        assert_ne!(f.lines[0].fonts, plain.lines[0].fonts, "a bold face for the header");
+    }
+
+    /// Rules: every one, only across, or none; and a column set in the middle.
+    #[test]
+    fn a_table_has_the_rules_and_alignment_it_is_given() {
+        let kinds = |b: &mut crate::book::Book| -> Vec<String> {
+            let lay = b.relayout_now();
+            lay.pages.iter().flat_map(|p| p.ornaments.iter()).filter(|o| o.ornament_id == "table").map(|o| o.asset_path.clone().unwrap()).collect()
+        };
+        let mut b = table_book(3, 1);
+        assert!(kinds(&mut b).iter().all(|a| a.ends_with("/all")));
+        set_table(&mut b, |t| t.rules = "rows".into());
+        let rows = kinds(&mut b);
+        assert_eq!(rows.len(), 4);
+        assert!(rows.iter().all(|a| a.ends_with("/rows")));
+        let svg = crate::pagetpl::svg_for(&rows[0]).unwrap();
+        assert_eq!(svg.matches("<rect").count(), 2, "the rules across alone: {svg}");
+        set_table(&mut b, |t| t.rules = "none".into());
+        assert!(kinds(&mut b).is_empty());
+        // The second column ("מסכת ברכות") in the middle of its cell.
+        set_table(&mut b, |t| t.align = vec![String::new(), "center".into(), String::new()]);
+        let lay = b.relayout_now();
+        let f = lay.pages.iter().flat_map(|p| p.frames.iter()).find(|f| f.frame_id.ends_with("_1") && f.lines.first().is_some_and(|l| l.text.contains("ברכות"))).unwrap();
+        let l = &f.lines[0];
+        let lo = l.glyphs.iter().map(|g| g.x).fold(f32::MAX, f32::min);
+        let hi = l.glyphs.iter().map(|g| g.x + g.width).fold(f32::MIN, f32::max);
+        assert!(((lo + hi) / 2.0 - f.rect.width / 2.0).abs() < 2.0, "centered: {lo}..{hi} in {}", f.rect.width);
     }
 
     /// In two columns a table is as wide as its column, and goes on in the

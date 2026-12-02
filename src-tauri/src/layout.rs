@@ -87,6 +87,11 @@ pub struct Layout {
     /// Gap between the column bottoms of each page as typeset, before the
     /// short column was spread to close it.
     pub raw_gap: Vec<f32>,
+    /// The rows of tables with a header that got it set over them in this
+    /// layout, and the ones found starting a page or column (the layout is
+    /// done again until the two are the same).
+    pub table_heads: HashSet<tok_core::id::NodeId>,
+    pub table_heads_found: HashSet<tok_core::id::NodeId>,
 }
 
 pub fn gematria_label(n: usize) -> String {
@@ -945,11 +950,30 @@ fn scale_brackets(p: &mut ParagraphNode, pairs: &[(char, char, f32)]) {
 /// the layout is repeated until the numbering stops changing.
 pub fn compute_layout(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine, gen: u64) -> Layout {
     let t0 = std::time::Instant::now();
-    let mut lay = layout_once(root, meta, engine, gen, None, None);
+    // A table's header is set again over the rows that start a page or a
+    // column; which rows those are shows only in the layout, and moves with
+    // the room the headers take, so the layout is repeated until it stays.
+    let mut heads = HashSet::new();
+    let mut lay = layout_notes(root, meta, engine, gen, &heads);
+    for _ in 0..3 {
+        if lay.table_heads_found == heads {
+            break;
+        }
+        heads = lay.table_heads_found.clone();
+        lay = layout_notes(root, meta, engine, gen, &heads);
+    }
+    lay.total_ms = t0.elapsed().as_millis();
+    lay
+}
+
+/// `layout_once`, repeated while the footnote numbers that restart on every
+/// page keep changing.
+fn layout_notes(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine, gen: u64, heads: &HashSet<tok_core::id::NodeId>) -> Layout {
+    let mut lay = layout_once(root, meta, engine, gen, None, None, heads);
     if meta.design.note_restart == "page" && !lay.fn_numbers.is_empty() {
         for _ in 0..3 {
             let pages_of_notes = note_pages_of(&lay);
-            let next = layout_once(root, meta, engine, gen, Some(&pages_of_notes), None);
+            let next = layout_once(root, meta, engine, gen, Some(&pages_of_notes), None, heads);
             let same = next.fn_numbers == lay.fn_numbers;
             lay = next;
             if same {
@@ -957,7 +981,6 @@ pub fn compute_layout(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEn
             }
         }
     }
-    lay.total_ms = t0.elapsed().as_millis();
     lay
 }
 
@@ -978,7 +1001,7 @@ fn note_pages_of(lay: &Layout) -> HashMap<String, usize> {
 pub fn trial_layout(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine, base: &Layout) -> Layout {
     let t0 = std::time::Instant::now();
     let notes = (meta.design.note_restart == "page" && !base.fn_numbers.is_empty()).then(|| note_pages_of(base));
-    let mut lay = layout_once(root, meta, engine, 0, notes.as_ref(), Some(base));
+    let mut lay = layout_once(root, meta, engine, 0, notes.as_ref(), Some(base), &base.table_heads);
     lay.total_ms = t0.elapsed().as_millis();
     lay
 }
@@ -990,6 +1013,7 @@ fn layout_once(
     gen: u64,
     note_pages: Option<&HashMap<String, usize>>,
     base: Option<&Layout>,
+    table_heads: &HashSet<tok_core::id::NodeId>,
 ) -> Layout {
     let t0 = std::time::Instant::now();
     let mut doc = root.clone();
@@ -1003,7 +1027,7 @@ fn layout_once(
     let fn_numbers = prepare_footnotes(&mut doc, meta, note_pages);
     // After the footnotes: a cell shows its notes' numbers, and the row keeps
     // the references.
-    let tables = crate::table::prepare(&mut doc, meta, engine, content.width);
+    let tables = crate::table::prepare(&mut doc, meta, engine, content.width, table_heads);
     let has_toc = doc
         .sections
         .iter()
@@ -1071,7 +1095,7 @@ fn layout_once(
     let heads = heading_pars(&doc);
     balance_columns(&mut pages, &meta.page_fill, &heads);
     fill_to_notes(&mut pages, crate::book::engine_config_for(&meta.design).footnote_gap_pt, &heads);
-    crate::table::draw(&mut pages, &tables);
+    let table_heads_found = crate::table::draw(&mut pages, &tables);
     crate::pagetpl::add_frames(&mut pages, &page_part, meta, engine);
 
     let page_first_par: Vec<Option<String>> = pages
@@ -1121,6 +1145,8 @@ fn layout_once(
         page_first_par,
         raw_gap,
         fn_numbers,
+        table_heads: table_heads.clone(),
+        table_heads_found,
     }
 }
 

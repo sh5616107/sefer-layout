@@ -202,6 +202,10 @@ pub struct Design {
     pub text_styles_v: u8,
     /// The font of the notes ("": the body font).
     pub note_font: String,
+    /// The text of tables: its font ("": the body's) and size in points (0:
+    /// a little smaller than the body).
+    pub table_font: String,
+    pub table_size: f32,
 }
 
 /// A style the design makes for the pages it builds (title page, table of
@@ -562,6 +566,8 @@ impl Design {
             text_styles: Vec::new(),
             text_styles_v: 1,
             note_font: String::new(),
+            table_font: String::new(),
+            table_size: 0.0,
         };
         match id {
             "shut" => {
@@ -751,11 +757,12 @@ impl Design {
         for t in &self.text_styles {
             styles.push(t.style(&body));
         }
-        // The text of tables: a little smaller than the body, no indent.
-        let tsize = ((body.font_size_pt * 0.9) * 2.0).round() / 2.0;
+        // The text of tables: a little smaller than the body unless set, no indent.
+        let tsize = if self.table_size > 0.0 { self.table_size } else { ((body.font_size_pt * 0.9) * 2.0).round() / 2.0 };
         styles.push(ParagraphStyle {
             id: crate::table::TABLE.into(),
             name: "טבלה".into(),
+            font_family: if self.table_font.is_empty() { body.font_family.clone() } else { self.table_font.clone() },
             font_size_pt: tsize,
             line_height_pt: (body.line_height_pt * tsize / body.font_size_pt.max(1.0) * 2.0).round() / 2.0,
             first_line_indent_pt: 0.0,
@@ -996,7 +1003,7 @@ impl Design {
         let mut v = vec![self.body_font.clone(), self.head_font.clone()];
         v.extend(self.head_fonts.iter().cloned());
         v.extend(self.extra_heads.iter().map(|e| e.font.clone()));
-        v.extend([self.header_font.clone(), self.note_font.clone(), self.quote.font.clone(), self.toc_font.clone(), self.toc_title_font.clone()]);
+        v.extend([self.header_font.clone(), self.note_font.clone(), self.table_font.clone(), self.quote.font.clone(), self.toc_font.clone(), self.toc_title_font.clone()]);
         v.extend(self.text_styles.iter().map(|t| t.font.clone()));
         v.retain(|f| !f.is_empty());
         v.sort();

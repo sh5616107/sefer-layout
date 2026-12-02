@@ -3179,7 +3179,7 @@ mod para_in_tests {
         assert_eq!(p(serde_json::json!({"style": "table", "text": "", "table": null})), Some(None));
         assert_eq!(
             p(serde_json::json!({"style": "table", "text": "", "table": {"widths": [0.5, 0.5]}})),
-            Some(Some(crate::table::TableMeta { widths: vec![0.5, 0.5] }))
+            Some(Some(crate::table::TableMeta { widths: vec![0.5, 0.5], ..Default::default() }))
         );
     }
 }
