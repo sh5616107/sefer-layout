@@ -1,6 +1,6 @@
 import { call, DocxPreview, ImpHead, Recent } from "./api";
 import { S } from "./state";
-import { $, fmtDate, h, kindNames, modal, toast, confirmBox, uniqueSvg } from "./ui";
+import { $, fmtDate, h, kindNames, modal, toast, confirmBox, uniqueSvg, pastedText } from "./ui";
 import { tip } from "./help";
 
 export interface StartHooks {
@@ -265,6 +265,14 @@ export function newBookWizard(wordFirst = false, dropped: string[] = []) {
     if (st.source === "paste") {
       const ta = h("textarea", { class: "field area src-area", placeholder: "הדבק כאן את הטקסט, או השאר ריק", "aria-label": "הטקסט של הספר", value: st.text }) as HTMLTextAreaElement;
       ta.addEventListener("input", () => { st.text = ta.value; refreshPreview(); });
+      // A table pasted in keeps its rows, each as one line (see `pastedText`).
+      ta.addEventListener("paste", (e) => {
+        const t = pastedText(e);
+        if (t === (e.clipboardData?.getData("text/plain") ?? "")) return;
+        e.preventDefault();
+        ta.setRangeText(t, ta.selectionStart, ta.selectionEnd, "end");
+        ta.dispatchEvent(new Event("input"));
+      });
       srcBody.append(ta);
       return;
     }

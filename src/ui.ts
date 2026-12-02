@@ -283,3 +283,22 @@ export function selectionBar(owner: string, text: string | null, actions: { labe
     ),
   );
 }
+
+/** Between the cells of a table row pasted as one paragraph (as in the Word
+ * import). */
+export const CELL_SEP = " | ";
+
+/** The plain text of a paste. A table (copied from Word or a web page) comes
+ * as one line per row with tabs between its cells: each row stays one line,
+ * its cells side by side with `CELL_SEP` and its empty cells left out. Any
+ * other tab is a space. */
+export function pastedText(e: ClipboardEvent): string {
+  const raw = e.clipboardData?.getData("text/plain") ?? "";
+  const html = e.clipboardData?.getData("text/html") ?? "";
+  if (!raw.includes("\t")) return raw;
+  if (!/<table[\s>]/i.test(html)) return raw.replace(/\t+/g, " ");
+  return raw
+    .split(/\r\n?|\n/)
+    .map((l) => l.split("\t").map((c) => c.trim()).filter((c) => c !== "").join(CELL_SEP))
+    .join("\n");
+}

@@ -1,6 +1,6 @@
 import { call, Cover, CoverRow, FontInfo, Para, ParaImage, ParaIn, Part, Span } from "./api";
 import { emit, goTo, mutate, S } from "./state";
-import { askName, confirmBox, debounce, h, menu, menuAt, selectionBar, toast } from "./ui";
+import { askName, confirmBox, debounce, h, menu, menuAt, selectionBar, toast, pastedText } from "./ui";
 import { openStyleDesign } from "./design";
 import { dedicationForm, offerTemplates } from "./dedication";
 import { libSlot, type LibImg } from "./library";
@@ -1700,7 +1700,7 @@ export class Editor {
 
   private async onPaste(e: ClipboardEvent, blk: HTMLElement, text: HTMLElement) {
     e.preventDefault();
-    const raw = e.clipboardData?.getData("text/plain") ?? "";
+    const raw = pastedText(e);
     // A manual line break (Word copies it as \v) stays a line break inside the paragraph.
     const clean = raw
       .replace(/\r\n?/g, "\n")
