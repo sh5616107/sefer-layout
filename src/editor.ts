@@ -1230,7 +1230,7 @@ export class Editor {
     const frame = h("div", { class: "blk-pic-frame" }, pic);
     const note = h("div", { class: "blk-pic-note muted small" });
     const ro = !!S.st?.readonly;
-    const set = async (patch: { frac?: number; align?: string; fill?: ParaImage["fill"]; stretch?: boolean }) => {
+    const set = async (patch: { frac?: number; align?: string; fill?: ParaImage["fill"]; stretch?: boolean; span?: boolean }) => {
       await mutate(call("set_image", { parId: p.id, ...patch }));
       if (patch.frac !== undefined) {
         img.frac = patch.frac;
@@ -1239,6 +1239,7 @@ export class Editor {
       if (patch.align) img.align = patch.align as ParaImage["align"];
       if (patch.fill !== undefined) img.fill = patch.fill;
       if (patch.stretch !== undefined) img.stretch = patch.stretch;
+      if (patch.span !== undefined) img.span = patch.span;
       sync();
     };
     const sizes: [number, string][] = [[1, "מלא"], [0.75, "¾"], [0.5, "½"], [0.33, "⅓"]];
@@ -1256,6 +1257,13 @@ export class Editor {
     const fillBtns = fills.map(([f, t, tip]) => h("button", { class: "tool", text: t, title: tip, onclick: () => void set({ fill: f }) }));
     const fitBtns = fits.map(([s, t, tip]) => h("button", { class: "tool", text: t, title: tip, onclick: () => void set({ stretch: s }) }));
     const fitSep = h("span", { class: "sep" });
+    // In a part set in several columns: in one column, or across all of them.
+    const spans: [boolean, string, string][] = [
+      [false, "בטור", "התמונה בתוך הטור, והרוחב שלה הוא חלק מרוחב הטור"],
+      [true, "על פני הטורים", "התמונה פרוסה על כל רוחב הטקסט, והטורים ממשיכים מעליה ומתחתיה"],
+    ];
+    const spanBtns = spans.map(([v, t, tip]) => h("button", { class: "tool", text: t, title: tip, onclick: () => void set({ span: v }) }));
+    const spanSep = h("span", { class: "sep" });
     const sync = () => {
       const onPage = img.fill !== "";
       sizeBtns.forEach((b, i) => b.classList.toggle("on", !onPage && Math.abs(sizes[i][0] - img.frac) < 0.03));
@@ -1269,6 +1277,12 @@ export class Editor {
         b.classList.toggle("hide", !onPage);
       });
       fitSep.classList.toggle("hide", !onPage);
+      const multi = img.cols > 1 && !onPage;
+      spanBtns.forEach((b, i) => {
+        b.classList.toggle("on", spans[i][0] === img.span);
+        b.classList.toggle("hide", !multi);
+      });
+      spanSep.classList.toggle("hide", !multi);
       pic.style.width = onPage ? "100%" : `${Math.round(img.frac * 100)}%`;
       pic.style.aspectRatio = onPage && img.stretch ? "" : img.w_px && img.h_px ? `${img.w_px} / ${img.h_px}` : "";
       pic.style.height = onPage && img.stretch ? "160px" : "";
@@ -1286,6 +1300,8 @@ export class Editor {
           ...sizeBtns,
           h("span", { class: "sep" }),
           ...alignBtns,
+          spanSep,
+          ...spanBtns,
           h("span", { class: "row-break" }),
           h("span", { class: "muted small", text: "עמוד שלם:" }),
           ...fillBtns,

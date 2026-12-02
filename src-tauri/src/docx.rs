@@ -64,6 +64,31 @@ struct RawPara {
     bold_all: bool,
     /// The paragraph's own alignment is centered (`None`: as its style).
     center: Option<bool>,
+    /// The pictures in the paragraph, each at the place in its text where it
+    /// stands (in letters).
+    pics: Vec<(usize, RawPic)>,
+}
+
+/// A picture of the Word file as the text refers to it: its relationship id
+/// and the size Word shows it in, in points.
+#[derive(Clone, Debug, Default)]
+struct RawPic {
+    rid: String,
+    /// The picture links to a file outside the document (`r:link`).
+    linked: bool,
+    w_pt: f32,
+    h_pt: f32,
+}
+
+/// What the body of a Word file holds besides its paragraphs.
+#[derive(Default)]
+struct DocExtras {
+    tables: usize,
+    /// Drawings that are not pictures (charts, shapes, SmartArt). Text boxes
+    /// are not counted: their text comes in as paragraphs.
+    shapes: usize,
+    /// The width of the text block, in points: the page less its margins.
+    text_w_pt: Option<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -76,6 +101,20 @@ pub struct ImpPara {
     /// The Word heading style of the user's own this paragraph has (one
     /// based on a heading, or with an outline level), by name.
     pub head: Option<String>,
+    /// A picture of the file, in a paragraph of its own (role "image").
+    pub image: Option<ImpImage>,
+}
+
+/// A picture brought from the Word file. Its bytes are in `Imported::assets`
+/// under `asset`.
+#[derive(Clone, Debug)]
+pub struct ImpImage {
+    pub asset: String,
+    pub w_px: u32,
+    pub h_px: u32,
+    /// Its width in Word as a part of the width of Word's text block (0..1),
+    /// so it takes the same part of the book's.
+    pub frac: f32,
 }
 
 /// A heading style of the user's own found in the Word file, and what the
@@ -128,6 +167,8 @@ pub struct Imported {
     pub words: usize,
     pub custom_styles: Vec<String>,
     pub heads: Vec<ImpHead>,
+    /// The pictures' files, to go into the book's package: (path, bytes).
+    pub assets: Vec<(String, Vec<u8>)>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -396,7 +437,9 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
     let notes_map = read_entry(&mut z, "word/footnotes.xml").map(|x| parse_footnotes(&x)).unwrap_or_default();
 
     let mut report = Vec::new();
-    let raws = parse_document(&doc_xml, &notes_map, &mut report);
+    let (raws, extras) = parse_document(&doc_xml, &notes_map, &mut report);
+    let rels = read_entry(&mut z, "word/_rels/document.xml.rels").map(|x| parse_rels(&x)).unwrap_or_default();
+    let mut pics = Pictures::new(extras.text_w_pt.unwrap_or(DEFAULT_TEXT_W));
 
     // Resolve roles and merge runs.
     let mut custom: Vec<String> = Vec::new();
@@ -406,54 +449,84 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
     let resolved: Vec<(String, String, bool)> = raws.iter().map(|rp| style_role(rp, &styles)).collect();
     // Whether the file marks its headings with styles at all.
     let styled_heads = resolved.iter().zip(&raws).any(|((_, role, _), rp)| role.starts_with('h') && rp.runs.iter().any(|r| !r.text.trim().is_empty()));
-    for (rp, (name, role, known)) in raws.into_iter().zip(resolved) {
-        looks.push(look_of(&rp, &styles));
-        // A style of the user's own that is a heading by its outline level
-        // (its own, or one inherited from "heading 1" and the like) keeps
-        // its name.
-        let head = (!name.trim().is_empty() && !role_of(&name, None).1 && role.starts_with('h')).then(|| name.clone());
-        let mut text = String::new();
-        let mut spans = Vec::new();
-        for r in &rp.runs {
-            let start = text.chars().count();
-            text.push_str(&r.text);
-            let end = text.chars().count();
-            if end > start && (r.bold || r.italic || r.underline) {
-                spans.push((start, end, r.bold, r.italic, r.underline));
+    for (mut rp, (name, role, known)) in raws.into_iter().zip(resolved) {
+        // The paragraph's pictures, each in a paragraph of its own: those at
+        // its start before it, the rest after it (a paragraph with no text
+        // is just its pictures).
+        let has_text = rp.runs.iter().any(|r| !r.text.trim().is_empty());
+        let (lead, trail): (Vec<_>, Vec<_>) = std::mem::take(&mut rp.pics).into_iter().partition(|(pos, _)| *pos == 0 || !has_text);
+        let pic_para = |image: ImpImage| ImpPara { role: "image".into(), text: String::new(), spans: vec![], notes: vec![], style_name: None, head: None, image: Some(image) };
+        for (_, raw) in &lead {
+            if let Some(image) = pics.take(&mut z, &rels, raw) {
+                paras.push((pic_para(image), false));
+                looks.push(None);
             }
         }
-        let t = text.trim_end();
-        if t.trim().is_empty() && rp.notes.is_empty() {
-            paras.push((ImpPara { role: "empty".into(), text: String::new(), spans: vec![], notes: vec![], style_name: None, head: None }, rp.section_break));
-            continue;
-        }
-        let keep = t.chars().count();
-        spans.retain(|s| s.0 < keep);
-        for s in spans.iter_mut() {
-            s.1 = s.1.min(keep);
-        }
-        footnotes += rp.notes.len();
-        let style_name = if role == "body" && !known && !name.is_empty() {
-            if !custom.contains(&name) {
-                custom.push(name.clone());
+        let section_break = rp.section_break;
+        let text_at = paras.len();
+        'text: {
+            looks.push(look_of(&rp, &styles));
+            // A style of the user's own that is a heading by its outline level
+            // (its own, or one inherited from "heading 1" and the like) keeps
+            // its name.
+            let head = (!name.trim().is_empty() && !role_of(&name, None).1 && role.starts_with('h')).then(|| name.clone());
+            let mut text = String::new();
+            let mut spans = Vec::new();
+            for r in &rp.runs {
+                let start = text.chars().count();
+                text.push_str(&r.text);
+                let end = text.chars().count();
+                if end > start && (r.bold || r.italic || r.underline) {
+                    spans.push((start, end, r.bold, r.italic, r.underline));
+                }
             }
-            Some(name)
-        } else {
-            None
-        };
-        let mut role = role;
-        // A short line that is bold from start to end reads as a heading
-        // (a file whose headings are styles; in one with none, the lines that
-        // look like headings are found below, all together).
-        if role == "body" && style_name.is_none() && styled_heads && rp.bold_all && keep > 0 && keep <= 60 && !t.ends_with('.') && !t.ends_with(':') {
-            role = "h2".into();
-            report.push(ReportLine { kind: "changed".into(), text: format!("שורה מודגשת קצרה סומנה ככותרת: {}", t.chars().take(30).collect::<String>()) });
+            let t = text.trim_end();
+            if t.trim().is_empty() && rp.notes.is_empty() {
+                paras.push((ImpPara { role: "empty".into(), text: String::new(), spans: vec![], notes: vec![], style_name: None, head: None, image: None }, rp.section_break));
+                break 'text;
+            }
+            let keep = t.chars().count();
+            spans.retain(|s| s.0 < keep);
+            for s in spans.iter_mut() {
+                s.1 = s.1.min(keep);
+            }
+            footnotes += rp.notes.len();
+            let style_name = if role == "body" && !known && !name.is_empty() {
+                if !custom.contains(&name) {
+                    custom.push(name.clone());
+                }
+                Some(name)
+            } else {
+                None
+            };
+            let mut role = role;
+            // A short line that is bold from start to end reads as a heading
+            // (a file whose headings are styles; in one with none, the lines that
+            // look like headings are found below, all together).
+            if role == "body" && style_name.is_none() && styled_heads && rp.bold_all && keep > 0 && keep <= 60 && !t.ends_with('.') && !t.ends_with(':') {
+                role = "h2".into();
+                report.push(ReportLine { kind: "changed".into(), text: format!("שורה מודגשת קצרה סומנה ככותרת: {}", t.chars().take(30).collect::<String>()) });
+            }
+            paras.push((
+                ImpPara { role, text: t.to_string(), spans, notes: rp.notes, style_name, head, image: None },
+                rp.section_break,
+            ));
         }
-        paras.push((
-            ImpPara { role, text: t.to_string(), spans, notes: rp.notes, style_name, head },
-            rp.section_break,
-        ));
+        let mut added = false;
+        for (_, raw) in &trail {
+            if let Some(image) = pics.take(&mut z, &rels, raw) {
+                paras.push((pic_para(image), false));
+                looks.push(None);
+                added = true;
+            }
+        }
+        // A section break after the paragraph comes after its pictures.
+        if added && section_break {
+            paras[text_at].1 = false;
+            paras.last_mut().unwrap().1 = true;
+        }
     }
+    report.extend(pics.report());
 
     let mut heads = suggest_heads(&paras, choices);
     // A file with no heading styles at all: its headings were most likely
@@ -529,7 +602,7 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
             text: format!("{} סגנונות נשמרו כסגנונות חופשיים: {}", custom.len(), custom.join(", ")),
         });
     }
-    Ok(Imported { chapters, report, footnotes, words, custom_styles: custom, heads })
+    Ok(Imported { chapters, report, footnotes, words, custom_styles: custom, heads, assets: pics.assets })
 }
 
 /// A paragraph's style name, the role it gives, and whether it is a style
@@ -729,7 +802,7 @@ fn from_plain(text: &str) -> Imported {
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .map(|l| ImpPara { role: "body".into(), text: l.to_string(), spans: vec![], notes: vec![], style_name: None, head: None })
+        .map(|l| ImpPara { role: "body".into(), text: l.to_string(), spans: vec![], notes: vec![], style_name: None, head: None, image: None })
         .collect();
     let words = paras.iter().map(|p| p.text.split_whitespace().count()).sum();
     Imported {
@@ -739,6 +812,7 @@ fn from_plain(text: &str) -> Imported {
         words,
         custom_styles: vec![],
         heads: vec![],
+        assets: vec![],
     }
 }
 
@@ -763,21 +837,297 @@ fn suggest_kind(title: &str) -> String {
     }
 }
 
-fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<ReportLine>) -> Vec<RawPara> {
+/// The width of Word's text block when the file does not say: an A4 page
+/// with Word's margins of 2.54 cm, in points.
+const DEFAULT_TEXT_W: f32 = 451.3;
+
+/// The relationships of the document by id: the file each points to, and
+/// whether it is outside the document (a link).
+fn parse_rels(xml: &str) -> HashMap<String, (String, bool)> {
+    let mut m = HashMap::new();
+    let mut r = Reader::from_str(xml);
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) if e.name().as_ref() == b"Relationship" => {
+                if let (Some(id), Some(target)) = (attr(&e, b"Id"), attr(&e, b"Target")) {
+                    let external = attr(&e, b"TargetMode").is_some_and(|m| m.eq_ignore_ascii_case("external"));
+                    m.insert(id, (target, external));
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    m
+}
+
+/// The path in the package of a target of `word/document.xml`'s
+/// relationships ("media/image1.png" is "word/media/image1.png").
+fn package_path(target: &str) -> String {
+    let full = match target.strip_prefix('/') {
+        Some(abs) => abs.to_string(),
+        None => format!("word/{target}"),
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in full.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    parts.join("/")
+}
+
+fn read_bytes(z: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Option<Vec<u8>> {
+    let mut f = z.by_name(name).ok()?;
+    if f.size() > 200 * 1024 * 1024 {
+        return None;
+    }
+    let mut v = Vec::with_capacity(f.size() as usize);
+    f.read_to_end(&mut v).ok()?;
+    Some(v)
+}
+
+/// The name a picture is kept under in the book: from its bytes, so the same
+/// picture is stored once (as when it is added in the editor).
+pub fn picture_asset(bytes: &[u8]) -> String {
+    let ext = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { "png" } else { "jpg" };
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for c in bytes {
+        hash ^= u64::from(*c);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("images/{hash:016x}.{ext}")
+}
+
+/// A picture as the PDF can take it, with its size in pixels: PNG and JPEG
+/// as they are, other kinds the image library reads (GIF, BMP, TIFF) as PNG.
+/// None for one that cannot be read (Word's own drawing formats, EMF and WMF).
+pub fn printable_picture(bytes: Vec<u8>) -> Option<(Vec<u8>, u32, u32)> {
+    if let Ok(d) = tok_pdf::decode_image(&bytes) {
+        return Some((bytes, d.width, d.height));
+    }
+    let img = image::load_from_memory(&bytes).ok()?;
+    let mut png = Vec::new();
+    img.to_rgba8().write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
+    let d = tok_pdf::decode_image(&png).ok()?;
+    Some((png, d.width, d.height))
+}
+
+/// The pictures of one Word file as they are brought in, and what could not
+/// be.
+struct Pictures {
+    text_w: f32,
+    /// Each relationship read so far: the picture, or None when it could not
+    /// be brought.
+    by_rid: HashMap<String, Option<(String, u32, u32)>>,
+    assets: Vec<(String, Vec<u8>)>,
+    count: usize,
+    linked: usize,
+    /// Pictures that could not be read, by the kind of file ("EMF").
+    unread: Vec<(String, usize)>,
+}
+
+impl Pictures {
+    fn new(text_w: f32) -> Self {
+        Self { text_w, by_rid: HashMap::new(), assets: Vec::new(), count: 0, linked: 0, unread: Vec::new() }
+    }
+
+    /// The picture a drawing shows, or None (counted for the report) when it
+    /// links to a file outside the document or is of a kind that cannot be
+    /// printed.
+    fn take(&mut self, z: &mut zip::ZipArchive<std::fs::File>, rels: &HashMap<String, (String, bool)>, raw: &RawPic) -> Option<ImpImage> {
+        let Some((target, external)) = rels.get(&raw.rid) else {
+            self.note_unread("");
+            return None;
+        };
+        if raw.linked || *external {
+            self.linked += 1;
+            return None;
+        }
+        if !self.by_rid.contains_key(&raw.rid) {
+            let path = package_path(target);
+            let got = read_bytes(z, &path).and_then(printable_picture).map(|(bytes, w, h)| {
+                let asset = picture_asset(&bytes);
+                if !self.assets.iter().any(|(a, _)| *a == asset) {
+                    self.assets.push((asset.clone(), bytes));
+                }
+                (asset, w, h)
+            });
+            if got.is_none() {
+                let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_uppercase()).unwrap_or_default();
+                self.note_unread(&ext);
+            }
+            self.by_rid.insert(raw.rid.clone(), got);
+        } else if self.by_rid[&raw.rid].is_none() {
+            let ext = package_path(target).rsplit_once('.').map(|(_, e)| e.to_ascii_uppercase()).unwrap_or_default();
+            self.note_unread(&ext);
+        }
+        let (asset, w_px, h_px) = self.by_rid[&raw.rid].clone()?;
+        self.count += 1;
+        // Its width in Word, as a part of Word's text block; a picture with
+        // no size of its own fills the width.
+        let frac = if raw.w_pt > 0.0 { (raw.w_pt / self.text_w).clamp(0.05, 1.0) } else { 1.0 };
+        Some(ImpImage { asset, w_px, h_px, frac })
+    }
+
+    fn note_unread(&mut self, ext: &str) {
+        match self.unread.iter_mut().find(|(e, _)| e == ext) {
+            Some(x) => x.1 += 1,
+            None => self.unread.push((ext.to_string(), 1)),
+        }
+    }
+
+    fn report(&self) -> Vec<ReportLine> {
+        let mut out = Vec::new();
+        if self.count > 0 {
+            let text = if self.count == 1 { "תמונה אחת יובאה במקומה בטקסט".to_string() } else { format!("{} תמונות יובאו, כל אחת במקומה בטקסט", self.count) };
+            out.push(ReportLine { kind: "kept".into(), text });
+        }
+        for (ext, n) in &self.unread {
+            let kind = if ext.is_empty() { String::new() } else { format!(" (קובץ {ext})") };
+            let text = if *n == 1 {
+                format!("תמונה אחת{kind} לא יובאה, כי התוכנה לא קוראת את סוג הקובץ. אפשר לשמור אותה מ-Word כ-PNG ולהוסיף בעורך")
+            } else {
+                format!("{n} תמונות{kind} לא יובאו, כי התוכנה לא קוראת את סוג הקובץ. אפשר לשמור אותן מ-Word כ-PNG ולהוסיף בעורך")
+            };
+            out.push(ReportLine { kind: "dropped".into(), text });
+        }
+        if self.linked > 0 {
+            let text = if self.linked == 1 {
+                "תמונה אחת מקושרת לקובץ חיצוני ואינה שמורה בתוך קובץ ה-Word, ולכן לא יובאה".to_string()
+            } else {
+                format!("{} תמונות מקושרות לקובץ חיצוני ואינן שמורות בתוך קובץ ה-Word, ולכן לא יובאו", self.linked)
+            };
+            out.push(ReportLine { kind: "dropped".into(), text });
+        }
+        out
+    }
+}
+
+/// A length of Word's in twentieths of a point (twips), in points.
+fn twips(e: &quick_xml::events::BytesStart, key: &[u8]) -> Option<f32> {
+    attr(e, key).and_then(|v| v.parse::<f32>().ok()).map(|v| v / 20.0)
+}
+
+/// A length of a drawing in EMU (914,400 to the inch), in points.
+fn emu(e: &quick_xml::events::BytesStart, key: &[u8]) -> Option<f32> {
+    attr(e, key).and_then(|v| v.parse::<f64>().ok()).map(|v| (v / 12_700.0) as f32)
+}
+
+/// The width and height of an old (VML) picture, from its shape's style:
+/// "width:120pt;height:80.5pt" (or in, cm, mm, px).
+fn vml_size(style: &str) -> (f32, f32) {
+    let len = |v: &str| -> f32 {
+        let v = v.trim();
+        let (num, unit) = v.split_at(v.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(v.len()));
+        let n: f32 = num.trim().parse().unwrap_or(0.0);
+        match unit.trim() {
+            "in" => n * 72.0,
+            "cm" => n * 72.0 / 2.54,
+            "mm" => n * 72.0 / 25.4,
+            "px" => n * 0.75,
+            _ => n,
+        }
+    };
+    let (mut w, mut h) = (0.0, 0.0);
+    for part in style.split(';') {
+        if let Some((k, v)) = part.split_once(':') {
+            match k.trim() {
+                "width" => w = len(v),
+                "height" => h = len(v),
+                _ => {}
+            }
+        }
+    }
+    (w, h)
+}
+
+fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<ReportLine>) -> (Vec<RawPara>, DocExtras) {
     let mut out: Vec<RawPara> = Vec::new();
+    let mut ex = DocExtras::default();
     let mut r = Reader::from_str(xml);
     let mut cur: Option<RawPara> = None;
     let (mut in_ppr, mut in_rpr, mut in_t) = (false, false, false);
     let mut run = Run::default();
-    let mut tables = 0usize;
-    let mut images = 0usize;
-    let mut table_depth = 0usize;
+    // A drawing (`w:drawing`) or an old picture (`w:pict`, `w:object`) being
+    // read: the picture in it, and whether it is a text box.
+    let mut drawing: Option<(RawPic, bool)> = None;
+    let mut drawing_depth = 0usize;
+    // Word writes some drawings twice: as it shows them (`mc:Choice`) and for
+    // older programs (`mc:Fallback`). Only the first is read.
+    let mut fallback = 0usize;
+    // The page and margins of the body's section (the last `w:sectPr`, not in
+    // a paragraph), for the width of the text block.
+    let mut in_body_sect = false;
+    let (mut page_w, mut margins) = (None::<f32>, (None::<f32>, None::<f32>));
+    // Where the text of the current paragraph has got to, in letters.
+    let at = |c: &Option<RawPara>, run: &Run| -> usize {
+        c.as_ref().map_or(0, |c| c.runs.iter().map(|r| r.text.chars().count()).sum::<usize>()) + run.text.chars().count()
+    };
     loop {
         let ev = r.read_event();
+        if fallback > 0 {
+            match &ev {
+                Ok(Event::Start(e)) if e.name().as_ref() == b"mc:Fallback" => fallback += 1,
+                Ok(Event::End(e)) if e.name().as_ref() == b"mc:Fallback" => fallback -= 1,
+                Ok(Event::Eof) | Err(_) => break,
+                _ => {}
+            }
+            continue;
+        }
         match ev {
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
                 let is_empty = matches!(ev, Ok(Event::Empty(_)));
+                if drawing.is_some() && !is_empty && e.name().as_ref() != b"mc:Fallback" {
+                    drawing_depth += 1;
+                }
                 match e.name().as_ref() {
+                    b"mc:Fallback" if !is_empty => fallback = 1,
+                    b"w:drawing" | b"w:pict" | b"w:object" if !is_empty && drawing.is_none() => {
+                        drawing = Some((RawPic::default(), false));
+                        drawing_depth = 1;
+                    }
+                    // The size Word shows a drawing in (not `a:ext`, the size
+                    // inside its own frame).
+                    b"wp:extent" => {
+                        if let Some((p, _)) = drawing.as_mut() {
+                            p.w_pt = emu(e, b"cx").unwrap_or(0.0);
+                            p.h_pt = emu(e, b"cy").unwrap_or(0.0);
+                        }
+                    }
+                    b"a:blip" => {
+                        if let Some((p, _)) = drawing.as_mut() {
+                            if let Some(id) = attr(e, b"r:embed").filter(|v| !v.is_empty()) {
+                                p.rid = id;
+                            } else if let Some(id) = attr(e, b"r:link").filter(|v| !v.is_empty()) {
+                                p.rid = id;
+                                p.linked = true;
+                            }
+                        }
+                    }
+                    b"v:shape" => {
+                        if let (Some((p, _)), Some(st)) = (drawing.as_mut(), attr(e, b"style")) {
+                            let (w, h) = vml_size(&st);
+                            p.w_pt = w;
+                            p.h_pt = h;
+                        }
+                    }
+                    b"v:imagedata" => {
+                        if let Some((p, _)) = drawing.as_mut() {
+                            if let Some(id) = attr(e, b"r:id").filter(|v| !v.is_empty()) {
+                                p.rid = id;
+                            }
+                        }
+                    }
+                    b"wps:txbx" | b"w:txbxContent" | b"v:textbox" => {
+                        if let Some((_, tb)) = drawing.as_mut() {
+                            *tb = true;
+                        }
+                    }
                     b"w:p" => {
                         cur = Some(RawPara::default());
                         if is_empty {
@@ -812,6 +1162,14 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
                             c.section_break = true;
                         }
                     }
+                    b"w:sectPr" if !is_empty => in_body_sect = true,
+                    b"w:pgSz" if in_body_sect => page_w = twips(e, b"w:w"),
+                    b"w:pgMar" if in_body_sect => {
+                        margins = (
+                            twips(e, b"w:left").or_else(|| twips(e, b"w:start")),
+                            twips(e, b"w:right").or_else(|| twips(e, b"w:end")),
+                        );
+                    }
                     b"w:r" => run = Run::default(),
                     b"w:rPr" => in_rpr = true,
                     b"w:b" if in_rpr => run.b = Some(on(e)),
@@ -829,18 +1187,14 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
                         _ => run.text.push(tok_typeset::engine::LINE_BREAK),
                     },
                     b"w:footnoteReference" => {
-                        if let (Some(c), Some(id)) = (cur.as_mut(), attr(e, b"w:id")) {
-                            let pos: usize = c.runs.iter().map(|r| r.text.chars().count()).sum::<usize>() + run.text.chars().count();
-                            if let Some(t) = notes.get(&id) {
+                        if let Some(id) = attr(e, b"w:id") {
+                            let pos = at(&cur, &run);
+                            if let (Some(c), Some(t)) = (cur.as_mut(), notes.get(&id)) {
                                 c.notes.push((pos, t.clone()));
                             }
                         }
                     }
-                    b"w:tbl" => {
-                        tables += 1;
-                        table_depth += 1;
-                    }
-                    b"w:drawing" | b"w:pict" => images += 1,
+                    b"w:tbl" if !is_empty => ex.tables += 1,
                     _ => {}
                 }
             }
@@ -849,39 +1203,64 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
                     run.text.push_str(&s);
                 }
             }
-            Ok(Event::End(e)) => match e.name().as_ref() {
-                b"w:t" => in_t = false,
-                b"w:pPr" => in_ppr = false,
-                b"w:rPr" => in_rpr = false,
-                b"w:r" => {
-                    if let Some(c) = cur.as_mut() {
-                        if !run.text.is_empty() {
-                            run.settle();
-                            c.runs.push(std::mem::take(&mut run));
+            Ok(Event::End(e)) => {
+                if drawing.is_some() {
+                    drawing_depth = drawing_depth.saturating_sub(1);
+                    if drawing_depth == 0 {
+                        let (pic, text_box) = drawing.take().unwrap();
+                        if !pic.rid.is_empty() {
+                            let pos = at(&cur, &run);
+                            if let Some(c) = cur.as_mut() {
+                                c.pics.push((pos, pic));
+                            }
+                        } else if !text_box && e.name().as_ref() != b"w:object" {
+                            ex.shapes += 1;
+                        }
+                        continue;
+                    }
+                }
+                match e.name().as_ref() {
+                    b"w:t" => in_t = false,
+                    b"w:pPr" => in_ppr = false,
+                    b"w:rPr" => in_rpr = false,
+                    b"w:sectPr" => in_body_sect = false,
+                    b"w:r" => {
+                        if let Some(c) = cur.as_mut() {
+                            if !run.text.is_empty() {
+                                run.settle();
+                                c.runs.push(std::mem::take(&mut run));
+                            }
                         }
                     }
-                }
-                b"w:tbl" => table_depth = table_depth.saturating_sub(1),
-                b"w:p" => {
-                    if let Some(mut c) = cur.take() {
-                        c.bold_all = !c.runs.is_empty() && c.runs.iter().all(|r| r.bold || r.text.trim().is_empty());
-                        out.push(c);
+                    b"w:p" => {
+                        if let Some(mut c) = cur.take() {
+                            c.bold_all = !c.runs.is_empty() && c.runs.iter().all(|r| r.bold || r.text.trim().is_empty());
+                            out.push(c);
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
     }
-    let _ = table_depth;
-    if tables > 0 {
-        report.push(ReportLine { kind: "changed".into(), text: format!("{tables} טבלאות יובאו כטקסט רציף, בלי מבנה טבלה") });
+    if let (Some(w), (Some(l), Some(r))) = (page_w, margins) {
+        ex.text_w_pt = Some(w - l - r).filter(|w| *w > 36.0);
     }
-    if images > 0 {
-        report.push(ReportLine { kind: "dropped".into(), text: format!("{images} תמונות לא יובאו. אפשר להוסיף תמונה בשער ובעמודים נבחרים") });
+    if ex.tables > 0 {
+        let text = if ex.tables == 1 { "טבלה אחת יובאה כטקסט רציף, בלי מבנה טבלה".to_string() } else { format!("{} טבלאות יובאו כטקסט רציף, בלי מבנה טבלה", ex.tables) };
+        report.push(ReportLine { kind: "changed".into(), text });
     }
-    out
+    if ex.shapes > 0 {
+        let text = if ex.shapes == 1 {
+            "ציור אחד של Word (תרשים או צורה) לא יובא. אפשר לשמור אותו כתמונה ולהוסיף בעורך".to_string()
+        } else {
+            format!("{} ציורים של Word (תרשימים, צורות) לא יובאו. אפשר לשמור אותם כתמונה ולהוסיף בעורך", ex.shapes)
+        };
+        report.push(ReportLine { kind: "dropped".into(), text });
+    }
+    (out, ex)
 }
 
 pub fn preview(paths: &[std::path::PathBuf], choices: Option<&[ImpHead]>) -> Result<DocxPreview, String> {
@@ -964,9 +1343,27 @@ fn make_para(
     p: &ImpPara,
     style: &str,
     idx: FractionalIndex,
+    content_w: f32,
     notes_prev: &mut Option<FractionalIndex>,
     notes_acc: &mut Vec<ParagraphNode>,
 ) -> ParagraphNode {
+    if let Some(img) = &p.image {
+        // As a picture added in the editor: centered, its width the part of
+        // the text block it took in Word.
+        let w = (img.frac * content_w).max(1.0);
+        let ratio = if img.w_px > 0 { img.h_px as f32 / img.w_px as f32 } else { 1.0 };
+        return ParagraphNode::new(idx, "body", "").with_image(tok_core::model::ImageAttachment {
+            asset_path: img.asset.clone(),
+            width_pt: w,
+            height_pt: (w * ratio).max(1.0),
+            intrinsic_width_px: img.w_px,
+            intrinsic_height_px: img.h_px,
+            alignment: tok_core::styles::TextAlignment::Center,
+            caption: None,
+            page_fill: Default::default(),
+            stretch: false,
+        });
+    }
     let mut node = ParagraphNode::new(idx, style, &p.text);
     node.heading_level = heading_level_of_style(style);
     let n = node.text.chars().count();
@@ -1045,6 +1442,7 @@ pub fn apply_import(
     body.main_flow_mut().unwrap().paragraphs.clear();
 
     let head_ids = add_styles(root, meta, &imp, false);
+    let content_w = meta.design.content_width_pt();
 
     for (i, ch) in imp.chapters.iter().enumerate() {
         let kind = kinds.and_then(|k| k.get(i)).cloned().unwrap_or_else(|| ch.kind.clone());
@@ -1074,7 +1472,7 @@ pub fn apply_import(
                 prev = Some(n.clone());
                 n
             };
-            let node = make_para(p, &style, idx, &mut notes_prev, &mut notes_acc);
+            let node = make_para(p, &style, idx, content_w, &mut notes_prev, &mut notes_acc);
             flow.paragraphs.push(node);
         }
         if !notes_acc.is_empty() {
@@ -1115,7 +1513,7 @@ pub fn import_many(paths: &[std::path::PathBuf], choices: Option<&[ImpHead]>) ->
     if paths.is_empty() {
         return Err("לא נבחר קובץ.".into());
     }
-    let mut all = Imported { chapters: Vec::new(), report: Vec::new(), footnotes: 0, words: 0, custom_styles: Vec::new(), heads: Vec::new() };
+    let mut all = Imported { chapters: Vec::new(), report: Vec::new(), footnotes: 0, words: 0, custom_styles: Vec::new(), heads: Vec::new(), assets: Vec::new() };
     let mut notes: Vec<ReportLine> = Vec::new();
     for path in paths {
         let stem = file_stem(path);
@@ -1131,6 +1529,11 @@ pub fn import_many(paths: &[std::path::PathBuf], choices: Option<&[ImpHead]>) ->
         }
         all.footnotes += imp.footnotes;
         all.words += imp.words;
+        for (a, bytes) in imp.assets {
+            if !all.assets.iter().any(|(x, _)| *x == a) {
+                all.assets.push((a, bytes));
+            }
+        }
         for n in imp.custom_styles {
             if !all.custom_styles.contains(&n) {
                 all.custom_styles.push(n);
@@ -1155,6 +1558,11 @@ pub fn import_many(paths: &[std::path::PathBuf], choices: Option<&[ImpHead]>) ->
     all.report.push(ReportLine { kind: "kept".into(), text: format!("{n_heads} כותרות נשמרו ככותרות") });
     if all.footnotes > 0 {
         all.report.push(ReportLine { kind: "kept".into(), text: format!("{} הערות שוליים נקראו מהקבצים", all.footnotes) });
+    }
+    let n_pics = all.chapters.iter().flat_map(|c| c.paras.iter()).filter(|p| p.image.is_some()).count();
+    if n_pics > 0 {
+        let text = if n_pics == 1 { "תמונה אחת יובאה במקומה בטקסט".to_string() } else { format!("{n_pics} תמונות יובאו, כל אחת במקומה בטקסט") };
+        all.report.push(ReportLine { kind: "kept".into(), text });
     }
     if all.heads.iter().any(|h| !h.auto) {
         all.report.push(ReportLine {
@@ -1218,6 +1626,7 @@ pub fn insert_into(
         return Err("לא נמצא טקסט בקובץ.".into());
     }
     let head_ids = add_styles(root, meta, &imp, true);
+    let content_w = meta.design.content_width_pt();
     let mut notes_prev: Option<FractionalIndex> = root
         .sections
         .iter()
@@ -1227,7 +1636,7 @@ pub fn insert_into(
     let mut notes_acc: Vec<ParagraphNode> = Vec::new();
     let nodes: Vec<ParagraphNode> = paras
         .iter()
-        .map(|p| make_para(p, &style_of(p, &head_ids), FractionalIndex::initial(), &mut notes_prev, &mut notes_acc))
+        .map(|p| make_para(p, &style_of(p, &head_ids), FractionalIndex::initial(), content_w, &mut notes_prev, &mut notes_acc))
         .collect();
     let first = nodes.first().map(|n| n.id.to_string());
     let words = nodes.iter().map(|n| n.text.split_whitespace().count()).sum();
@@ -1576,7 +1985,7 @@ mod tests {
 <w:p><w:r><w:rPr><w:i/><w:rtl/></w:rPr><w:t>לא נטוי</w:t></w:r><w:r><w:rPr><w:iCs/></w:rPr><w:t>נטוי</w:t></w:r></w:p>
 </w:body></w:document>"#;
         let mut report = Vec::new();
-        let p = parse_document(xml, &HashMap::new(), &mut report);
+        let (p, _) = parse_document(xml, &HashMap::new(), &mut report);
         let bold: Vec<Vec<bool>> = p.iter().map(|p| p.runs.iter().map(|r| r.bold).collect()).collect();
         assert_eq!(bold, [vec![false], vec![true], vec![true], vec![true, false], vec![false, false]]);
         let italic: Vec<bool> = p[4].runs.iter().map(|r| r.italic).collect();
@@ -1590,7 +1999,7 @@ mod tests {
     fn a_manual_line_break_stays_inside_the_paragraph() {
         let xml = r#"<w:document><w:body><w:p><w:r><w:t>כותרת ארוכה</w:t><w:br/><w:t>המשך</w:t></w:r></w:p><w:p><w:r><w:t>א</w:t><w:br w:type="page"/><w:t>ב</w:t></w:r></w:p></w:body></w:document>"#;
         let mut report = Vec::new();
-        let raws = parse_document(xml, &HashMap::new(), &mut report);
+        let (raws, _) = parse_document(xml, &HashMap::new(), &mut report);
         let texts: Vec<String> = raws.iter().map(|p| p.runs.iter().map(|r| r.text.as_str()).collect()).collect();
         assert_eq!(texts, ["כותרת ארוכה\u{2028}המשך", "אב"]);
         assert_eq!(crate::layout::one_line("כותרת ארוכה\u{2028}המשך"), "כותרת ארוכה המשך");
@@ -1724,5 +2133,265 @@ mod tests {
         assert_eq!(heading_depth("h12"), None);
         assert_eq!(heading_depth("hakdasha"), None);
         assert_eq!(heading_depth("imp-1a2b"), None);
+    }
+
+    /// A picture as Word writes it: inline, `cx`/`cy` in EMU.
+    fn inline_pic(rid: &str, w_pt: f32, h_pt: f32) -> String {
+        let (cx, cy) = ((w_pt * 12_700.0) as i64, (h_pt * 12_700.0) as i64);
+        format!(
+            r#"<w:r><w:drawing><wp:inline><wp:extent cx="{cx}" cy="{cy}"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="{rid}"/></pic:blipFill><pic:spPr><a:xfrm><a:ext cx="1" cy="1"/></a:xfrm></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+        )
+    }
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(w, h, image::Rgb([200, 120, 40]));
+        let mut v = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut v), image::ImageFormat::Png).unwrap();
+        v
+    }
+
+    /// A Word file with pictures of every kind the import meets. Its page is
+    /// 600pt wide with margins of 75pt: a text block of 450pt.
+    fn pictures_docx() -> std::path::PathBuf {
+        let mut gif = Vec::new();
+        image::RgbImage::from_pixel(30, 10, image::Rgb([0, 0, 0])).write_to(&mut std::io::Cursor::new(&mut gif), image::ImageFormat::Gif).unwrap();
+        let rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/>
+<Relationship Id="rId6" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image2.emf"/>
+<Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="file:///C:/pics/far.png" TargetMode="External"/>
+<Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="/word/media/image3.gif"/>
+<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image4.png"/>
+</Relationships>"#;
+        let t = |s: &str| format!("<w:r><w:t>{s}</w:t></w:r>");
+        let mut body = String::new();
+        body += &format!("<w:p>{}</w:p>", t("פתיחה"));
+        // A picture alone in its paragraph, half the text block wide.
+        body += &format!(r#"<w:p><w:pPr><w:jc w:val="center"/></w:pPr>{}</w:p>"#, inline_pic("rId5", 225.0, 112.5));
+        // Text and a picture after it; the same picture again, stored once.
+        body += &format!("<w:p>{}{}</w:p>", t("לפני התמונה"), inline_pic("rId5", 450.0, 225.0));
+        // A picture at the start of a paragraph with text.
+        body += &format!("<w:p>{}{}</w:p>", inline_pic("rId9", 900.0, 90.0), t("אחרי התמונה"));
+        // Word's two copies of one drawing: only the first is read.
+        body += &format!(
+            r#"<w:p><w:r><mc:AlternateContent><mc:Choice Requires="wps">{}</mc:Choice><mc:Fallback><w:pict><v:shape style="width:100pt;height:50pt"><v:imagedata r:id="rId5"/></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>"#,
+            inline_pic("rId8", 90.0, 30.0).trim_start_matches("<w:r>").trim_end_matches("</w:r>")
+        );
+        // An old (VML) picture, its size in the shape's style.
+        body += r#"<w:p><w:r><w:pict><v:shape style="width:2in;height:1in"><v:imagedata r:id="rId9"/></v:shape></w:pict></w:r></w:p>"#;
+        // What cannot come: an EMF, a linked picture, a chart.
+        body += &format!("<w:p>{}</w:p>", inline_pic("rId6", 100.0, 100.0));
+        body += r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="100" cy="100"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:link="rId7"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+        body += r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="100" cy="100"/><a:graphic><a:graphicData><c:chart r:id="rId99"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+        // A text box: its text comes in, and it is not a lost drawing.
+        body += r#"<w:p><w:r><w:drawing><wp:anchor><wp:extent cx="100" cy="100"/><a:graphic><a:graphicData><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>בתוך תיבה</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>"#;
+        body += &format!("<w:p>{}</w:p>", t("סוף"));
+        body += r#"<w:sectPr><w:pgSz w:w="12000" w:h="16000"/><w:pgMar w:top="1440" w:right="1500" w:bottom="1440" w:left="1500"/></w:sectPr>"#;
+        let doc = format!(r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="w" xmlns:wp="wp" xmlns:a="a" xmlns:pic="pic" xmlns:r="r" xmlns:mc="mc" xmlns:v="v" xmlns:wps="wps" xmlns:c="c"><w:body>{body}</w:body></w:document>"#);
+        let dir = std::env::temp_dir().join(format!("keter-docx-pics-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pics.docx");
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        for (name, bytes) in [
+            ("word/document.xml", doc.into_bytes()),
+            ("word/_rels/document.xml.rels", rels.as_bytes().to_vec()),
+            ("word/media/image1.png", png(40, 20)),
+            ("word/media/image2.emf", b"\x01\x00\x00\x00 not a picture we read".to_vec()),
+            ("word/media/image3.gif", gif),
+            ("word/media/image4.png", png(100, 10)),
+        ] {
+            z.start_file(name, o).unwrap();
+            z.write_all(&bytes).unwrap();
+        }
+        z.finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn pictures_come_in_where_they_stand_in_the_text() {
+        let imp = import(&pictures_docx(), None).unwrap();
+        let paras: Vec<&ImpPara> = imp.chapters.iter().flat_map(|c| c.paras.iter()).collect();
+        let shape: Vec<String> = paras
+            .iter()
+            .map(|p| match &p.image {
+                Some(i) => format!("[{}x{} {:.2}]", i.w_px, i.h_px, i.frac),
+                None => p.text.clone(),
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                "פתיחה",
+                "[40x20 0.50]",
+                "לפני התמונה",
+                "[40x20 1.00]",
+                "[100x10 1.00]",
+                "אחרי התמונה",
+                "[30x10 0.20]",
+                "[100x10 0.32]",
+                "בתוך תיבה",
+                "סוף",
+            ],
+            "each picture in its place, its width a part of Word's text block (450pt)"
+        );
+        assert!(paras.iter().filter(|p| p.image.is_some()).all(|p| p.role == "image"));
+        // One file for the picture used twice; the GIF made a PNG.
+        assert_eq!(imp.assets.len(), 3);
+        assert!(imp.assets.iter().all(|(a, b)| tok_pdf::decode_image(b).is_ok() && a.ends_with(".png")));
+        let report: Vec<String> = imp.report.iter().map(|r| format!("{}: {}", r.kind, r.text)).collect();
+        assert!(report.iter().any(|r| r.starts_with("kept: 5 תמונות יובאו")), "{report:?}");
+        assert!(report.iter().any(|r| r.starts_with("dropped: תמונה אחת (קובץ EMF) לא יובאה")), "{report:?}");
+        assert!(report.iter().any(|r| r.starts_with("dropped: תמונה אחת מקושרת")), "{report:?}");
+        assert!(report.iter().any(|r| r.starts_with("dropped: ציור אחד של Word")), "the chart, and not the text box: {report:?}");
+    }
+
+    #[test]
+    fn imported_pictures_are_in_the_book_and_on_its_pages() {
+        let imp = import(&pictures_docx(), None).unwrap();
+        let mut b = new_book_from(Some(imp));
+        let body = b.root.sections.iter().find(|s| s.main_flow().is_some_and(|f| f.paragraphs.iter().any(|p| p.image.is_some()))).expect("pictures in the body");
+        let pics: Vec<&ParagraphNode> = body.main_flow().unwrap().paragraphs.iter().filter(|p| p.image.is_some()).collect();
+        assert_eq!(pics.len(), 5);
+        let assets: Vec<String> = b.pkg.image_assets().iter().map(|(a, _)| a.to_string()).collect();
+        for p in &pics {
+            assert!(assets.contains(&p.image.as_ref().unwrap().asset_path), "the picture's file is in the book");
+        }
+        // Half of Word's text block is half of the book's.
+        let cw = b.meta.design.content_width_pt();
+        let first = pics[0].image.as_ref().unwrap();
+        assert!((first.width_pt - cw * 0.5).abs() < 0.5, "{} of {cw}", first.width_pt);
+        assert!((first.height_pt - first.width_pt * 0.5).abs() < 0.5, "in proportion");
+        let lay = b.relayout_now();
+        let placed: usize = lay.pages.iter().map(|p| p.images.len()).sum();
+        assert_eq!(placed, 5, "every picture is drawn");
+        assert_no_text_over_pictures(&lay);
+    }
+
+
+    /// A book in two columns: text, a picture as wide as it can be, more text.
+    /// `span`: the picture is spread over both columns.
+    fn two_column_picture(span: bool) -> (crate::book::Book, tok_core::id::NodeId) {
+        let mut b = new_book_from(None);
+        b.meta.design.columns = 2;
+        let bytes = png(200, 100);
+        let asset = picture_asset(&bytes);
+        b.pkg.add_image_asset(&asset, bytes);
+        let cw = b.meta.design.content_width_pt();
+        let sec = b.root.sections.iter_mut().find(|s| s.name == "גוף הספר").unwrap();
+        let flow = sec.main_flow_mut().unwrap();
+        flow.paragraphs.clear();
+        let line = "שורה של טקסט רגיל בגוף הספר שממלאת את הטור עד סופו ועוד קצת. ".repeat(3);
+        let mut texts: Vec<ParagraphNode> = (0..8).map(|_| ParagraphNode::new(FractionalIndex::initial(), "body", &line)).collect();
+        let mut pic = ParagraphNode::new(FractionalIndex::initial(), "body", "").with_image(tok_core::model::ImageAttachment {
+            asset_path: asset,
+            width_pt: cw,
+            height_pt: cw / 2.0,
+            intrinsic_width_px: 200,
+            intrinsic_height_px: 100,
+            alignment: tok_core::styles::TextAlignment::Center,
+            caption: None,
+            page_fill: Default::default(),
+            stretch: false,
+        });
+        if span {
+            pic.style_patches.push(tok_core::styles::StylePatch { column_span: Some(tok_core::styles::ColumnSpanMode::SpanAllColumns), ..Default::default() });
+        }
+        let id = pic.id;
+        let after = texts.split_off(4);
+        flow.paragraphs.extend(texts);
+        flow.paragraphs.push(pic);
+        flow.paragraphs.extend(after);
+        reindex(&mut flow.paragraphs);
+        b.meta.design.apply(&mut b.root);
+        (b, id)
+    }
+
+    #[test]
+    fn a_picture_in_two_columns_is_as_wide_as_its_column() {
+        let (mut b, id) = two_column_picture(false);
+        let cw = b.meta.design.content_width_pt();
+        let gutter = crate::design::mm_to_pt(b.meta.design.gutter_mm);
+        let col_w = (cw - gutter) / 2.0;
+        let lay = b.relayout_now();
+        let img = lay.pages.iter().flat_map(|p| p.images.iter()).find(|i| i.paragraph_id == Some(id)).expect("placed");
+        assert!((img.rect.width - col_w).abs() < 1.0, "{} in a column of {col_w}", img.rect.width);
+        assert!((img.rect.height - col_w / 2.0).abs() < 1.0, "in proportion");
+    }
+
+    #[test]
+    fn a_picture_spread_over_the_columns_takes_the_whole_width_between_them() {
+        let (mut b, id) = two_column_picture(true);
+        let cw = b.meta.design.content_width_pt();
+        let lay = b.relayout_now();
+        let (pi, page) = lay.pages.iter().enumerate().find(|(_, p)| p.images.iter().any(|i| i.paragraph_id == Some(id))).expect("placed");
+        let img = page.images.iter().find(|i| i.paragraph_id == Some(id)).unwrap();
+        assert!((img.rect.width - cw).abs() < 1.0, "{} of {cw}", img.rect.width);
+        // Two columns of text above it and two below, on its own page.
+        let lines: Vec<(f32, f32)> = page
+            .frames
+            .iter()
+            .filter(|f| f.flow_id == "main")
+            .flat_map(|f| f.lines.iter().filter(|l| !l.text.is_empty()).map(move |l| (f.rect.x, f.rect.y + l.baseline_y)))
+            .collect();
+        let top = img.rect.y;
+        let bottom = img.rect.y + img.rect.height;
+        let xs = |above: bool| {
+            let mut v: Vec<i32> = lines.iter().filter(|(_, y)| if above { *y < top } else { *y > bottom }).map(|(x, _)| *x as i32).collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        assert_eq!(xs(true).len(), 2, "page {pi}: two columns above the picture: {lines:?} / {top}");
+        assert_eq!(xs(false).len(), 2, "page {pi}: two columns below the picture: {lines:?} / {bottom}");
+        assert!(lines.iter().all(|(_, y)| *y < top || *y > bottom), "no text over the picture");
+    }
+
+
+    /// No line of text is drawn over a picture.
+    fn assert_no_text_over_pictures(lay: &crate::layout::Layout) {
+        for (pi, page) in lay.pages.iter().enumerate() {
+            for f in &page.frames {
+                for l in f.lines.iter().filter(|l| !l.text.trim().is_empty()) {
+                    let (top, bottom) = (f.rect.y + l.baseline_y - l.height * 0.8, f.rect.y + l.baseline_y);
+                    for im in &page.images {
+                        let across = f.rect.x < im.rect.x + im.rect.width && im.rect.x < f.rect.x + f.rect.width;
+                        let over = top < im.rect.y + im.rect.height - 0.5 && im.rect.y + 0.5 < bottom;
+                        assert!(!(across && over), "page {pi}: \"{}\" over a picture at {:?}", l.text, im.rect);
+                    }
+                }
+            }
+        }
+    }
+
+    /// When the columns of a page are evened out, a picture in a column moves
+    /// down with the lines around it.
+    #[test]
+    fn evening_out_the_columns_moves_their_pictures_too() {
+        let rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="x"><Relationship Id="rId1" Target="media/a.png"/><Relationship Id="rId2" Target="media/b.png"/></Relationships>"#;
+        let t = "זהו טקסט לדוגמה בגוף הספר, כדי לראות איך התמונות נכנסות במקומן בין הפסקאות. ";
+        let p = |s: String| format!("<w:p><w:r><w:t>{s}</w:t></w:r></w:p>");
+        let mut body = String::new();
+        body += r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>פרק</w:t></w:r></w:p>"#;
+        body += &p(t.repeat(3));
+        body += &format!("<w:p>{}</w:p>", inline_pic("rId1", 113.0, 38.0));
+        body += &p("תא עם טקסט".into());
+        body += &format!("<w:p>{}</w:p>", inline_pic("rId2", 85.0, 57.0));
+        body += &p(t.repeat(6));
+        let doc = format!(r#"<w:document xmlns:w="w" xmlns:wp="wp" xmlns:a="a" xmlns:pic="pic" xmlns:r="r"><w:body>{body}</w:body></w:document>"#);
+        let dir = std::env::temp_dir().join(format!("keter-docx-even-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("even.docx");
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        for (name, bytes) in [("word/document.xml", doc.into_bytes()), ("word/_rels/document.xml.rels", rels.as_bytes().to_vec()), ("word/media/a.png", png(300, 100)), ("word/media/b.png", png(90, 60))] {
+            z.start_file(name, o).unwrap();
+            z.write_all(&bytes).unwrap();
+        }
+        z.finish().unwrap();
+        let mut b = new_book_from(Some(import(&path, None).unwrap()));
+        b.meta.design.columns = 2;
+        let lay = b.relayout_now();
+        assert_eq!(lay.pages.iter().map(|p| p.images.len()).sum::<usize>(), 2);
+        assert_no_text_over_pictures(&lay);
     }
 }

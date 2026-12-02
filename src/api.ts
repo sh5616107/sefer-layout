@@ -153,6 +153,10 @@ export interface ParaImage {
   fill: "" | "margins" | "page";
   /** On a page of its own: stretched to the area, not in proportion. */
   stretch: boolean;
+  /** The columns of the part it is in. */
+  cols: number;
+  /** Spread over all the columns, not in one of them. */
+  span: boolean;
 }
 export interface Para { id: string; style: string; text: string; spans: Span[]; image?: ParaImage; page_break?: boolean }
 export interface ParaIn { id?: string | null; style: string; text: string; spans: Span[] }
