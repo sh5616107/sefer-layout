@@ -751,6 +751,19 @@ impl Design {
         for t in &self.text_styles {
             styles.push(t.style(&body));
         }
+        // The text of tables: a little smaller than the body, no indent.
+        let tsize = ((body.font_size_pt * 0.9) * 2.0).round() / 2.0;
+        styles.push(ParagraphStyle {
+            id: crate::table::TABLE.into(),
+            name: "טבלה".into(),
+            font_size_pt: tsize,
+            line_height_pt: (body.line_height_pt * tsize / body.font_size_pt.max(1.0) * 2.0).round() / 2.0,
+            first_line_indent_pt: 0.0,
+            space_before_pt: 0.0,
+            space_after_pt: 0.0,
+            column_span: tok_core::styles::ColumnSpanMode::SingleColumn,
+            ..body.clone()
+        });
         styles.push(ParagraphStyle {
             id: "note".into(),
             name: "הערה".into(),

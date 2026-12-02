@@ -1001,6 +1001,9 @@ fn layout_once(
     crate::pagetpl::chapter_end_ornaments(&mut doc, meta, content.width);
     fit_images(&mut doc, content.width, content.height);
     let fn_numbers = prepare_footnotes(&mut doc, meta, note_pages);
+    // After the footnotes: a cell shows its notes' numbers, and the row keeps
+    // the references.
+    let tables = crate::table::prepare(&mut doc, meta, engine, content.width);
     let has_toc = doc
         .sections
         .iter()
@@ -1068,6 +1071,7 @@ fn layout_once(
     let heads = heading_pars(&doc);
     balance_columns(&mut pages, &meta.page_fill, &heads);
     fill_to_notes(&mut pages, crate::book::engine_config_for(&meta.design).footnote_gap_pt, &heads);
+    crate::table::draw(&mut pages, &tables);
     crate::pagetpl::add_frames(&mut pages, &page_part, meta, engine);
 
     let page_first_par: Vec<Option<String>> = pages

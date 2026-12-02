@@ -1382,6 +1382,9 @@ pub fn svg_for(path: &str) -> Option<String> {
     if let Some(rest) = path.strip_prefix(NOTESEP) {
         return note_sep_svg(rest);
     }
+    if let Some(rest) = path.strip_prefix(crate::table::RULES_ASSET) {
+        return crate::table::rules_svg(rest);
+    }
     let rest = path.strip_prefix("tpl/frame/")?;
     let (look, size) = rest.split_once('/')?;
     let (w, h) = size.split_once('x')?;

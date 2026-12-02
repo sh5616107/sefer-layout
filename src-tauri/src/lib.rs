@@ -16,6 +16,7 @@ mod meta;
 mod pagetpl;
 mod proof;
 mod svg;
+mod table;
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;

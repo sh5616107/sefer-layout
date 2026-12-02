@@ -297,6 +297,10 @@ pub struct UiMeta {
     /// Pages (by their first paragraph) whose short columns may take as much
     /// extra space between lines and paragraphs as needed to end evenly.
     pub page_fill: Vec<String>,
+    /// The settings of each table, by the id of its first row. A row with
+    /// settings starts a table of its own (see `table`).
+    #[serde(default)]
+    pub tables: HashMap<String, crate::table::TableMeta>,
     /// Section ends (by the paragraph that closes the section) whose end
     /// ornament is left out: it would stand alone on a page of its own.
     pub end_orn_skip: Vec<String>,
@@ -391,6 +395,7 @@ impl Default for UiMeta {
             par_space: HashMap::new(),
             par_numbered: Vec::new(),
             page_fill: Vec::new(),
+            tables: HashMap::new(),
             end_orn_skip: Vec::new(),
             chapter_orn: None,
             chapter_orn_pos: "before".into(),

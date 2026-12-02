@@ -67,28 +67,25 @@ struct RawPara {
     /// The pictures in the paragraph, each at the place in its text where it
     /// stands (in letters).
     pics: Vec<(usize, RawPic)>,
-    /// A row of a table: the text of its cells in one paragraph.
+    /// A row of a table: the text of its cells in one paragraph, with
+    /// `table::CELL` between them.
     table_row: bool,
+    /// The first row of a table: the widths of its columns in Word (any
+    /// unit; empty when the file does not give them).
+    table_start: Option<Vec<f32>>,
 }
-
-/// Between the cells of a table row brought in as one paragraph.
-pub const CELL_SEP: &str = " | ";
 
 impl RawPara {
     fn len(&self) -> usize {
         self.runs.iter().map(|r| r.text.chars().count()).sum()
     }
 
-    /// Adds a paragraph of a cell to the row: after the cell's earlier
-    /// paragraphs with a space, after the row's earlier cells with
-    /// `CELL_SEP`. Its footnotes and pictures keep their places.
+    /// Adds a paragraph of a cell to the row, after the cell's earlier
+    /// paragraphs with a line break. Its footnotes and pictures keep their
+    /// places.
     fn append_cell_para(&mut self, c: RawPara, same_cell: bool) {
-        if self.runs.is_empty() && self.pics.is_empty() {
-            self.style_id = c.style_id.clone();
-            self.center = c.center;
-        } else {
-            let sep = if same_cell { " " } else { CELL_SEP };
-            self.runs.push(Run { text: sep.into(), ..Default::default() });
+        if same_cell {
+            self.runs.push(Run { text: tok_typeset::engine::LINE_BREAK.to_string(), ..Default::default() });
         }
         let at = self.len();
         self.notes.extend(c.notes.into_iter().map(|(p, t)| (p + at, t)));
@@ -131,6 +128,9 @@ pub struct ImpPara {
     pub head: Option<String>,
     /// A picture of the file, in a paragraph of its own (role "image").
     pub image: Option<ImpImage>,
+    /// The first row of a table (role "table"): the widths of its columns
+    /// as parts of the table's (empty: by their text).
+    pub table: Option<Vec<f32>>,
 }
 
 /// A picture brought from the Word file. Its bytes are in `Imported::assets`
@@ -483,7 +483,7 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
         // is just its pictures).
         let has_text = rp.runs.iter().any(|r| !r.text.trim().is_empty());
         let (lead, trail): (Vec<_>, Vec<_>) = std::mem::take(&mut rp.pics).into_iter().partition(|(pos, _)| *pos == 0 || !has_text);
-        let pic_para = |image: ImpImage| ImpPara { role: "image".into(), text: String::new(), spans: vec![], notes: vec![], style_name: None, head: None, image: Some(image) };
+        let pic_para = |image: ImpImage| ImpPara { role: "image".into(), text: String::new(), spans: vec![], notes: vec![], style_name: None, head: None, image: Some(image), table: None };
         for (_, raw) in &lead {
             if let Some(image) = pics.take(&mut z, &rels, raw) {
                 paras.push((pic_para(image), false));
@@ -495,7 +495,11 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
         'text: {
             // A row of a table is running text: never a heading, and not in
             // the styles of its cells.
-            let (name, role, known) = if rp.table_row { (String::new(), "body".to_string(), true) } else { (name, role, known) };
+            let (name, role, known) = if rp.table_row { (String::new(), crate::table::TABLE.to_string(), true) } else { (name, role, known) };
+            let table_widths = rp.table_start.as_ref().map(|g| {
+                let sum: f32 = g.iter().sum();
+                if sum > 0.0 && g.iter().all(|w| *w > 0.0) { g.iter().map(|w| w / sum).collect() } else { Vec::new() }
+            });
             looks.push(if rp.table_row { None } else { look_of(&rp, &styles) });
             // A style of the user's own that is a heading by its outline level
             // (its own, or one inherited from "heading 1" and the like) keeps
@@ -512,8 +516,8 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
                 }
             }
             let t = text.trim_end();
-            if t.trim().is_empty() && rp.notes.is_empty() {
-                paras.push((ImpPara { role: "empty".into(), text: String::new(), spans: vec![], notes: vec![], style_name: None, head: None, image: None }, rp.section_break));
+            if t.trim().is_empty() && rp.notes.is_empty() && !rp.table_row {
+                paras.push((ImpPara { role: "empty".into(), text: String::new(), spans: vec![], notes: vec![], style_name: None, head: None, image: None, table: None }, rp.section_break));
                 break 'text;
             }
             let keep = t.chars().count();
@@ -539,7 +543,7 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
                 report.push(ReportLine { kind: "changed".into(), text: format!("שורה מודגשת קצרה סומנה ככותרת: {}", t.chars().take(30).collect::<String>()) });
             }
             paras.push((
-                ImpPara { role, text: t.to_string(), spans, notes: rp.notes, style_name, head, image: None },
+                ImpPara { role, text: t.to_string(), spans, notes: rp.notes, style_name, head, image: None, table: table_widths },
                 rp.section_break,
             ));
         }
@@ -833,7 +837,7 @@ fn from_plain(text: &str) -> Imported {
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .map(|l| ImpPara { role: "body".into(), text: l.to_string(), spans: vec![], notes: vec![], style_name: None, head: None, image: None })
+        .map(|l| ImpPara { role: "body".into(), text: l.to_string(), spans: vec![], notes: vec![], style_name: None, head: None, image: None, table: None })
         .collect();
     let words = paras.iter().map(|p| p.text.split_whitespace().count()).sum();
     Imported {
@@ -1100,6 +1104,13 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
     let mut tbl_depth = 0usize;
     let mut row: Option<RawPara> = None;
     let mut cell_has_text = false;
+    // The cells of the row so far, the columns the current cell takes
+    // (`w:gridSpan`), the widths of the table's columns, and whether the next
+    // row is its first.
+    let mut cells_in_row = 0usize;
+    let mut cell_span = 1usize;
+    let mut grid: Vec<f32> = Vec::new();
+    let mut first_row = false;
     // Where the text of the current paragraph has got to, in letters.
     let at = |c: &Option<RawPara>, run: &Run| -> usize {
         c.as_ref().map_or(0, |c| c.runs.iter().map(|r| r.text.chars().count()).sum::<usize>()) + run.text.chars().count()
@@ -1237,11 +1248,27 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
                     b"w:tbl" if !is_empty => {
                         if tbl_depth == 0 {
                             ex.tables += 1;
+                            grid.clear();
+                            first_row = true;
                         }
                         tbl_depth += 1;
                     }
-                    b"w:tr" if !is_empty && tbl_depth == 1 => row = Some(RawPara { table_row: true, ..Default::default() }),
-                    b"w:tc" if tbl_depth == 1 => cell_has_text = false,
+                    b"w:gridCol" if tbl_depth == 1 => grid.push(attr(e, b"w:w").and_then(|v| v.parse().ok()).unwrap_or(0.0)),
+                    b"w:tr" if !is_empty && tbl_depth == 1 => {
+                        row = Some(RawPara { table_row: true, table_start: std::mem::take(&mut first_row).then(|| grid.clone()), ..Default::default() });
+                        cells_in_row = 0;
+                    }
+                    b"w:tc" if tbl_depth == 1 => {
+                        if let Some(rw) = row.as_mut() {
+                            if cells_in_row > 0 {
+                                rw.runs.push(Run { text: crate::table::CELL.to_string(), ..Default::default() });
+                            }
+                        }
+                        cells_in_row += 1;
+                        cell_has_text = false;
+                        cell_span = 1;
+                    }
+                    b"w:gridSpan" if tbl_depth == 1 => cell_span = attr(e, b"w:val").and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, 63),
                     _ => {}
                 }
             }
@@ -1296,11 +1323,17 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
                             }
                         }
                     }
+                    // A cell over several columns: the ones it covers stay empty.
+                    b"w:tc" if tbl_depth == 1 => {
+                        if let Some(rw) = row.as_mut() {
+                            for _ in 1..cell_span {
+                                rw.runs.push(Run { text: crate::table::CELL.to_string(), ..Default::default() });
+                            }
+                        }
+                    }
                     b"w:tr" if tbl_depth == 1 => {
                         if let Some(rw) = row.take() {
-                            if !rw.runs.is_empty() || !rw.pics.is_empty() {
-                                out.push(rw);
-                            }
+                            out.push(rw);
                         }
                     }
                     b"w:tbl" => tbl_depth = tbl_depth.saturating_sub(1),
@@ -1315,12 +1348,8 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
         ex.text_w_pt = Some(w - l - r).filter(|w| *w > 36.0);
     }
     if ex.tables > 0 {
-        let text = if ex.tables == 1 {
-            "טבלה אחת יובאה כטקסט: כל שורה בה היא פסקה, והתאים מופרדים בקו (|)".to_string()
-        } else {
-            format!("{} טבלאות יובאו כטקסט: כל שורה בהן היא פסקה, והתאים מופרדים בקו (|)", ex.tables)
-        };
-        report.push(ReportLine { kind: "changed".into(), text });
+        let text = if ex.tables == 1 { "טבלה אחת יובאה כטבלה".to_string() } else { format!("{} טבלאות יובאו כטבלאות", ex.tables) };
+        report.push(ReportLine { kind: "kept".into(), text });
     }
     if ex.shapes > 0 {
         let text = if ex.shapes == 1 {
@@ -1543,6 +1572,9 @@ pub fn apply_import(
                 n
             };
             let node = make_para(p, &style, idx, content_w, &mut notes_prev, &mut notes_acc);
+            if let Some(w) = &p.table {
+                meta.tables.insert(node.id.to_string(), crate::table::TableMeta { widths: w.clone() });
+            }
             flow.paragraphs.push(node);
         }
         if !notes_acc.is_empty() {
@@ -1706,7 +1738,13 @@ pub fn insert_into(
     let mut notes_acc: Vec<ParagraphNode> = Vec::new();
     let nodes: Vec<ParagraphNode> = paras
         .iter()
-        .map(|p| make_para(p, &style_of(p, &head_ids), FractionalIndex::initial(), content_w, &mut notes_prev, &mut notes_acc))
+        .map(|p| {
+            let node = make_para(p, &style_of(p, &head_ids), FractionalIndex::initial(), content_w, &mut notes_prev, &mut notes_acc);
+            if let Some(w) = &p.table {
+                meta.tables.insert(node.id.to_string(), crate::table::TableMeta { widths: w.clone() });
+            }
+            node
+        })
         .collect();
     let first = nodes.first().map(|n| n.id.to_string());
     let words = nodes.iter().map(|n| n.text.split_whitespace().count()).sum();
@@ -2465,7 +2503,8 @@ mod tests {
         assert_no_text_over_pictures(&lay);
     }
 
-    /// Each row of a table is one paragraph, its cells side by side.
+    /// Each row of a table is one paragraph, its cells side by side with
+    /// `table::CELL` between them.
     #[test]
     fn a_table_comes_in_a_row_to_a_paragraph() {
         let tc = |inner: &str| format!("<w:tc><w:tcPr/>{inner}</w:tc>");
@@ -2473,8 +2512,9 @@ mod tests {
         let bold = |s: &str| format!("<w:p><w:r><w:rPr><w:b/><w:bCs/></w:rPr><w:t>{s}</w:t></w:r></w:p>");
         let note = r#"<w:p><w:r><w:t>ראה</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>"#;
         let nested = format!("<w:tbl><w:tr>{}{}</w:tr></w:tbl>", tc(&p("פנימי א")), tc(&p("פנימי ב")));
+        let wide = r#"<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>רחב</w:t></w:r></w:p></w:tc>"#;
         let body = format!(
-            "{}<w:tbl><w:tblPr/><w:tr>{}{}{}</w:tr><w:tr>{}{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl>{}",
+            r#"{}<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/></w:tblGrid><w:tr>{}{}{}</w:tr><w:tr>{}{}{}</w:tr><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl>{}"#,
             p("לפני"),
             tc(&bold("שיטה")),
             tc(&bold("מקור")),
@@ -2484,6 +2524,8 @@ mod tests {
             tc(note),
             tc(&p("חיצוני")),
             tc(&nested),
+            wide,
+            tc(&p("אחרון")),
             p("אחרי")
         );
         let xml = format!("<w:document><w:body>{body}</w:body></w:document>");
@@ -2491,12 +2533,18 @@ mod tests {
         let mut report = Vec::new();
         let (raws, ex) = parse_document(&xml, &notes, &mut report);
         let texts: Vec<String> = raws.iter().map(|p| p.runs.iter().map(|r| r.text.as_str()).collect()).collect();
-        assert_eq!(texts, ["לפני", "שיטה | מקור", "רש״י שורה שנייה | ראה", "חיצוני | פנימי א פנימי ב", "אחרי"]);
+        assert_eq!(
+            texts,
+            ["לפני", "שיטה\tמקור\t", "רש״י\u{2028}שורה שנייה\t\tראה", "חיצוני\tפנימי א\u{2028}פנימי ב", "רחב\t\tאחרון", "אחרי"],
+            "empty cells keep their place; a cell over two columns leaves the second empty"
+        );
         assert_eq!(ex.tables, 1, "the table inside a cell is part of it");
-        assert!(raws[1..4].iter().all(|r| r.table_row) && !raws[0].table_row && !raws[4].table_row);
+        assert!(raws[1..5].iter().all(|r| r.table_row) && !raws[0].table_row && !raws[5].table_row);
+        assert_eq!(raws[1].table_start, Some(vec![2000.0, 1000.0, 1000.0]), "the first row carries the widths");
+        assert!(raws[2..5].iter().all(|r| r.table_start.is_none()));
         // The footnote stays after its word.
-        assert_eq!(raws[2].notes, [("רש״י שורה שנייה | ראה".chars().count(), "הערה בתא".to_string())]);
-        assert!(report.iter().any(|r| r.text.starts_with("טבלה אחת יובאה כטקסט")), "{:?}", report.iter().map(|r| &r.text).collect::<Vec<_>>());
+        assert_eq!(raws[2].notes, [("רש״י\u{2028}שורה שנייה\t\tראה".chars().count(), "הערה בתא".to_string())]);
+        assert!(report.iter().any(|r| r.text == "טבלה אחת יובאה כטבלה"));
     }
 
     /// A bold header row of a table is not taken for a heading.
@@ -2517,7 +2565,179 @@ mod tests {
         z.finish().unwrap();
         let imp = import(&path, None).unwrap();
         let paras: Vec<(&str, &str)> = imp.chapters.iter().flat_map(|c| c.paras.iter()).map(|p| (p.role.as_str(), p.text.as_str())).collect();
-        assert_eq!(paras, [("h1", "פרק"), ("body", "טקסט רגיל."), ("body", "שם | מקום"), ("h2", "שורה מודגשת")], "the bold line out of the table still reads as a heading");
+        assert_eq!(paras, [("h1", "פרק"), ("body", "טקסט רגיל."), ("table", "שם\tמקום"), ("h2", "שורה מודגשת")], "the bold line out of the table still reads as a heading");
     }
 
+
+    /// A Word file of `body` (the XML inside `w:body`) and footnotes
+    /// `notes` (id, text).
+    fn raw_docx(name: &str, body: &str, notes: &[(&str, &str)]) -> std::path::PathBuf {
+        let ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let notes: String = notes.iter().map(|(id, t)| format!(r#"<w:footnote w:id="{id}"><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:footnote>"#)).collect();
+        let dir = std::env::temp_dir().join(format!("keter-docx-raw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{name}.docx"));
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        z.start_file("word/document.xml", o).unwrap();
+        z.write_all(format!(r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="{ns}"><w:body>{body}</w:body></w:document>"#).as_bytes()).unwrap();
+        z.start_file("word/footnotes.xml", o).unwrap();
+        z.write_all(format!(r#"<?xml version="1.0" encoding="UTF-8"?><w:footnotes xmlns:w="{ns}"><w:footnote w:type="separator" w:id="0"/>{notes}</w:footnotes>"#).as_bytes()).unwrap();
+        z.finish().unwrap();
+        path
+    }
+
+    /// A book of text around a table of `rows` rows of three cells (Word
+    /// widths 2:1:1), the second row with a footnote in its last cell.
+    fn table_book(rows: usize, columns: u8) -> crate::book::Book {
+        let p = |s: &str| format!("<w:p><w:r><w:t>{s}</w:t></w:r></w:p>");
+        let tc = |inner: &str| format!("<w:tc>{inner}</w:tc>");
+        let text = "שורה של טקסט רגיל בגוף הספר שממלאת את הטור עד סופו ועוד קצת. ".repeat(4);
+        let mut body = p("פתיחה") + &p(&text) + &p(&text);
+        body += r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/></w:tblGrid>"#;
+        body += &format!("<w:tr>{}{}{}</w:tr>", tc(&p("שיטה")), tc(&p("מקור")), tc(&p("הערות")));
+        for r in 0..rows {
+            let last = if r == 0 { r#"<w:p><w:r><w:t>ראה</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>"#.to_string() } else { p(&format!("{}", r + 1)) };
+            body += &format!(
+                "<w:tr>{}{}{}</w:tr>",
+                tc(&p(&format!("דעה מספר {} שנאמרה בבית המדרש בשם רבותינו ומובאת כאן בהרחבה", r + 1))),
+                tc(&p("מסכת ברכות")),
+                tc(&last)
+            );
+        }
+        body += "</w:tbl>";
+        body += &(p(&text) + &p(&text));
+        let path = raw_docx(&format!("tbl-{rows}-{columns}"), &body, &[("1", "הערה שנכתבה בתוך תא של טבלה")]);
+        let imp = import(&path, None).unwrap();
+        let mut b = new_book_from(Some(imp));
+        b.meta.design.columns = columns;
+        b.meta.design.apply(&mut b.root);
+        b
+    }
+
+    /// The table's rows on the pages: (page, row id, its frames, its rules).
+    fn drawn_rows(lay: &crate::layout::Layout) -> Vec<(usize, String, Vec<&tok_typeset::geometry::TextFrameBox>, &tok_typeset::geometry::PlacedOrnamentBox)> {
+        let mut out = Vec::new();
+        for (i, p) in lay.pages.iter().enumerate() {
+            let rules: Vec<_> = p.ornaments.iter().filter(|o| o.ornament_id == "table").collect();
+            let mut ids: Vec<String> = Vec::new();
+            for f in p.frames.iter().filter(|f| f.flow_id == "table") {
+                let id = f.frame_id.trim_start_matches("tbl_").rsplit_once('_').unwrap().0.to_string();
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            assert_eq!(ids.len(), rules.len(), "each row on page {i} has its rules");
+            for (id, rule) in ids.into_iter().zip(rules) {
+                let frames = p.frames.iter().filter(|f| f.frame_id.starts_with(&format!("tbl_{id}_"))).collect();
+                out.push((i, id, frames, rule));
+            }
+        }
+        out
+    }
+
+    /// A table from Word is set as a table: its cells side by side in the
+    /// widths Word gave them, inside rules, between the text before and after
+    /// it, and the footnote in a cell at the foot of the row's page.
+    #[test]
+    fn a_table_is_set_in_its_cells_with_rules() {
+        let mut b = table_book(3, 1);
+        let lay = b.relayout_now();
+        let rows = drawn_rows(&lay);
+        assert_eq!(rows.len(), 4, "the header and three rows");
+        let cw = b.meta.design.content_width_pt();
+        for (_, _, frames, rule) in &rows {
+            assert!((rule.rect.width - cw).abs() < 0.5, "as wide as the text block");
+            assert_eq!(frames.len(), 3);
+            // Right to left, in the widths of Word (2:1:1).
+            assert!(frames[0].rect.x > frames[1].rect.x && frames[1].rect.x > frames[2].rect.x);
+            let w: Vec<f32> = frames.iter().map(|f| f.rect.width + 8.0).collect();
+            assert!((w[0] / w[1] - 2.0).abs() < 0.05 && (w[1] - w[2]).abs() < 0.5, "{w:?}");
+            for f in frames {
+                assert!(f.rect.x >= rule.rect.x && f.rect.x + f.rect.width <= rule.rect.x + rule.rect.width);
+                assert!(f.rect.y >= rule.rect.y && f.rect.y + f.rect.height <= rule.rect.y + rule.rect.height + 0.01);
+            }
+        }
+        // One under the other, sharing their rules, and clear of the text.
+        let page = &lay.pages[rows[0].0];
+        for w in rows.windows(2) {
+            assert!((w[0].3.rect.y + w[0].3.rect.height - w[1].3.rect.y).abs() < 0.5);
+            assert!(w[1].3.asset_path.as_deref().unwrap().ends_with("/0"), "the row below draws no top rule of its own");
+        }
+        assert!(rows[0].3.asset_path.as_deref().unwrap().ends_with("/1"));
+        let (top, bottom) = (rows[0].3.rect.y, rows[3].3.rect.y + rows[3].3.rect.height);
+        for f in page.frames.iter().filter(|f| f.flow_id != "table") {
+            for l in f.lines.iter().filter(|l| !l.glyphs.is_empty()) {
+                let y = f.rect.y + l.baseline_y;
+                assert!(y < top || y - l.height > bottom, "a line of text at {y} is inside the table ({top}..{bottom})");
+            }
+        }
+        // The cells' text.
+        let text = |f: &tok_typeset::geometry::TextFrameBox| f.lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>().join(" ");
+        assert_eq!(text(rows[0].2[0]), "שיטה");
+        assert!(text(rows[1].2[2]).starts_with("ראה"), "{}", text(rows[1].2[2]));
+        // The footnote of the cell is on the row's page.
+        let note = page.frames.iter().filter(|f| f.flow_id != "table").flat_map(|f| f.lines.iter()).any(|l| l.text.contains("הערה שנכתבה בתוך תא"));
+        assert!(note, "the footnote is at the foot of the table's page");
+        // A click on the second cell puts the cursor in the second cell of
+        // the row's text.
+        let f = rows[2].2[1];
+        let g = &f.lines[0].glyphs[0];
+        let spot = crate::layout::hit_text(&b.root, &b.meta, &lay, rows[2].0, f.rect.x + g.x + g.width * 0.75, f.rect.y + f.lines[0].baseline_y - 3.0).unwrap();
+        assert_eq!(spot.par_id, rows[2].1);
+        let row_text = b.root.sections.iter().flat_map(|s| s.flows.iter()).flat_map(|f| f.paragraphs.iter()).find(|p| p.id.to_string() == rows[2].1).unwrap().text.clone();
+        let second = row_text.split('\t').next().unwrap().chars().count() + 1;
+        assert!((second..second + "מסכת ברכות".chars().count()).contains(&spot.offset), "{} not in the second cell of {row_text:?}", spot.offset);
+        assert!(lay.diags.is_empty(), "{:?}", lay.diags.iter().map(|d| &d.code).collect::<Vec<_>>());
+    }
+
+    /// A long table goes on from page to page between its rows.
+    #[test]
+    fn a_long_table_breaks_between_rows() {
+        let mut b = table_book(40, 1);
+        let lay = b.relayout_now();
+        let rows = drawn_rows(&lay);
+        assert_eq!(rows.len(), 41, "every row is drawn once");
+        let pages: std::collections::BTreeSet<usize> = rows.iter().map(|r| r.0).collect();
+        assert!(pages.len() >= 3, "{pages:?}");
+        let body = b.root.sections.iter().find(|s| b.part_meta(s).kind == "body").unwrap();
+        let order: Vec<String> = body.main_flow().unwrap().paragraphs.iter().filter(|p| p.style_id == crate::table::TABLE).map(|p| p.id.to_string()).collect();
+        assert_eq!(rows.iter().map(|r| r.1.clone()).collect::<Vec<_>>(), order, "in order");
+        for (i, _, _, rule) in &rows {
+            let p = &lay.pages[*i];
+            assert!(rule.rect.y + rule.rect.height <= p.dimensions.height - 20.0, "a row inside the page");
+        }
+        // The first row on a page draws its top rule.
+        for w in rows.windows(2) {
+            if w[0].0 != w[1].0 {
+                assert!(w[1].3.asset_path.as_deref().unwrap().ends_with("/1"));
+            }
+        }
+    }
+
+    /// In two columns a table is as wide as its column, and goes on in the
+    /// next column.
+    #[test]
+    fn a_table_in_two_columns_is_as_wide_as_its_column() {
+        let mut b = table_book(3, 2);
+        let cw = b.meta.design.content_width_pt();
+        let gutter = crate::design::mm_to_pt(b.meta.design.gutter_mm);
+        let lay = b.relayout_now();
+        let rows = drawn_rows(&lay);
+        assert_eq!(rows.len(), 4);
+        for r in &rows {
+            assert!((r.3.rect.width - (cw - gutter) / 2.0).abs() < 0.5, "{} of {cw}", r.3.rect.width);
+        }
+        // The rows do not overlap the text of the other column.
+        for (i, _, _, rule) in &rows {
+            for f in lay.pages[*i].frames.iter().filter(|f| f.flow_id != "table") {
+                let side = f.rect.x + f.rect.width <= rule.rect.x + 0.5 || f.rect.x >= rule.rect.x + rule.rect.width - 0.5;
+                let clear = f.lines.iter().filter(|l| !l.glyphs.is_empty()).all(|l| {
+                    let y = f.rect.y + l.baseline_y;
+                    y < rule.rect.y || y - l.height > rule.rect.y + rule.rect.height
+                });
+                assert!(side || clear);
+            }
+        }
+    }
 }
