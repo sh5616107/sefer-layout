@@ -76,6 +76,8 @@ struct RawPara {
     /// The first row of a table, marked in Word to repeat at the top of
     /// every page (`w:tblHeader`).
     table_header: bool,
+    /// The first row of a table: its merged cells (`w:gridSpan`, `w:vMerge`).
+    table_merges: Vec<crate::table::Merge>,
 }
 
 impl RawPara {
@@ -502,7 +504,7 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
             let table_widths = rp.table_start.as_ref().map(|g| {
                 let sum: f32 = g.iter().sum();
                 let widths = if sum > 0.0 && g.iter().all(|w| *w > 0.0) { g.iter().map(|w| w / sum).collect() } else { Vec::new() };
-                crate::table::TableMeta { widths, header: rp.table_header, ..Default::default() }
+                crate::table::TableMeta { widths, header: rp.table_header, merges: rp.table_merges.clone(), ..Default::default() }
             });
             looks.push(if rp.table_row { None } else { look_of(&rp, &styles) });
             // A style of the user's own that is a heading by its outline level
@@ -1115,6 +1117,15 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
     let mut cell_span = 1usize;
     let mut grid: Vec<f32> = Vec::new();
     let mut first_row = false;
+    // The merged cells of the table: the row so far, the column the current
+    // cell starts at, its `w:vMerge` (Some(true) where a merge down starts,
+    // Some(false) where it goes on), the merge going down in each column,
+    // and where its first row is in `out`.
+    let mut merges: Vec<crate::table::Merge> = Vec::new();
+    let (mut row_at, mut grid_col, mut cell_col) = (0usize, 0usize, 0usize);
+    let mut cell_vmerge: Option<bool> = None;
+    let mut down: HashMap<usize, usize> = HashMap::new();
+    let mut table_at = 0usize;
     // Where the text of the current paragraph has got to, in letters.
     let at = |c: &Option<RawPara>, run: &Run| -> usize {
         c.as_ref().map_or(0, |c| c.runs.iter().map(|r| r.text.chars().count()).sum::<usize>()) + run.text.chars().count()
@@ -1254,6 +1265,10 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
                             ex.tables += 1;
                             grid.clear();
                             first_row = true;
+                            merges.clear();
+                            down.clear();
+                            row_at = 0;
+                            table_at = out.len();
                         }
                         tbl_depth += 1;
                     }
@@ -1261,6 +1276,7 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
                     b"w:tr" if !is_empty && tbl_depth == 1 => {
                         row = Some(RawPara { table_row: true, table_start: std::mem::take(&mut first_row).then(|| grid.clone()), ..Default::default() });
                         cells_in_row = 0;
+                        grid_col = 0;
                     }
                     b"w:tc" if tbl_depth == 1 => {
                         if let Some(rw) = row.as_mut() {
@@ -1271,12 +1287,15 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
                         cells_in_row += 1;
                         cell_has_text = false;
                         cell_span = 1;
+                        cell_vmerge = None;
+                        cell_col = grid_col;
                     }
                     b"w:tblHeader" if tbl_depth == 1 => {
                         if let Some(rw) = row.as_mut().filter(|r| r.table_start.is_some()) {
                             rw.table_header = attr(e, b"w:val").is_none_or(|v| v != "0" && v != "false");
                         }
                     }
+                    b"w:vMerge" if tbl_depth == 1 => cell_vmerge = Some(attr(e, b"w:val").as_deref() == Some("restart")),
                     b"w:gridSpan" if tbl_depth == 1 => cell_span = attr(e, b"w:val").and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, 63),
                     _ => {}
                 }
@@ -1334,6 +1353,24 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
                     }
                     // A cell over several columns: the ones it covers stay empty.
                     b"w:tc" if tbl_depth == 1 => {
+                        let span = crate::table::Merge { row: row_at, col: cell_col, rows: 1, cols: cell_span };
+                        match cell_vmerge {
+                            // Goes on down from the cell above in its column.
+                            Some(false) if down.get(&cell_col).is_some_and(|&m| merges[m].row + merges[m].rows == row_at) => {
+                                merges[down[&cell_col]].rows += 1;
+                            }
+                            Some(true) => {
+                                down.insert(cell_col, merges.len());
+                                merges.push(span);
+                            }
+                            _ => {
+                                down.remove(&cell_col);
+                                if cell_span > 1 {
+                                    merges.push(span);
+                                }
+                            }
+                        }
+                        grid_col += cell_span;
                         if let Some(rw) = row.as_mut() {
                             for _ in 1..cell_span {
                                 rw.runs.push(Run { text: crate::table::CELL.to_string(), ..Default::default() });
@@ -1343,9 +1380,18 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
                     b"w:tr" if tbl_depth == 1 => {
                         if let Some(rw) = row.take() {
                             out.push(rw);
+                            row_at += 1;
                         }
                     }
-                    b"w:tbl" => tbl_depth = tbl_depth.saturating_sub(1),
+                    b"w:tbl" => {
+                        tbl_depth = tbl_depth.saturating_sub(1);
+                        if tbl_depth == 0 {
+                            // The table's merges go with its first row.
+                            if let Some(rw) = out.get_mut(table_at).filter(|r| r.table_start.is_some()) {
+                                rw.table_merges = std::mem::take(&mut merges).into_iter().filter(|m| m.rows * m.cols > 1).collect();
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -2818,6 +2864,120 @@ mod tests {
                     y < rule.rect.y || y - l.height > rule.rect.y + rule.rect.height
                 });
                 assert!(side || clear);
+            }
+        }
+    }
+
+    /// Merged cells from Word: across (`w:gridSpan`) and down (`w:vMerge`),
+    /// kept with the table's first row; the cells they cover stay empty.
+    #[test]
+    fn merged_cells_come_in_from_word() {
+        let p = |s: &str| format!("<w:p><w:r><w:t>{s}</w:t></w:r></w:p>");
+        let tc = |pr: &str, inner: &str| format!("<w:tc><w:tcPr>{pr}</w:tcPr>{inner}</w:tc>");
+        let body = format!(
+            r#"<w:tbl><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/></w:tblGrid><w:tr>{}{}</w:tr><w:tr>{}{}{}</w:tr><w:tr>{}{}{}</w:tr></w:tbl>"#,
+            tc(r#"<w:gridSpan w:val="2"/>"#, &p("רחב")),
+            tc("", &p("ג")),
+            tc(r#"<w:vMerge w:val="restart"/>"#, &p("גבוה")),
+            tc("", &p("ה")),
+            tc("", &p("ו")),
+            tc("<w:vMerge/>", "<w:p/>"),
+            tc("", &p("ח")),
+            tc("", &p("ט")),
+        );
+        let xml = format!("<w:document><w:body>{body}</w:body></w:document>");
+        let (raws, _) = parse_document(&xml, &HashMap::new(), &mut Vec::new());
+        let texts: Vec<String> = raws.iter().map(|p| p.runs.iter().map(|r| r.text.as_str()).collect()).collect();
+        assert_eq!(texts, ["רחב\t\tג", "גבוה\tה\tו", "\tח\tט"]);
+        use crate::table::Merge;
+        assert_eq!(raws[0].table_merges, [Merge { row: 0, col: 0, rows: 1, cols: 2 }, Merge { row: 1, col: 0, rows: 2, cols: 1 }]);
+    }
+
+    /// A cell merged across is one cell as wide as its columns, with no rule
+    /// inside it; a cell merged down is drawn in both rows, its text in the
+    /// first, with no rule between them, and keeps them on one page.
+    #[test]
+    fn a_merged_cell_is_set_as_one() {
+        use crate::table::Merge;
+        let mut b = table_book(40, 1);
+        set_table(&mut b, |t| t.merges = vec![Merge { row: 1, col: 1, rows: 1, cols: 2 }, Merge { row: 2, col: 0, rows: 2, cols: 1 }]);
+        let lay = b.relayout_now();
+        let rows = drawn_rows(&lay);
+        // Across: two frames in row 1, the second as wide as two columns.
+        let r1 = &rows[1];
+        assert_eq!(r1.2.len(), 2);
+        let w: Vec<f32> = r1.2.iter().map(|f| f.rect.width + 8.0).collect();
+        assert!((w[0] - w[1]).abs() < 0.5, "2:1:1, the last two as one: {w:?}");
+        let a = r1.3.asset_path.as_deref().unwrap();
+        assert_eq!(a.split('/').nth(3).unwrap().split(',').count(), 1, "one rule inside the row: {a}");
+        // Down: row 2 leaves a gap under its first cell; row 3 draws its part.
+        let (r2, r3) = (&rows[2], &rows[3]);
+        assert_eq!(r2.0, r3.0, "on one page");
+        let a2 = r2.3.asset_path.as_deref().unwrap();
+        assert_eq!(a2.split('/').count(), 8, "a gap under the merged cell: {a2}");
+        let svg = crate::pagetpl::svg_for(a2).unwrap();
+        assert!(svg.contains(r#"x="0.00""#), "{svg}");
+        assert_eq!(r3.2.len(), 3);
+        assert!(r3.2[0].lines.is_empty() || r3.2[0].lines.iter().all(|l| l.paragraph_id.map(|i| i.to_string()) == Some(r2.1.clone())), "its lines are the first row's");
+        let text = r2.2[0].lines.iter().chain(&r3.2[0].lines).map(|l| l.text.clone()).collect::<Vec<_>>().join(" ");
+        assert!(text.starts_with("דעה מספר 2"), "{text}");
+        assert!(!text.contains("דעה מספר 3"), "the covered cell's text is not drawn: {text}");
+        // The setting goes into the file only when there are merges.
+        let t = crate::table::TableMeta::default();
+        assert!(!serde_json::to_string(&t).unwrap().contains("merges"));
+    }
+
+    /// Merges that overlap or reach out of the table are cut or dropped.
+    #[test]
+    fn merges_are_kept_inside_the_grid() {
+        use crate::table::{grid, Merge, Slot};
+        let (slots, kept) = grid(&[Merge { row: 0, col: 0, rows: 5, cols: 2 }, Merge { row: 1, col: 1, rows: 2, cols: 2 }, Merge { row: 2, col: 2, rows: 1, cols: 1 }], 3, 3);
+        assert_eq!(kept, [Merge { row: 0, col: 0, rows: 3, cols: 2 }]);
+        assert_eq!(slots[0][0], Slot::Anchor(0));
+        assert_eq!(slots[2][1], Slot::Covered(0));
+        assert_eq!(slots[1][2], Slot::Free);
+    }
+
+    /// Rows that a cell is merged down over stay on one page: where the
+    /// table went on to the next page between them, both go there.
+    #[test]
+    fn a_cell_merged_down_keeps_its_rows_together() {
+        use crate::table::Merge;
+        let mut b = table_book(40, 1);
+        let first = b.relayout_now();
+        let rows = drawn_rows(&first);
+        let k = (1..rows.len() - 1).find(|&k| rows[k].0 != rows[k + 1].0).unwrap();
+        set_table(&mut b, |t| t.merges = vec![Merge { row: k, col: 2, rows: 2, cols: 1 }]);
+        let lay = b.relayout_now();
+        let after = drawn_rows(&lay);
+        assert_eq!(after.len(), rows.len());
+        assert_eq!(after[k].0, after[k + 1].0, "row {k} goes on with the next");
+        assert!(after[k].3.asset_path.as_deref().unwrap().contains("/1/all"), "it starts the page with its top rule");
+        assert!(lay.table_heads == lay.table_heads_found);
+    }
+
+    /// A cell merged down whose text is longer than its rows makes the last
+    /// of them taller.
+    #[test]
+    fn a_long_merged_cell_makes_its_last_row_taller() {
+        use crate::table::Merge;
+        let mut b = table_book(4, 1);
+        let first = b.relayout_now();
+        let before = drawn_rows(&first).iter().map(|r| r.3.rect.height).collect::<Vec<_>>();
+        // The long first column merged over rows 1 and 2, narrowed by the
+        // second and third merged into it: as wide as the first column only.
+        set_table(&mut b, |t| t.merges = vec![Merge { row: 1, col: 0, rows: 2, cols: 1 }]);
+        let lay = b.relayout_now();
+        let rows = drawn_rows(&lay);
+        let h: Vec<f32> = rows.iter().map(|r| r.3.rect.height).collect();
+        assert!(h[1] + h[2] + 0.5 >= before[1], "the merged cell fits: {h:?} {before:?}");
+        // All its lines are drawn, inside the rows.
+        let lines: Vec<_> = rows[1].2[0].lines.iter().chain(&rows[2].2[0].lines).collect();
+        let all = lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>().join(" ");
+        assert!(all.contains("בהרחבה"), "{all}");
+        for r in &rows[1..3] {
+            for l in &r.2[0].lines {
+                assert!(r.2[0].rect.y + l.baseline_y <= r.3.rect.y + r.3.rect.height + 0.5);
             }
         }
     }

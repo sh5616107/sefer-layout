@@ -1,4 +1,4 @@
-import { call, Cover, CoverRow, FontInfo, Para, ParaImage, ParaIn, Part, Span, TableMeta } from "./api";
+import { call, Cover, CoverRow, FontInfo, Merge, Para, ParaImage, ParaIn, Part, Span, TableMeta } from "./api";
 import { emit, goTo, mutate, S } from "./state";
 import { askName, confirmBox, debounce, h, menu, menuAt, selectionBar, toast, pastedText, pastedTable } from "./ui";
 import { openStyleDesign } from "./design";
@@ -75,6 +75,28 @@ function renderRow(el: HTMLElement, text: string, spans: Span[]) {
     el.append(cell);
   });
 }
+
+/** The merges of a table after a row or column is put in before `at`
+ * (`by` 1) or taken out at `at` (`by` -1): a merge over that place grows or
+ * shrinks with it, and one past it moves. */
+export function shiftMerges(ms: Merge[], axis: "row" | "col", at: number, by: 1 | -1): Merge[] {
+  const span = axis === "row" ? "rows" : "cols";
+  return ms
+    .map((m) => {
+      const [s, n] = [m[axis], m[span]];
+      if (by > 0) return s >= at ? { ...m, [axis]: s + 1 } : at < s + n ? { ...m, [span]: n + 1 } : m;
+      return s > at ? { ...m, [axis]: s - 1 } : at < s + n ? { ...m, [span]: n - 1 } : m;
+    })
+    .filter((m) => m.rows >= 1 && m.cols >= 1 && m.rows * m.cols > 1);
+}
+
+/** The merge that takes the cell at row `r` and column `c`. */
+function mergeAt(ms: Merge[], r: number, c: number): Merge | undefined {
+  return ms.find((m) => r >= m.row && r < m.row + m.rows && c >= m.col && c < m.col + m.cols);
+}
+
+/** Whether the caret can go into a cell: not one that a merge covers. */
+const usable = (el: HTMLElement | undefined) => !!el && !el.classList.contains("m-hide") && !el.classList.contains("m-down");
 
 /** The cells of a row's text box, in order. */
 function cellsOf(el: HTMLElement): HTMLElement[] {
@@ -739,6 +761,11 @@ export class Editor {
   private picked = new Set<string>();
   private pickAnchor = "";
   private pickEnd = "";
+  /** Cells picked to merge (dragged over, or Shift and a click): the
+   * table's first row, and two corners as (row, column) in it. */
+  private cellPick: { first: HTMLElement; a: [number, number]; b: [number, number] } | null = null;
+  /** Where a drag over cells started. */
+  private cellDrag: { first: HTMLElement; at: [number, number] } | null = null;
 
   constructor() {
     this.el = h("div", { class: "editor", dir: "rtl", tabIndex: -1 });
@@ -1180,25 +1207,41 @@ export class Editor {
   private showWidths() {
     let meta: TableMeta | undefined;
     let first = true;
+    // The row's place in its table.
+    let k = 0;
     for (const b of this.blocks()) {
       if (!b.dataset.row) {
         meta = undefined;
         first = true;
+        k = 0;
         continue;
       }
       if (b.dataset.tstart) {
         meta = this.tableMeta(b);
         first = true;
+        k = 0;
       }
       const widths = meta?.widths ?? [];
-      const cells = cellsOf(b.querySelector(".blk-text") as HTMLElement);
+      const ms = meta?.merges ?? [];
+      const text = b.querySelector(".blk-text") as HTMLElement;
+      const cells = cellsOf(text);
       cells.forEach((c, i) => {
-        c.style.flexGrow = widths.length === cells.length ? String(widths[i] * 100) : "";
+        // A merged cell takes the room of its columns; the cells it covers
+        // across are hidden, and those below it show as its continuation.
+        const m = mergeAt(ms, k, i);
+        const cols = m && i === m.col ? m.cols : 1;
+        const w = widths.length === cells.length ? widths.slice(i, i + cols).reduce((a, x) => a + x, 0) * 100 : cols;
+        c.style.flexGrow = widths.length === cells.length || cols > 1 ? String(w) : "";
+        c.classList.toggle("m-hide", !!m && i !== m.col);
+        c.classList.toggle("m-down", !!m && i === m.col && k > m.row);
+        c.classList.toggle("m-open", !!m && i === m.col && k < m.row + m.rows - 1);
+        c.contentEditable = text.dataset.ro || (m && (k !== m.row || i !== m.col)) ? "false" : "true";
         const a = meta?.align?.[i];
         c.style.textAlign = a === "center" ? "center" : a === "left" ? "left" : "";
       });
       b.classList.toggle("thead", first && !!meta?.header);
       first = false;
+      k++;
     }
   }
 
@@ -1495,6 +1538,10 @@ export class Editor {
       this.flushTimer();
     });
     text.addEventListener("keydown", (e) => void this.onKey(e, blk, text));
+    if (row) {
+      text.addEventListener("mousedown", (e) => this.onCellDown(e, blk));
+      text.addEventListener("mouseover", (e) => this.onCellOver(e, blk));
+    }
     text.addEventListener("paste", (e) => void this.onPaste(e, blk, text));
     text.addEventListener("focusin", () => {
       this.currentParId = blk.dataset.id!;
@@ -1546,6 +1593,10 @@ export class Editor {
       tool("מחק עמודה", "מחיקת העמודה שבה הסמן מכל השורות", (b, c) => this.deleteColumn(b, c), "tool danger"),
       tool("מחק טבלה", "מחיקת כל הטבלה", (b) => this.deleteTable(b), "tool danger"),
       h("span", { class: "row-break" }),
+      h("span", { class: "muted small", text: "תאים:" }),
+      tool("מזג תאים", "מיזוג התאים המסומנים לתא אחד. מסמנים בגרירה על התאים, או בלחיצה על תא ואחר כך Shift+לחיצה על תא אחר", (b) => this.mergeCells(b)),
+      tool("פצל תא", "פיצול התא הממוזג שבו הסמן בחזרה לתאים", (b, c) => this.splitCell(b, c)),
+      h("span", { class: "sep" }),
       h("span", { class: "muted small", text: "קווים:" }),
       ...([["", "הכול", "קווים סביב כל תא"], ["rows", "רק לרוחב", "קווים רק בין השורות, מעל הטבלה ומתחתיה"], ["none", "בלי", "טבלה בלי קווים"]] as const).map(([v, t, tip]) => {
         const b = tool(t, tip, (r) => this.setTable(r, { rules: v }, "קווי טבלה"));
@@ -1682,6 +1733,15 @@ export class Editor {
     const rows = this.tableRows(blk);
     const n = this.columnsOf(rows);
     const fresh: ParaIn = { id: null, style: TABLE, text: CELL.repeat(n - 1), spans: [] };
+    const meta0 = this.tableMeta(rows[0]);
+    if (meta0?.merges?.length) {
+      // The merges move or grow with the new row: the whole table is sent.
+      const at = rows.indexOf(blk) + (below ? 1 : 0);
+      const items = rows.map((r) => this.toIn(r));
+      items.splice(at, 0, fresh);
+      const ids = await this.rewriteTable(rows, items, { ...meta0, merges: shiftMerges(meta0.merges, "row", at, 1) }, "הוספת שורה");
+      return void (await this.reloadAt(ids[at], cell));
+    }
     let items: ParaIn[];
     let after: string | null;
     if (below) {
@@ -1704,6 +1764,23 @@ export class Editor {
     if (rows.length <= 1) return this.deleteTable(blk);
     await this.flushAll();
     const i = rows.indexOf(blk);
+    const meta0 = this.tableMeta(rows[0]);
+    if (meta0?.merges?.length) {
+      const items = rows.map((r) => this.toIn(r));
+      // A merged cell that starts in this row goes on from the next one,
+      // with its text.
+      for (const m of meta0.merges.filter((m) => m.row === i && m.rows > 1)) {
+        const [from, to] = [splitRow(items[i].text, items[i].spans), splitRow(items[i + 1].text, items[i + 1].spans)];
+        while (to.length <= m.col) to.push({ text: "", spans: [] });
+        to[m.col] = from[m.col] ?? { text: "", spans: [] };
+        items[i + 1] = { ...items[i + 1], ...joinRow(to) };
+      }
+      items.splice(i, 1);
+      await this.rewriteTable(rows, items, { ...meta0, merges: shiftMerges(meta0.merges, "row", i, -1) }, "מחיקת שורה", [blk.dataset.id!]);
+      const to = rows[i + 1] ?? rows[i - 1];
+      await this.reloadAt(to.dataset.id!, this.cellIndex(blk));
+      return void toast("השורה נמחקה", { action: "בטל", onAction: () => emit("undo-request") });
+    }
     const meta = i === 0 ? this.tableMeta(blk) : undefined;
     const items: ParaIn[] = meta ? [{ ...this.toIn(rows[1]), table: meta }] : [];
     for (const r of rows) this.dirty.delete(r.dataset.id!);
@@ -1714,7 +1791,7 @@ export class Editor {
   }
 
   /** Changes every row of the table that `blk` is in, as one step to undo. */
-  private async editColumns(blk: HTMLElement, label: string, edit: (cells: Cell[]) => Cell[], widths: (w: number[]) => number[], focus: number) {
+  private async editColumns(blk: HTMLElement, label: string, edit: (cells: Cell[], row: number) => Cell[], widths: (w: number[]) => number[], focus: number, merges: (ms: Merge[]) => Merge[] = (ms) => ms) {
     if (this.readonlyNote()) return;
     await this.flushAll();
     const rows = this.tableRows(blk);
@@ -1724,11 +1801,11 @@ export class Editor {
       const x = this.toIn(r);
       const cells = splitRow(x.text, x.spans);
       while (cells.length < n) cells.push({ text: "", spans: [] });
-      const row = joinRow(edit(cells));
+      const row = joinRow(edit(cells, k));
       const w = meta && meta.widths.length === n ? widths(meta.widths) : [];
       // The alignment of the columns moves with them as the widths do.
-      const al = meta?.align?.length ? edit(Array.from({ length: n }, (_, i) => ({ text: meta.align![i] ?? "", spans: [] }))).map((c) => c.text) : [];
-      return { ...x, ...row, ...(k === 0 && meta ? { table: { ...meta, widths: w, align: al } } : {}) };
+      const al = meta?.align?.length ? edit(Array.from({ length: n }, (_, i) => ({ text: meta.align![i] ?? "", spans: [] })), -1).map((c) => c.text) : [];
+      return { ...x, ...row, ...(k === 0 && meta ? { table: { ...meta, widths: w, align: al, merges: merges(meta.merges ?? []) } } : {}) };
     });
     for (const r of rows) this.dirty.delete(r.dataset.id!);
     await mutate(call("replace_paragraphs", { partId: this.partId, remove: [], after: null, new: items, label }));
@@ -1748,21 +1825,30 @@ export class Editor {
       (cells) => [...cells.slice(0, at), { text: "", spans: [] }, ...cells.slice(at)],
       (w) => norm([...w.slice(0, at), w.reduce((a, b) => a + b, 0) / w.length, ...w.slice(at)]),
       at,
+      (ms) => shiftMerges(ms, "col", at, 1),
     );
   }
 
   private async deleteColumn(blk: HTMLElement, c: number) {
-    if (this.columnsOf(this.tableRows(blk)) <= 1) return this.deleteTable(blk);
+    const rows = this.tableRows(blk);
+    if (this.columnsOf(rows) <= 1) return this.deleteTable(blk);
+    const ms = this.tableMeta(rows[0])?.merges ?? [];
     await this.editColumns(
       blk,
       "מחיקת עמודה",
-      (cells) => cells.filter((_, i) => i !== c),
+      (cells, k) => {
+        // A merged cell that starts in this column goes on from the next
+        // one, with its text.
+        if (ms.some((m) => m.row === k && m.col === c && m.cols > 1)) cells[c + 1] = cells[c];
+        return cells.filter((_, i) => i !== c);
+      },
       (w) => {
         const rest = w.filter((_, i) => i !== c);
         const sum = rest.reduce((a, b) => a + b, 0) || 1;
         return rest.map((x) => x / sum);
       },
       Math.max(0, c - 1),
+      (ms) => shiftMerges(ms, "col", c, -1),
     );
     toast("העמודה נמחקה", { action: "בטל", onAction: () => emit("undo-request") });
   }
@@ -1787,16 +1873,32 @@ export class Editor {
 
   /** Puts rows pasted in after the row `blk` of a table, or as a table of
    * their own after the paragraph `blk` (in place of it when it is empty). */
-  private async pasteTable(blk: HTMLElement, cells: string[][]) {
+  private async pasteTable(blk: HTMLElement, pasted: { rows: string[][]; merges: Merge[] }) {
     if (this.readonlyNote()) return;
     await this.flushAll();
+    const cells = pasted.rows;
     const inRow = !!blk.dataset.row;
     const empty = !inRow && !this.toIn(blk).text.trim();
     const n = Math.max(...cells.map((r) => r.length));
     const rows: ParaIn[] = cells.map((r, k) => {
       const full = [...r, ...Array(inRow ? 0 : n - r.length).fill("")];
-      return { id: null, style: TABLE, text: full.map((c) => c.split(CELL).join(" ")).join(CELL), spans: [], ...(k === 0 && !inRow ? { table: { widths: [] } } : {}) };
+      return { id: null, style: TABLE, text: full.map((c) => c.split(CELL).join(" ")).join(CELL), spans: [], ...(k === 0 && !inRow ? { table: { widths: [], ...(pasted.merges.length ? { merges: pasted.merges } : {}) } } : {}) };
     });
+    const trows = inRow ? this.tableRows(blk) : [];
+    const meta0 = inRow ? this.tableMeta(trows[0]) : undefined;
+    if (inRow && (pasted.merges.length || meta0?.merges?.length)) {
+      // Into a table with merges, or rows with merges of their own: the
+      // whole table is sent, its merges moved and the pasted ones added.
+      const at = trows.indexOf(blk) + 1;
+      let ms = meta0?.merges ?? [];
+      for (let i = 0; i < rows.length; i++) ms = shiftMerges(ms, "row", at, 1);
+      ms = [...ms, ...pasted.merges.map((m) => ({ ...m, row: m.row + at }))];
+      const items = trows.map((r) => this.toIn(r));
+      items.splice(at, 0, ...rows);
+      const ids = await this.rewriteTable(trows, items, { widths: [], ...meta0, merges: ms }, "הדבקת טבלה");
+      await this.reloadAt(ids[at + rows.length - 1], 0, "end");
+      return void toast(rows.length === 1 ? "הודבקה שורה אחת של טבלה" : `הודבקו ${rows.length.toLocaleString("he-IL")} שורות של טבלה`, { action: "בטל", onAction: () => emit("undo-request") });
+    }
     const after = empty ? this.prevId(blk) : blk.dataset.id!;
     const next = blk.nextElementSibling as HTMLElement | null;
     const keep = empty ? [this.toIn(blk)] : !inRow && (!next || next.dataset.image || next.dataset.row) ? [{ id: null, style: "body", text: "", spans: [] }] : [];
@@ -1804,6 +1906,149 @@ export class Editor {
     const ids = await mutate(call<string[]>("replace_paragraphs", { partId: this.partId, remove: [], after, new: [...rows, ...keep], label: "הדבקת טבלה" }));
     await this.reloadAt(ids[rows.length - 1], 0, "end");
     toast(rows.length === 1 ? "הודבקה שורה אחת של טבלה" : `הודבקה טבלה של ${rows.length.toLocaleString("he-IL")} שורות`, { action: "בטל", onAction: () => emit("undo-request") });
+  }
+
+  /** Sends every row of a table as `items` (the rows as they are and new
+   * ones, in order; `remove` the rows taken out), the first with the
+   * table's settings, as one step to undo. Returns the ids of `items`. */
+  private async rewriteTable(rows: HTMLElement[], items: ParaIn[], meta: TableMeta, label: string, remove: string[] = []): Promise<string[]> {
+    for (const r of rows) this.dirty.delete(r.dataset.id!);
+    const firstId = rows[0].dataset.id!;
+    const out = items.map((x, k) => ({ ...x, table: k === 0 ? meta : x.id === firstId ? null : undefined }));
+    this.cellPick = null;
+    return mutate(call<string[]>("replace_paragraphs", { partId: this.partId, remove, after: this.prevId(rows[0]), new: out, label }));
+  }
+
+  /** The cell under a mouse event in the row `blk`: (row, column) in its
+   * table, and the table's first row. */
+  private cellAt(e: MouseEvent, blk: HTMLElement): { first: HTMLElement; at: [number, number]; el: HTMLElement } | null {
+    const el = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-cell]");
+    if (!el || !blk.contains(el)) return null;
+    const rows = this.tableRows(blk);
+    return { first: rows[0], at: [rows.indexOf(blk), Number(el.dataset.cell) || 0], el };
+  }
+
+  private onCellDown(e: MouseEvent, blk: HTMLElement) {
+    const hit = this.cellAt(e, blk);
+    if (!hit || e.button !== 0) return;
+    if (e.shiftKey) {
+      // From the cell of the caret (or the picked corner) to this one.
+      const cur = this.currentBlock();
+      const rows = this.tableRows(blk);
+      const from: [number, number] | null =
+        this.cellPick?.first === hit.first ? this.cellPick.a : cur && rows.includes(cur) ? [rows.indexOf(cur), this.cellIndex(cur)] : null;
+      if (from) {
+        e.preventDefault();
+        this.cellPick = { first: hit.first, a: from, b: hit.at };
+        this.paintPick();
+        return;
+      }
+    }
+    this.cellDrag = { first: hit.first, at: hit.at };
+    if (this.cellPick) {
+      this.cellPick = null;
+      this.paintPick();
+    }
+    // A cell that a merge covers: the caret goes to the merged cell.
+    if (!usable(hit.el)) {
+      e.preventDefault();
+      const m = mergeAt(this.tableMeta(hit.first)?.merges ?? [], ...hit.at);
+      const rows = this.tableRows(blk);
+      const target = m && rows[m.row] ? cellsOf(rows[m.row].querySelector(".blk-text") as HTMLElement)[m.col] : null;
+      if (target) setCaret(target, "end");
+    }
+  }
+
+  private onCellOver(e: MouseEvent, blk: HTMLElement) {
+    if (!(e.buttons & 1) || !this.cellDrag) return;
+    const hit = this.cellAt(e, blk);
+    if (!hit || hit.first !== this.cellDrag.first) return;
+    const [a, b] = [this.cellDrag.at, hit.at];
+    if (a[0] === b[0] && a[1] === b[1] && !this.cellPick) return;
+    this.cellPick = { first: hit.first, a, b };
+    getSelection()?.collapseToEnd();
+    this.paintPick();
+  }
+
+  /** The rectangle of the picked cells, grown to take in whole every merge
+   * it reaches into: [first row, last row, first column, last column]. */
+  private pickRect(): [number, number, number, number] | null {
+    const p = this.cellPick;
+    if (!p) return null;
+    let [r0, r1] = [Math.min(p.a[0], p.b[0]), Math.max(p.a[0], p.b[0])];
+    let [c0, c1] = [Math.min(p.a[1], p.b[1]), Math.max(p.a[1], p.b[1])];
+    const ms = this.tableMeta(p.first)?.merges ?? [];
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const m of ms) {
+        const meets = m.row <= r1 && m.row + m.rows - 1 >= r0 && m.col <= c1 && m.col + m.cols - 1 >= c0;
+        if (!meets) continue;
+        const [a0, a1, b0, b1] = [Math.min(r0, m.row), Math.max(r1, m.row + m.rows - 1), Math.min(c0, m.col), Math.max(c1, m.col + m.cols - 1)];
+        if (a0 !== r0 || a1 !== r1 || b0 !== c0 || b1 !== c1) {
+          [r0, r1, c0, c1] = [a0, a1, b0, b1];
+          grew = true;
+        }
+      }
+    }
+    return [r0, r1, c0, c1];
+  }
+
+  /** Marks the picked cells. */
+  private paintPick() {
+    this.el.querySelectorAll(".blk-cell.cpick").forEach((c) => c.classList.remove("cpick"));
+    const r = this.pickRect();
+    if (!r || !this.cellPick) return;
+    this.tableRows(this.cellPick.first).forEach((row, k) => {
+      if (k < r[0] || k > r[1]) return;
+      cellsOf(row.querySelector(".blk-text") as HTMLElement).forEach((c, i) => c.classList.toggle("cpick", i >= r[2] && i <= r[3]));
+    });
+  }
+
+  /** Merges the picked cells into one: their text goes into the first, a
+   * line apart, as Word does. */
+  private async mergeCells(blk: HTMLElement) {
+    if (this.readonlyNote()) return;
+    const rows = this.tableRows(blk);
+    const r = this.cellPick?.first === rows[0] ? this.pickRect() : null;
+    if (!r || (r[0] === r[1] && r[2] === r[3])) return void toast("סמן קודם את התאים: גרור עליהם בעכבר, או לחץ על תא ואחר כך Shift+לחיצה על תא אחר");
+    const [r0, r1, c0, c1] = r;
+    await this.flushAll();
+    const n = this.columnsOf(rows);
+    const meta: TableMeta = { widths: [], ...this.tableMeta(rows[0]) };
+    const grid = rows.map((row) => {
+      const x = this.toIn(row);
+      const cs = splitRow(x.text, x.spans);
+      while (cs.length < n) cs.push({ text: "", spans: [] });
+      return { x, cs };
+    });
+    let text = "";
+    const spans: Span[] = [];
+    for (let k = r0; k <= r1; k++) {
+      for (let c = c0; c <= c1; c++) {
+        const cell = grid[k].cs[c];
+        grid[k].cs[c] = { text: "", spans: [] };
+        if (!cell.text.trim()) continue;
+        if (text) text += LINE_BREAK;
+        spans.push(...shiftSpans(cell.spans, clen(text)));
+        text += cell.text;
+      }
+    }
+    grid[r0].cs[c0] = { text, spans };
+    const inside = (m: Merge) => m.row >= r0 && m.row + m.rows - 1 <= r1 && m.col >= c0 && m.col + m.cols - 1 <= c1;
+    const merges = [...(meta.merges ?? []).filter((m) => !inside(m)), { row: r0, col: c0, rows: r1 - r0 + 1, cols: c1 - c0 + 1 }];
+    const items = grid.map(({ x, cs }) => ({ ...x, ...joinRow(cs) }));
+    await this.rewriteTable(rows, items, { ...meta, merges }, "מיזוג תאים");
+    await this.reloadAt(rows[r0].dataset.id!, c0, "end");
+  }
+
+  /** Splits the merged cell of the caret back into cells; its text stays in
+   * the first. */
+  private async splitCell(blk: HTMLElement, c: number) {
+    const rows = this.tableRows(blk);
+    const ms = this.tableMeta(rows[0])?.merges ?? [];
+    const m = mergeAt(ms, rows.indexOf(blk), c);
+    if (!m) return void toast("התא שבו הסמן אינו ממוזג");
+    await this.setTable(blk, { merges: ms.filter((x) => x !== m) }, "פיצול תא", c);
   }
 
   /** The keys that move between the cells of a row and add rows. True when
@@ -1818,12 +2063,15 @@ export class Editor {
     const rowText = (r: HTMLElement) => r.querySelector(".blk-text") as HTMLElement;
     if (e.key === "Tab") {
       e.preventDefault();
+      // The cells that a merge covers are passed over.
+      const next = cells.slice(ci + 1).find(usable);
+      const prev = cells.slice(0, ci).reverse().find(usable);
       if (!e.shiftKey) {
-        if (ci + 1 < cells.length) setCaret(cells[ci + 1], "end");
-        else if (rows[ri + 1]) setCaret(cellsOf(rowText(rows[ri + 1]))[0] ?? rowText(rows[ri + 1]), "end");
+        if (next) setCaret(next, "end");
+        else if (rows[ri + 1]) setCaret(cellsOf(rowText(rows[ri + 1])).find(usable) ?? rowText(rows[ri + 1]), "end");
         else await this.addRow(blk, true);
-      } else if (ci > 0) setCaret(cells[ci - 1], "end");
-      else if (rows[ri - 1]) setCaret(rowText(rows[ri - 1]), "end");
+      } else if (prev) setCaret(prev, "end");
+      else if (rows[ri - 1]) setCaret(cellsOf(rowText(rows[ri - 1])).reverse().find(usable) ?? rowText(rows[ri - 1]), "end");
       return true;
     }
     if (e.key === "Enter" && !e.shiftKey) {
@@ -1855,7 +2103,7 @@ export class Editor {
       e.preventDefault();
       const t = rowText(target);
       const tc = cellsOf(t);
-      if (tc.length) setCaret(tc[Math.min(ci, tc.length - 1)], down ? "start" : "end");
+      if (tc.length) setCaret(tc.slice(0, Math.min(ci, tc.length - 1) + 1).reverse().find(usable) ?? tc[0], down ? "start" : "end");
       else {
         t.focus();
         setCaret(t, down ? "start" : "end");
@@ -2403,6 +2651,8 @@ export class Editor {
       }
       if (out.length === spans.length && out.every((s, i) => s === spans[i])) continue;
       renderText(el, text, out);
+      // A row's cells come back without their widths and merges.
+      if (el.dataset.row !== undefined) this.showWidths();
       if (blocks.length === 1) setCaret(el, a === 0 && b === Infinity ? "end" : Math.min(b, clen(text)));
       changed.push(blk);
     }

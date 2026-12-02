@@ -1,4 +1,5 @@
 import { iconSvg } from "./icons";
+import type { Merge } from "./api";
 
 type Child = Node | string | number | null | undefined | false;
 
@@ -303,11 +304,12 @@ export function pastedText(e: ClipboardEvent): string {
     .join("\n");
 }
 
-/** The rows of a table pasted in (from Word, a spreadsheet or a web page),
+/** A table pasted in (from Word, a spreadsheet or a web page): the rows,
  * each a list of its cells' text, with a line break between the paragraphs
- * of a cell and an empty cell after one that spans columns. Null when the
- * clipboard holds no table, or holds text besides it. */
-export function pastedTable(e: ClipboardEvent): string[][] | null {
+ * of a cell and the cells that a merged one covers (`colspan`, `rowspan`)
+ * left empty; and its merged cells. Null when the clipboard holds no
+ * table, or holds text besides it. */
+export function pastedTable(e: ClipboardEvent): { rows: string[][]; merges: Merge[] } | null {
   const html = e.clipboardData?.getData("text/html") ?? "";
   if (!/<table[\s>]/i.test(html)) return null;
   const doc = new DOMParser().parseFromString(html, "text/html");
@@ -324,17 +326,34 @@ export function pastedTable(e: ClipboardEvent): string[][] | null {
     return parts.join("\u2028").replace(/ ?\u2028 ?/g, "\u2028").replace(/^\u2028+|\u2028+$/g, "");
   };
   const rows: string[][] = [];
+  const merges: Merge[] = [];
   for (const t of tables) {
+    // The places that a cell from a row above covers (`rowspan`), by row and column.
+    const taken = new Set<string>();
     for (const tr of t.querySelectorAll("tr")) {
       if (tr.closest("table") !== t) continue;
+      const k = rows.length;
       const row: string[] = [];
+      const skip = () => {
+        while (taken.has(`${k},${row.length}`)) row.push("");
+      };
       for (const c of [...tr.children] as HTMLElement[]) {
         if (c.tagName !== "TD" && c.tagName !== "TH") continue;
+        skip();
+        const col = row.length;
+        const cols = Math.max(1, Math.min(Number(c.getAttribute("colspan")) || 1, 50));
+        const down = Math.max(1, Math.min(Number(c.getAttribute("rowspan")) || 1, 500));
         row.push(cellText(c));
-        for (let k = 1; k < Math.min(Number(c.getAttribute("colspan")) || 1, 50); k++) row.push("");
+        for (let i = 1; i < cols; i++) row.push("");
+        for (let r = 1; r < down; r++) for (let i = 0; i < cols; i++) taken.add(`${k + r},${col + i}`);
+        if (cols > 1 || down > 1) merges.push({ row: k, col, rows: down, cols });
       }
+      skip();
       if (row.length) rows.push(row);
     }
   }
-  return rows.length ? rows : null;
+  if (!rows.length) return null;
+  // A cell over more rows than the table has goes down to its last row.
+  const all = merges.map((m) => ({ ...m, rows: Math.min(m.rows, rows.length - m.row) })).filter((m) => m.rows * m.cols > 1);
+  return { rows, merges: all };
 }

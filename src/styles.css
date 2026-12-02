@@ -320,6 +320,12 @@ body[data-mode="writing"] .writing { position: relative; display: grid; grid-tem
 .blk-row-tools .row-break { flex-basis: 100%; height: 0; }
 .blk-row-tools .tool.on { background: var(--accent-soft); color: var(--accent-deep); border-color: transparent; }
 .blk.thead .blk-cell { font-weight: 700; }
+/* Merged cells: the cells covered across are hidden, those below show as
+   the merged cell going on, with no rule between them. */
+.blk-cell.m-hide { display: none; }
+.blk-cell.m-open { border-bottom-color: transparent; }
+.blk-cell.m-down { cursor: default; }
+.blk-cell.cpick { background: var(--accent-soft); }
 .blk.cur { background: color-mix(in srgb, var(--accent-soft) 40%, transparent); }
 /* Paragraphs picked together (Shift or Ctrl and a click) to delete at once. */
 .blk.picked { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: inset -3px 0 0 var(--accent); }
