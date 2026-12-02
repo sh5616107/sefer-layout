@@ -6,6 +6,10 @@
 //
 // Before running: raise the version in package.json, src-tauri/Cargo.toml and
 // src-tauri/tauri.conf.json (all three the same), and commit.
+//
+// The same script runs on GitHub (.github/workflows/release.yml). There the
+// signing key comes from the TAURI_SIGNING_PRIVATE_KEY secret instead of the
+// key file, and gh publishes with the RELEASE_TOKEN secret.
 
 import { execSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -31,7 +35,9 @@ if (pkg !== version || cargo !== version) {
   console.error(`The versions differ: tauri.conf.json ${version}, package.json ${pkg}, Cargo.toml ${cargo}`);
   process.exit(1);
 }
-if (!existsSync(KEY)) {
+// On GitHub the key's contents arrive in the environment; at home it is a file.
+const keyFromEnv = process.env.TAURI_SIGNING_PRIVATE_KEY;
+if (!keyFromEnv && !existsSync(KEY)) {
   console.error(`The signing key is missing: ${KEY}`);
   process.exit(1);
 }
@@ -49,10 +55,15 @@ if (!skipBuild) {
   console.log(`Building ${version}…`);
   // tauri build signs the update when it is given the key. The key stays in
   // the user's folder and never enters the project.
-  run("npx tauri build", { TAURI_SIGNING_PRIVATE_KEY: KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "" });
+  run("npx tauri build", {
+    TAURI_SIGNING_PRIVATE_KEY: keyFromEnv || KEY,
+    TAURI_SIGNING_PRIVATE_KEY_PASSWORD: process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "",
+  });
 }
 
-const nsis = join(root, "src-tauri", "target", "release", "bundle", "nsis");
+// CARGO_TARGET_DIR moves the build output (on Yoni's computer it is shared).
+const target = process.env.CARGO_TARGET_DIR || join(root, "src-tauri", "target");
+const nsis = join(target, "release", "bundle", "nsis");
 const exe = readdirSync(nsis).find((f) => f.endsWith(`_${version}_x64-setup.exe`));
 if (!exe || !existsSync(join(nsis, exe + ".sig"))) {
   console.error(`No signed installer for ${version} in ${nsis}`);
