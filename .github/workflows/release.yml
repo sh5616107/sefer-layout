@@ -1,0 +1,68 @@
+# Builds the Windows installer on GitHub and publishes it to keter-hasefer,
+# where the installed apps look for updates. Runs only when started by hand
+# (Actions > "בניית גרסה" > Run workflow), never on a push or a PR.
+#
+# Secrets (Settings > Secrets and variables > Actions):
+#   TAURI_SIGNING_PRIVATE_KEY  contents of ~/.tauri/sefer-layout.key
+#   RELEASE_TOKEN              a token that may create releases in sh5616107/keter-hasefer
+name: בניית גרסה
+
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: "מה חדש בגרסה"
+        required: true
+        type: string
+      publish:
+        description: "לפרסם למשתמשים (אם לא מסומן: רק בונה, וההתקנה נשמרת כקובץ להורדה מהריצה)"
+        required: true
+        default: true
+        type: boolean
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - run: npm ci
+
+      - name: Build and publish
+        if: ${{ inputs.publish }}
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          NOTES: ${{ inputs.notes }}
+        run: node scripts/release.mjs "$NOTES"
+
+      - name: Build only
+        if: ${{ !inputs.publish }}
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: npx tauri build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
