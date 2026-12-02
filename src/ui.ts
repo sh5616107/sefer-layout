@@ -258,7 +258,7 @@ export function menuAt(x: number, y: number, items: Parameters<typeof menu>[1]) 
 
 /** The bar at the bottom of the window that says what is selected and what
  * can be done with it. One at a time; `null` takes it away. */
-export function selectionBar(owner: string, text: string | null, actions: { label: string; danger?: boolean; title?: string; onClick: () => void }[] = []) {
+export function selectionBar(owner: string, text: string | null, actions: { label: string; danger?: boolean; title?: string; onClick: (e: MouseEvent) => void }[] = []) {
   let bar = document.getElementById("sel-bar");
   if (!text) {
     if (bar && bar.dataset.owner === owner) bar.remove();
