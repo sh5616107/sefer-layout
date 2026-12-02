@@ -2842,11 +2842,12 @@ mod tests {
         assert!(((lo + hi) / 2.0 - f.rect.width / 2.0).abs() < 2.0, "centered: {lo}..{hi} in {}", f.rect.width);
     }
 
-    /// In two columns a table is as wide as its column, and goes on in the
-    /// next column.
+    /// In two columns a table set to stay in a column is as wide as it, and
+    /// goes on in the next column.
     #[test]
     fn a_table_in_two_columns_is_as_wide_as_its_column() {
         let mut b = table_book(3, 2);
+        set_table(&mut b, |t| t.column = true);
         let cw = b.meta.design.content_width_pt();
         let gutter = crate::design::mm_to_pt(b.meta.design.gutter_mm);
         let lay = b.relayout_now();
@@ -2978,6 +2979,53 @@ mod tests {
         for r in &rows[1..3] {
             for l in &r.2[0].lines {
                 assert!(r.2[0].rect.y + l.baseline_y <= r.3.rect.y + r.3.rect.height + 0.5);
+            }
+        }
+    }
+
+    /// In two columns a table goes across both unless set otherwise: as
+    /// wide as the text block, its rows one under the other and clear of the
+    /// text of the columns.
+    #[test]
+    fn a_table_in_two_columns_goes_across_them() {
+        let mut b = table_book(3, 2);
+        let cw = b.meta.design.content_width_pt();
+        let lay = b.relayout_now();
+        let rows = drawn_rows(&lay);
+        assert_eq!(rows.len(), 4);
+        for w in rows.windows(2) {
+            assert_eq!(w[0].0, w[1].0, "on one page");
+            assert!((w[0].3.rect.y + w[0].3.rect.height - w[1].3.rect.y).abs() < 0.5, "one under the other");
+        }
+        for (i, _, _, rule) in &rows {
+            assert!((rule.rect.width - cw).abs() < 0.5, "{} of {cw}", rule.rect.width);
+            for f in lay.pages[*i].frames.iter().filter(|f| f.flow_id != "table") {
+                for l in f.lines.iter().filter(|l| !l.glyphs.is_empty()) {
+                    let y = f.rect.y + l.baseline_y;
+                    assert!(y < rule.rect.y || y - l.height > rule.rect.y + rule.rect.height, "text at {y} inside a row");
+                }
+            }
+        }
+        assert!(!serde_json::to_string(&crate::table::TableMeta::default()).unwrap().contains("column"));
+    }
+
+    /// A long table across two columns goes on from page to page.
+    #[test]
+    fn a_long_table_across_two_columns_breaks_between_rows() {
+        let mut b = table_book(40, 2);
+        let cw = b.meta.design.content_width_pt();
+        let lay = b.relayout_now();
+        let rows = drawn_rows(&lay);
+        assert_eq!(rows.len(), 41, "every row once");
+        let pages: std::collections::BTreeSet<usize> = rows.iter().map(|r| r.0).collect();
+        assert!(pages.len() >= 2, "{pages:?}");
+        for (i, _, _, rule) in &rows {
+            assert!((rule.rect.width - cw).abs() < 0.5);
+            assert!(rule.rect.y + rule.rect.height <= lay.pages[*i].dimensions.height - 20.0);
+        }
+        for w in rows.windows(2) {
+            if w[0].0 == w[1].0 {
+                assert!(w[1].3.rect.y >= w[0].3.rect.y + w[0].3.rect.height - 0.5, "in order down the page");
             }
         }
     }

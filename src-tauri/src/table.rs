@@ -66,6 +66,10 @@ pub struct TableMeta {
     pub header: bool,
     /// The alignment of each column: "" (right), "center" or "left".
     pub align: Vec<String>,
+    /// In a part set in several columns: in one column, not across them all
+    /// (as it is unless set).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub column: bool,
     /// The merged cells. Left out of the file when there are none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub merges: Vec<Merge>,
@@ -273,7 +277,10 @@ pub fn prepare(doc: &mut DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine
         let tables = tables_of(&flow.paragraphs, meta);
         for range in tables {
             let first = &flow.paragraphs[range.start];
-            let span = crate::layout::spans_columns(first);
+            let tm = meta.tables.get(&first.id.to_string()).cloned().unwrap_or_default();
+            // In several columns a table goes across them all unless set
+            // to stay in one.
+            let span = cols > 1.0 && (crate::layout::spans_columns(first) || !tm.column);
             let width = if span { content_w } else { col_w };
             let style = first.effective_style(&styles);
             let style = ParagraphStyle { first_line_indent_pt: 0.0, indent_start_pt: 0.0, indent_end_pt: 0.0, alignment: TextAlignment::Right, center_last_line: false, ..style };
@@ -301,7 +308,6 @@ pub fn prepare(doc: &mut DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine
                 .collect();
             let n = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
             let first_id = first.id;
-            let tm = meta.tables.get(&first.id.to_string()).cloned().unwrap_or_default();
             let (slots, merges) = grid(&tm.merges, rows.len(), n);
             let set = tm.widths.clone();
             let widths: Vec<f32> = if set.len() == n && set.iter().all(|w| *w > 0.0) {
@@ -471,6 +477,7 @@ pub fn prepare(doc: &mut DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine
                     stretch: false,
                 });
                 p.style_patches.push(StylePatch {
+                    column_span: span.then_some(tok_core::styles::ColumnSpanMode::SpanAllColumns),
                     space_before_pt: Some(if k == 0 { AROUND } else { 0.0 }),
                     space_after_pt: Some(if i == last { AROUND } else { 0.0 }),
                     first_line_indent_pt: Some(0.0),

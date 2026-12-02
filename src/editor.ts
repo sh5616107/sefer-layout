@@ -1613,6 +1613,13 @@ export class Editor {
         return b;
       })(),
       h("span", { class: "sep" }),
+      // In a part of several columns: across them all, or in one.
+      ...([[false, "על פני הטורים", "הטבלה פרוסה על כל רוחב הטקסט, והטורים ממשיכים מעליה ומתחתיה"], [true, "בטור", "הטבלה בתוך הטור, ברוחב הטור"]] as const).map(([v, t, tip]) => {
+        const b = tool(t, tip, (r) => this.setTable(r, { column: v }, "רוחב הטבלה"));
+        b.dataset.column = String(v);
+        return b;
+      }),
+      h("span", { class: "sep", dataset: { column: "sep" } }),
       h("span", { class: "muted small", text: "יישור העמודה:" }),
       ...([["", "ימין"], ["center", "מרכז"], ["left", "שמאל"]] as const).map(([v, t]) => {
         const b = tool(t, `יישור העמודה שבה הסמן ל${t}`, (r, c) => this.setColumnAlign(r, c, v));
@@ -1631,6 +1638,12 @@ export class Editor {
     const c = this.cellIndex(blk);
     bar.querySelectorAll<HTMLElement>("[data-rules]").forEach((b) => b.classList.toggle("on", (m?.rules ?? "") === b.dataset.rules));
     bar.querySelector<HTMLElement>("[data-head]")?.classList.toggle("on", !!m?.header);
+    const part = S.st?.parts.find((p) => p.id === this.partId);
+    const multi = (part?.columns || (["body", "appendix", "index"].includes(part?.kind ?? "") ? S.st?.design.columns : 1) || 1) > 1;
+    bar.querySelectorAll<HTMLElement>("[data-column]").forEach((b) => {
+      b.classList.toggle("on", b.dataset.column === String(!!m?.column));
+      b.classList.toggle("hide", !multi);
+    });
     bar.querySelectorAll<HTMLElement>("[data-align]").forEach((b) => b.classList.toggle("on", (m?.align?.[c] ?? "") === b.dataset.align));
   }
 
