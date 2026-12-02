@@ -426,6 +426,11 @@ impl Default for Design {
 }
 
 impl Design {
+    /// The width of the text block, in points: the page less its margins.
+    pub fn content_width_pt(&self) -> f32 {
+        mm_to_pt(self.page_w - self.margin_inner - self.margin_outer).max(1.0)
+    }
+
     /// Whether the notes' separator is the plain short rule (drawn as a page
     /// rule, as before there were other kinds).
     pub fn note_sep_plain(&self) -> bool {

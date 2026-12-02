@@ -256,7 +256,11 @@ pub fn build_new_book(inp: &NewBookIn, fonts: FontManager, docx: Option<crate::d
     root.sections.push(make_section("גב השער", "copyright", &mut meta));
     root.sections.push(make_section("תוכן עניינים", "toc", &mut meta));
     let mut body = make_section("גוף הספר", "body", &mut meta);
-    if let Some(d) = docx {
+    let mut pkg = TokPackage::new();
+    if let Some(mut d) = docx {
+        for (asset, bytes) in std::mem::take(&mut d.assets) {
+            pkg.add_image_asset(&asset, bytes);
+        }
         crate::docx::apply_import(&mut root, &mut meta, &mut body, d, inp.docx_map.as_deref());
     } else {
         if let Some(t) = &inp.text {
@@ -264,7 +268,6 @@ pub fn build_new_book(inp: &NewBookIn, fonts: FontManager, docx: Option<crate::d
         }
         root.sections.push(body);
     }
-    let pkg = TokPackage::new();
     let mut b = Book::new(root, meta, pkg, fonts);
     b.dirty = true;
     b
@@ -496,7 +499,7 @@ pub async fn insert_docx(
     st: State<'_, AppState>,
 ) -> Res<crate::docx::Inserted> {
     let files: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
-    let imp = crate::docx::import_many(&files, None)?;
+    let mut imp = crate::docx::import_many(&files, None)?;
     if imp.chapters.iter().all(|c| c.paras.is_empty()) {
         return Err("לא נמצא טקסט בקובץ.".into());
     }
@@ -504,6 +507,9 @@ pub async fn insert_docx(
     let out = with_book(&st, |b| {
         if b.readonly {
             return Err("הספר פתוח לקריאה בלבד.".into());
+        }
+        for (asset, bytes) in std::mem::take(&mut imp.assets) {
+            b.pkg.add_image_asset(&asset, bytes);
         }
         b.edit(label, |root, meta| crate::docx::insert_into(root, meta, &part_id, after.as_deref(), imp))
     })?;
@@ -516,7 +522,7 @@ pub async fn insert_docx(
 #[tauri::command]
 pub async fn add_part_docx(after: Option<String>, paths: Vec<String>, app: AppHandle, st: State<'_, AppState>) -> Res<String> {
     let files: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
-    let imp = crate::docx::import_many(&files, None)?;
+    let mut imp = crate::docx::import_many(&files, None)?;
     if imp.chapters.iter().all(|c| c.paras.is_empty()) {
         return Err("לא נמצא טקסט בקובץ.".into());
     }
@@ -529,6 +535,9 @@ pub async fn add_part_docx(after: Option<String>, paths: Vec<String>, app: AppHa
     let id = with_book(&st, |b| {
         if b.readonly {
             return Err("הספר פתוח לקריאה בלבד.".into());
+        }
+        for (asset, bytes) in std::mem::take(&mut imp.assets) {
+            b.pkg.add_image_asset(&asset, bytes);
         }
         b.edit("חלק מקובץ Word", |root, meta| {
             let mut sec = SectionNode::new(&name, "page");
@@ -927,6 +936,10 @@ pub struct ImageInfo {
     fill: String,
     /// On a page of its own: stretched to the area, not in proportion.
     stretch: bool,
+    /// The columns of the part it is in.
+    cols: u8,
+    /// Spread over all the columns, not in one of them.
+    span: bool,
 }
 
 fn fill_name(f: tok_core::model::ImagePageFill) -> &'static str {
@@ -938,7 +951,7 @@ fn fill_name(f: tok_core::model::ImagePageFill) -> &'static str {
     }
 }
 
-fn image_info(p: &ParagraphNode, content_w: f32) -> Option<ImageInfo> {
+fn image_info(p: &ParagraphNode, content_w: f32, cols: u8) -> Option<ImageInfo> {
     let img = p.image.as_ref()?;
     use tok_core::styles::TextAlignment as A;
     Some(ImageInfo {
@@ -954,6 +967,8 @@ fn image_info(p: &ParagraphNode, content_w: f32) -> Option<ImageInfo> {
         h_px: img.intrinsic_height_px,
         fill: fill_name(img.page_fill).into(),
         stretch: img.stretch,
+        cols,
+        span: crate::layout::spans_columns(p),
     })
 }
 
@@ -1007,9 +1022,10 @@ fn spans_in(spans: &[SpanIo]) -> Vec<TextSpan> {
 pub fn part_paragraphs(part_id: String, st: State<'_, AppState>) -> Res<Vec<ParaInfo>> {
     with_book(&st, |b| {
         let cw = content_width(b);
+        let cols = b.meta.parts.get(&part_id).cloned().unwrap_or_default().columns_in(b.meta.design.columns);
         Ok(b.main_paragraphs(&part_id)
             .into_iter()
-            .map(|p| ParaInfo { id: p.id.to_string(), style: p.style_id.clone(), text: p.text.clone(), spans: spans_out(p), image: image_info(p, cw), page_break: p.overrides.as_ref().is_some_and(|o| o.page_break_mode == tok_core::overrides::PageBreakMode::Page) })
+            .map(|p| ParaInfo { id: p.id.to_string(), style: p.style_id.clone(), text: p.text.clone(), spans: spans_out(p), image: image_info(p, cw, cols), page_break: p.overrides.as_ref().is_some_and(|o| o.page_break_mode == tok_core::overrides::PageBreakMode::Page) })
             .collect())
     })
 }
@@ -1384,16 +1400,20 @@ pub fn insert_image(
     Ok(id)
 }
 
-/// Changes a picture's width (a part of the text width), its alignment, or
-/// puts it on a page of its own (`fill`: "" | "margins" | "page"), stretched
-/// or in proportion. A width takes it back into the text.
+/// Changes a picture's width (a part of the width it sits in: its column, or
+/// the text block), its alignment, spreads it over all the columns of its
+/// part (`span`) or back into one, or puts it on a page of its own (`fill`:
+/// "" | "margins" | "page"), stretched or in proportion. A width takes it
+/// back into the text.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn set_image(
     par_id: String,
     frac: Option<f32>,
     align: Option<String>,
     fill: Option<String>,
     stretch: Option<bool>,
+    span: Option<bool>,
     app: AppHandle,
     st: State<'_, AppState>,
 ) -> Res<()> {
@@ -1407,6 +1427,18 @@ pub fn set_image(
                 .flat_map(|f| f.paragraphs.iter_mut())
                 .find(|p| p.id.to_string() == par_id)
                 .ok_or("אין תמונה כזו")?;
+            if p.image.is_none() {
+                return Err("אין תמונה כזו".into());
+            }
+            if let Some(on) = span {
+                p.style_patches.retain(|s| s.column_span.is_none());
+                if on {
+                    p.style_patches.push(tok_core::styles::StylePatch {
+                        column_span: Some(tok_core::styles::ColumnSpanMode::SpanAllColumns),
+                        ..Default::default()
+                    });
+                }
+            }
             let img = p.image.as_mut().ok_or("אין תמונה כזו")?;
             if let Some(f) = frac {
                 size_image(img, f, cw);

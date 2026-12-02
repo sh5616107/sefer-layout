@@ -601,14 +601,25 @@ fn fit_images(doc: &mut DocumentRoot, content_w: f32, content_h: f32) {
                     break_next = true;
                     continue;
                 }
+                // A picture's width is a part of the width it sits in: its
+                // column, or the whole text block when it spans the columns.
+                let span = spans_columns(p);
                 let Some(img) = p.image.as_mut() else { continue };
-                let (w, h) = (img.width_pt.max(1.0), img.height_pt.max(1.0));
-                let s = (col_w / w).min(max_h / h).min(1.0);
+                let area = if span { content_w } else { col_w };
+                let k = area / content_w.max(1.0);
+                let (w, h) = (img.width_pt.max(1.0) * k, img.height_pt.max(1.0) * k);
+                let s = (area / w).min(max_h / h).min(1.0);
                 img.width_pt = w * s;
                 img.height_pt = h * s;
             }
         }
     }
+}
+
+/// The paragraph is set across all the columns of its page (a picture the
+/// user spread over them).
+pub fn spans_columns(p: &ParagraphNode) -> bool {
+    p.style_patches.iter().any(|s| s.column_span == Some(tok_core::styles::ColumnSpanMode::SpanAllColumns))
 }
 
 fn force_break_before(p: &mut ParagraphNode) {
@@ -1670,10 +1681,29 @@ fn balance_columns(pages: &mut [PageLayoutBox], fill: &[String], heads: &HashSet
                     }
                     left -= per * (n - 1) as f32;
                 }
+                // A picture in the column sits on its own empty lines and
+                // comes down with them.
+                let frame_rect = p.frames[i].rect;
+                let mut moves: Vec<(NodeId, f32, f32)> = Vec::new();
                 let mut cum = 0.0;
-                for (j, l) in lines.iter_mut().enumerate() {
+                for (j, l) in p.frames[i].lines.iter_mut().enumerate() {
                     cum += extra[j];
+                    if cum > 0.0 && l.text.is_empty() {
+                        if let Some(pid) = l.paragraph_id {
+                            moves.push((pid, frame_rect.y + l.baseline_y - l.height, cum));
+                        }
+                    }
                     l.baseline_y += cum;
+                }
+                for (pid, top, dy) in moves {
+                    if let Some(im) = p.images.iter_mut().find(|im| {
+                        im.paragraph_id == Some(pid)
+                            && (im.rect.y - top.max(frame_rect.y)).abs() < 0.5
+                            && im.rect.x >= frame_rect.x - 0.5
+                            && im.rect.x <= frame_rect.x + frame_rect.width
+                    }) {
+                        im.rect.y += dy;
+                    }
                 }
                 residual = residual.max(left.max(0.0));
             }
