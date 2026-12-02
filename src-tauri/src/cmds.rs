@@ -920,6 +920,9 @@ pub struct ParaInfo {
     /// The paragraph starts a new page.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     page_break: bool,
+    /// A row that starts a table of its own: its settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    table: Option<crate::table::TableMeta>,
 }
 
 /// A picture in the text, as the editor shows it.
@@ -1025,7 +1028,15 @@ pub fn part_paragraphs(part_id: String, st: State<'_, AppState>) -> Res<Vec<Para
         let cols = b.meta.parts.get(&part_id).cloned().unwrap_or_default().columns_in(b.meta.design.columns);
         Ok(b.main_paragraphs(&part_id)
             .into_iter()
-            .map(|p| ParaInfo { id: p.id.to_string(), style: p.style_id.clone(), text: p.text.clone(), spans: spans_out(p), image: image_info(p, cw, cols), page_break: p.overrides.as_ref().is_some_and(|o| o.page_break_mode == tok_core::overrides::PageBreakMode::Page) })
+            .map(|p| ParaInfo {
+                id: p.id.to_string(),
+                style: p.style_id.clone(),
+                text: p.text.clone(),
+                spans: spans_out(p),
+                image: image_info(p, cw, cols),
+                page_break: p.overrides.as_ref().is_some_and(|o| o.page_break_mode == tok_core::overrides::PageBreakMode::Page),
+                table: b.meta.tables.get(&p.id.to_string()).cloned(),
+            })
             .collect())
     })
 }
@@ -1037,6 +1048,20 @@ pub struct ParaIn {
     text: String,
     #[serde(default)]
     spans: Vec<SpanIo>,
+    /// A row of a table: `Some` with its settings when it starts a table of
+    /// its own, `None` inside `Some` when it no longer does. Left out, the
+    /// table's settings are not touched.
+    #[serde(default, deserialize_with = "some_value")]
+    table: Option<Option<crate::table::TableMeta>>,
+}
+
+/// A field that may be given as null (`Some(None)`) or left out (`None`).
+fn some_value<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(d).map(Some)
 }
 
 fn set_para(p: &mut ParagraphNode, inp: &ParaIn) {
@@ -1076,7 +1101,7 @@ pub fn replace_paragraphs(
             // The text sent after a pause in typing: the user may go on.
             hold_layout(&st.0, 200);
         }
-        b.edit(&label, |root, _| {
+        b.edit(&label, |root, meta| {
             let sec = root
                 .sections
                 .iter_mut()
@@ -1088,7 +1113,11 @@ pub fn replace_paragraphs(
                 .as_ref()
                 .and_then(|a| flow.paragraphs.iter().position(|p| p.id.to_string() == *a));
             let mut out = Vec::new();
+            let mut tables: Vec<(usize, &Option<crate::table::TableMeta>)> = Vec::new();
             for inp in &new {
+                if let Some(t) = &inp.table {
+                    tables.push((out.len(), t));
+                }
                 let existing = inp
                     .id
                     .as_ref()
@@ -1112,6 +1141,17 @@ pub fn replace_paragraphs(
                 }
             }
             flow.paragraphs.retain(|p| !remove.contains(&p.id.to_string()) || out.contains(&p.id.to_string()));
+            for (k, t) in tables {
+                match t {
+                    Some(t) => meta.tables.insert(out[k].clone(), t.clone()),
+                    None => meta.tables.remove(&out[k]),
+                };
+            }
+            for id in &remove {
+                if !out.contains(id) {
+                    meta.tables.remove(id);
+                }
+            }
             // A footnote whose reference was deleted goes with it.
             let refs_after = footnote_refs(sec);
             for gone in refs_before.difference(&refs_after) {
@@ -3124,6 +3164,24 @@ pub async fn fix_all(code: Option<String>, app: AppHandle, st: State<'_, AppStat
     }
     schedule(&app, &st.0);
     Ok(res)
+}
+
+#[cfg(test)]
+mod para_in_tests {
+    use super::*;
+
+    /// A row says whether it starts a table (with its settings), no longer
+    /// does (null), or leaves that as it is (left out).
+    #[test]
+    fn a_paragraph_sent_in_may_set_or_clear_a_table() {
+        let p = |v: serde_json::Value| serde_json::from_value::<ParaIn>(v).unwrap().table;
+        assert_eq!(p(serde_json::json!({"style": "table", "text": "א\tב"})), None);
+        assert_eq!(p(serde_json::json!({"style": "table", "text": "", "table": null})), Some(None));
+        assert_eq!(
+            p(serde_json::json!({"style": "table", "text": "", "table": {"widths": [0.5, 0.5]}})),
+            Some(Some(crate::table::TableMeta { widths: vec![0.5, 0.5] }))
+        );
+    }
 }
 
 #[cfg(test)]

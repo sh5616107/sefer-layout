@@ -302,3 +302,39 @@ export function pastedText(e: ClipboardEvent): string {
     .map((l) => l.split("\t").map((c) => c.trim()).filter((c) => c !== "").join(CELL_SEP))
     .join("\n");
 }
+
+/** The rows of a table pasted in (from Word, a spreadsheet or a web page),
+ * each a list of its cells' text, with a line break between the paragraphs
+ * of a cell and an empty cell after one that spans columns. Null when the
+ * clipboard holds no table, or holds text besides it. */
+export function pastedTable(e: ClipboardEvent): string[][] | null {
+  const html = e.clipboardData?.getData("text/html") ?? "";
+  if (!/<table[\s>]/i.test(html)) return null;
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const tables = [...doc.body.querySelectorAll("table")].filter((t) => !t.parentElement?.closest("table"));
+  if (!tables.length) return null;
+  const rest = doc.body.cloneNode(true) as HTMLElement;
+  rest.querySelectorAll("table, style, script").forEach((t) => t.remove());
+  if ((rest.textContent ?? "").replace(/[\s\u00a0]+/g, "")) return null;
+  const flat = (s: string) => s.replace(/[ \t\n\r\f\v\u00a0]+/g, " ").trim();
+  const cellText = (c: HTMLElement) => {
+    c.querySelectorAll("br").forEach((b) => b.replaceWith("\u2028"));
+    const blocks = [...c.querySelectorAll<HTMLElement>("p, div, li, h1, h2, h3, h4, h5, h6")].filter((b) => !b.querySelector("p, div, li, h1, h2, h3, h4, h5, h6"));
+    const parts = (blocks.length ? blocks.map((b) => b.textContent ?? "") : [c.textContent ?? ""]).map(flat).filter(Boolean);
+    return parts.join("\u2028").replace(/ ?\u2028 ?/g, "\u2028").replace(/^\u2028+|\u2028+$/g, "");
+  };
+  const rows: string[][] = [];
+  for (const t of tables) {
+    for (const tr of t.querySelectorAll("tr")) {
+      if (tr.closest("table") !== t) continue;
+      const row: string[] = [];
+      for (const c of [...tr.children] as HTMLElement[]) {
+        if (c.tagName !== "TD" && c.tagName !== "TH") continue;
+        row.push(cellText(c));
+        for (let k = 1; k < Math.min(Number(c.getAttribute("colspan")) || 1, 50); k++) row.push("");
+      }
+      if (row.length) rows.push(row);
+    }
+  }
+  return rows.length ? rows : null;
+}

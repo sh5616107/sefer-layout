@@ -43,7 +43,7 @@ export function openCharPicker() {
     return;
   }
   let saved = sel.getRangeAt(0).cloneRange();
-  const host = saved.startContainer.parentElement?.closest(".blk-text, .fn-text") as HTMLElement | null;
+  const host = saved.startContainer.parentElement?.closest(".blk-cell, .blk-text, .fn-text") as HTMLElement | null;
 
   const insert = (ch: string) => {
     if (!host?.isConnected) return;

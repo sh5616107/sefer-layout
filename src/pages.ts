@@ -745,6 +745,7 @@ function textItems(spot: Spot, x: number, y: number, ro: boolean): Item[] {
   out.push(
     { label: "תמונה אחרי הפסקה…", disabled: ro, onClick: at(() => editor.insertImage()) },
     { label: "תוכן מקובץ Word אחרי הפסקה…", disabled: ro, onClick: at(() => editor.insertWord(undefined, id)) },
+    { label: "טבלה אחרי הפסקה", disabled: ro, onClick: at(() => editor.insertTable()) },
     { label: "חוצץ אחרי הפסקה (מדור חדש)", disabled: ro, onClick: at(() => editor.insertDivider()) },
     SEP,
     info.pageBreak

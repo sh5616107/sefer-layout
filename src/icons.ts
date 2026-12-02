@@ -26,6 +26,7 @@ const P: Record<string, string> = {
   footnote: '<path d="M3.5 8h7M3.5 11.5h13M3.5 15h13"/><path d="M15 3.5v4.5M13.8 4.6 15 3.5"/>',
   image: '<rect x="3" y="4" width="14" height="12" rx="2"/><circle cx="7.5" cy="8.2" r="1.4"/><path d="M17 13l-4-4-7 7"/>',
   linebreak: '<path d="M4.5 4.5v5a2 2 0 0 0 2 2h9"/><path d="M12.5 8.5l3 3-3 3"/>',
+  table: '<rect x="3" y="4" width="14" height="12" rx="1.5"/><path d="M3 8.5h14M3 12.3h14M10 8.5V16"/>',
   divider: '<rect x="4.5" y="3" width="11" height="14" rx="1.5"/><path d="M7.5 9.2h5M8.7 11.8h2.6"/>',
   "doc-in": '<path d="M11 3H6.2a1.5 1.5 0 0 0-1.5 1.5v11A1.5 1.5 0 0 0 6.2 17h7.6a1.5 1.5 0 0 0 1.5-1.5V7.3z"/><path d="M11 3v4.3h4.3"/><path d="M10 9.5v5M7.9 12.4 10 14.5l2.1-2.1"/>',
   numbered: '<path d="M3.5 6h8.5M3.5 10h8.5M3.5 14h8.5"/><path d="M15.6 4v4M14.6 5l1-1"/><path d="M14.6 12.3a1 1 0 0 1 2 .2c0 .8-2 1.6-2 2.5h2.1"/>',
