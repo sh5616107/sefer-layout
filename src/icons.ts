@@ -21,6 +21,18 @@ const P: Record<string, string> = {
   eyeoff: '<path d="M4 4l12 12"/><path d="M8.5 5.3A7 7 0 0 1 17 10a8 8 0 0 1-1.6 2.2M12.3 14.6A7 7 0 0 1 3 10a8 8 0 0 1 2.4-3"/>',
   check: '<path d="M5 10.5l3.2 3L15 6.5"/>',
   lock: '<rect x="5" y="9" width="10" height="7" rx="1.5"/><path d="M7 9V7a3 3 0 0 1 6 0v2"/>',
+  chevron: '<path d="M6.5 8.5L10 12l3.5-3.5"/>',
+  eraser: '<path d="M9 16h7"/><path d="M4.7 11.3l6.6-6.6a1.4 1.4 0 0 1 2 0l2.6 2.6a1.4 1.4 0 0 1 0 2L10 16H7.4l-2.7-2.7a1.4 1.4 0 0 1 0-2z"/><path d="M8 8l4.6 4.6"/>',
+  footnote: '<path d="M3.5 8h7M3.5 11.5h13M3.5 15h13"/><path d="M15 3.5v4.5M13.8 4.6 15 3.5"/>',
+  image: '<rect x="3" y="4" width="14" height="12" rx="2"/><circle cx="7.5" cy="8.2" r="1.4"/><path d="M17 13l-4-4-7 7"/>',
+  linebreak: '<path d="M4.5 4.5v5a2 2 0 0 0 2 2h9"/><path d="M12.5 8.5l3 3-3 3"/>',
+  divider: '<rect x="4.5" y="3" width="11" height="14" rx="1.5"/><path d="M7.5 9.2h5M8.7 11.8h2.6"/>',
+  "doc-in": '<path d="M11 3H6.2a1.5 1.5 0 0 0-1.5 1.5v11A1.5 1.5 0 0 0 6.2 17h7.6a1.5 1.5 0 0 0 1.5-1.5V7.3z"/><path d="M11 3v4.3h4.3"/><path d="M10 9.5v5M7.9 12.4 10 14.5l2.1-2.1"/>',
+  numbered: '<path d="M3.5 6h8.5M3.5 10h8.5M3.5 14h8.5"/><path d="M15.6 4v4M14.6 5l1-1"/><path d="M14.6 12.3a1 1 0 0 1 2 .2c0 .8-2 1.6-2 2.5h2.1"/>',
+  tighten: '<path d="M4 3.5h12M4 16.5h12"/><path d="M10 6v3.2M8.4 7.7 10 9.3l1.6-1.6M10 14v-3.2M8.4 12.3 10 10.7l1.6 1.6"/>',
+  loosen: '<path d="M4 3.5h12M4 16.5h12"/><path d="M10 9V6M8.4 7.5 10 5.9l1.6 1.6M10 11v3M8.4 12.5 10 14.1l1.6-1.6"/>',
+  reset: '<path d="M5 10.5a5 5 0 1 0 1.6-4.3"/><path d="M5.3 3.6v3.2h3.2"/>',
+  pen: '<path d="M13.3 3.8l2.9 2.9-8.4 8.4-3.6.8.8-3.6z"/><path d="M11.6 5.5l2.9 2.9"/>',
 };
 
 export type IconName = keyof typeof P;

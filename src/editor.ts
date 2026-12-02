@@ -1772,6 +1772,139 @@ export class Editor {
     this.dirty.set(blk.dataset.id!, blk);
     this.flushTimer();
   }
+
+  /** A line break inside the paragraph at the caret (as Shift+Enter). */
+  lineBreak() {
+    const blk = this.currentBlock();
+    if (!blk || blk.dataset.image) return void toast("הצב את הסמן בתוך הפסקה");
+    (blk.querySelector(".blk-text") as HTMLElement).focus();
+    document.execCommand("insertLineBreak");
+    this.dirty.set(blk.dataset.id!, blk);
+    this.flushTimer();
+  }
+
+  /** The style of the paragraph at the caret, for the toolbar. */
+  currentStyle(): { id: string; name: string } | null {
+    const blk = this.currentBlock();
+    if (!blk || blk.dataset.image) return null;
+    const id = blk.dataset.style ?? "body";
+    return { id, name: this.styleName(id) };
+  }
+
+  /** Whether the paragraph at the caret is marked to be numbered. */
+  currentNumbered(): boolean {
+    const blk = this.currentBlock();
+    return !!blk && this.isNumbered(blk.dataset.id!);
+  }
+
+  /** Numbers the picked paragraphs, or the one at the caret, or takes the
+   * numbering off: off when the first of them is numbered already. */
+  async toggleNumbering() {
+    const ids = this.picked.size ? this.pickedTextIds() : [this.currentBlock()].filter((b) => b && !b.dataset.image).map((b) => b!.dataset.id!);
+    if (!ids.length) return void toast("הצב את הסמן בתוך הפסקה");
+    await this.numberPicked(!this.isNumbered(ids[0]), ids);
+  }
+
+  /** The text paragraphs a tool acts on: the picked ones, or the one at the caret. */
+  private targets(): HTMLElement[] {
+    if (this.picked.size) return this.blocks().filter((b) => this.picked.has(b.dataset.id!) && !b.dataset.image);
+    const b = this.currentBlock();
+    return b && !b.dataset.image ? [b] : [];
+  }
+
+  /** The selection inside one paragraph's text, in characters; null when nothing is selected there. */
+  private selectedIn(text: HTMLElement): [number, number] | null {
+    const sel = getSelection();
+    if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
+    const r = sel.getRangeAt(0);
+    if (!text.contains(r.startContainer) || !text.contains(r.endContainer)) return null;
+    const upTo = (node: Node, off: number) => {
+      const pre = document.createRange();
+      pre.setStart(text, 0);
+      pre.setEnd(node, off);
+      const holder = document.createElement("div");
+      holder.append(pre.cloneContents());
+      return clen(readText(holder, true).text);
+    };
+    return [upTo(r.startContainer, r.startOffset), upTo(r.endContainer, r.endOffset)];
+  }
+
+  /** Takes bold, italic, underline and character styles off the selected
+   * text, or off the whole paragraph (or the picked ones) when nothing is
+   * selected. Footnote references stay. */
+  async clearFormat() {
+    if (S.st?.readonly) return void toast("הספר פתוח לקריאה בלבד", { error: true });
+    const blocks = this.targets();
+    if (!blocks.length) return void toast("הצב את הסמן בתוך הפסקה, או סמן בה טקסט");
+    const changed: HTMLElement[] = [];
+    for (const blk of blocks) {
+      const el = blk.querySelector(".blk-text") as HTMLElement;
+      const [a, b] = (blocks.length === 1 && this.selectedIn(el)) || [0, Infinity];
+      const { text, spans } = readText(el);
+      const out: Span[] = [];
+      for (const s of spans) {
+        if (s.cstyle?.startsWith("fn:") || s.end <= a || s.start >= b) {
+          out.push(s);
+          continue;
+        }
+        if (s.start < a) out.push({ ...s, end: a });
+        if (s.end > b) out.push({ ...s, start: b });
+      }
+      if (out.length === spans.length && out.every((s, i) => s === spans[i])) continue;
+      renderText(el, text, out);
+      if (blocks.length === 1) setCaret(el, a === 0 && b === Infinity ? "end" : Math.min(b, clen(text)));
+      changed.push(blk);
+    }
+    if (!changed.length) return void toast("אין כאן עיצוב להסיר");
+    await this.saveBlocks(changed, "ניקוי עיצוב");
+    toast("העיצוב הוסר", { action: "בטל", onAction: () => emit("undo-request") });
+  }
+
+  /** Changes the letters of the text with `fn` (taking niqqud off, and so
+   * on): in the selection, the picked paragraphs or the paragraph at the
+   * caret, or in the whole part. One step to undo. Footnotes are not touched. */
+  async transformText(fn: (s: string) => string, wholePart: boolean, label: string) {
+    if (S.st?.readonly) return void toast("הספר פתוח לקריאה בלבד", { error: true });
+    const blocks = wholePart ? this.blocks().filter((b) => !b.dataset.image && b.querySelector(".blk-text")) : this.targets();
+    if (!blocks.length) return void toast("הצב את הסמן בתוך הפסקה, או סמן בה טקסט");
+    await this.flushAll();
+    const sel = getSelection();
+    const range = !wholePart && blocks.length === 1 && sel && sel.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
+    const changed: HTMLElement[] = [];
+    for (const blk of blocks) {
+      const el = blk.querySelector(".blk-text") as HTMLElement;
+      const inRange = range && el.contains(range.commonAncestorContainer) ? range : null;
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const nodes: Text[] = [];
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        if ((n.parentElement as HTMLElement | null)?.closest(".fn-ref")) continue;
+        if (inRange && !inRange.intersectsNode(n)) continue;
+        nodes.push(n as Text);
+      }
+      let any = false;
+      for (const n of nodes) {
+        const t = n.data;
+        const s = inRange && inRange.startContainer === n ? inRange.startOffset : 0;
+        const e = inRange && inRange.endContainer === n ? inRange.endOffset : t.length;
+        const mid = fn(t.slice(s, e));
+        if (mid === t.slice(s, e)) continue;
+        n.data = t.slice(0, s) + mid + t.slice(e);
+        any = true;
+      }
+      if (any) changed.push(blk);
+    }
+    if (!changed.length) return void toast(wholePart ? "לא נמצא מה לשנות בחלק הזה" : "לא נמצא מה לשנות כאן");
+    await this.saveBlocks(changed, label);
+    const n = changed.length;
+    toast(n === 1 ? `${label}: פסקה אחת שונתה` : `${label}: ${n.toLocaleString("he-IL")} פסקאות שונו`, { action: "בטל", onAction: () => emit("undo-request") });
+  }
+
+  /** Sends paragraphs changed in place as one step to undo. */
+  private async saveBlocks(blocks: HTMLElement[], label: string) {
+    for (const b of blocks) this.dirty.delete(b.dataset.id!);
+    await this.flushAll();
+    await mutate(call("replace_paragraphs", { partId: this.partId, remove: [], after: null, new: blocks.map((b) => this.toIn(b)), label }));
+  }
 }
 
 export const editor = new Editor();

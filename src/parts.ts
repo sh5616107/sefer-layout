@@ -1,11 +1,11 @@
 import { call, Part } from "./api";
 import { editor } from "./editor";
-import { insertFootnote, notes } from "./notes";
-import { openCharPicker } from "./chars";
+import { notes } from "./notes";
 import { pageSvg } from "./pages";
 import { emit, goTo, labelRange, mutate, on, pageOf, S } from "./state";
 import { $, confirmBox, h, kindNames, menu, menuAt, modal, toast, uniqueSvg } from "./ui";
 import { icon } from "./icons";
+import { edBar, mountEdBar } from "./edbar";
 import { headMenu, startHeadDrag } from "./headdrag";
 
 let list: HTMLElement;
@@ -81,9 +81,6 @@ function startPartDrag(e: PointerEvent, li: HTMLElement, id: string) {
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
 }
-/** Toolbar buttons act on the caret, so a click must not move the focus. */
-const keep = (e: Event) => e.preventDefault();
-
 export function mountParts() {
   const root = $("parts-panel");
   summary = h("div", { class: "muted small", id: "page-count" });
@@ -113,26 +110,7 @@ export function mountParts() {
         ]),
     }),
   );
-  const tools = h(
-    "div",
-    { class: "ed-tools" },
-    h("button", { class: "tool", title: "מודגש (Ctrl+B)", "aria-label": "מודגש", html: "<b>מ</b>", onmousedown: keep, onclick: () => editor.format("bold") }),
-    h("button", { class: "tool", title: "נטוי (Ctrl+I)", "aria-label": "נטוי", html: "<i>נ</i>", onmousedown: keep, onclick: () => editor.format("italic") }),
-    h("button", { class: "tool", title: "סגנון תו ״מקור״", text: "מקור", onmousedown: keep, onclick: () => editor.format("source") }),
-    h("span", { class: "sep" }),
-    h("button", { class: "tool", title: "הוספת הערת שוליים (Ctrl+Alt+F)", text: "הערה", onmousedown: keep, onclick: () => void insertFootnote() }),
-    h("button", { class: "tool", title: "בחירת תו, ניקוד וטעמים", text: "תו", onmousedown: keep, onclick: () => openCharPicker() }),
-    h("button", { class: "tool", title: "הוספת תמונה (PNG או JPEG) אחרי הפסקה שבה הסמן", text: "תמונה", onmousedown: keep, onclick: () => void editor.insertImage() }),
-    h("button", { class: "tool", title: "הוספת תוכן מקובץ Word (אחד או כמה) אחרי הפסקה שבה הסמן, עם הכותרות והערות השוליים", text: "Word", onmousedown: keep, onclick: () => void editor.insertWord() }),
-    h("button", { class: "tool", title: "חוצץ בין מדור למדור: שם המדור בעמוד לבד, אחרי הפסקה שבה הסמן", text: "חוצץ", onmousedown: keep, onclick: () => void editor.insertDivider() }),
-    h("button", { class: "tool", title: "חיפוש והחלפה (Ctrl+H)", "aria-label": "חיפוש והחלפה", onclick: () => emit("find") }, icon("search", 16)),
-    h("span", { class: "sep" }),
-    h("button", { class: "tool", title: "הורד שורה מהפסקה: צמצום קל של הריווח בפסקה הזאת בלבד", text: "−שורה", onmousedown: keep, onclick: () => void fitPar(-1) }),
-    h("button", { class: "tool", title: "הוסף שורה לפסקה: ריווח קל של הפסקה הזאת בלבד", text: "+שורה", onmousedown: keep, onclick: () => void fitPar(1) }),
-    h("button", { class: "tool", title: "החזר את הפסקה לריווח הרגיל", text: "ריווח רגיל", onmousedown: keep, onclick: () => void resetPar() }),
-    h("span", { class: "grow" }),
-    h("span", { class: "muted small", id: "word-count" }),
-  );
+  const tools = mountEdBar();
   textWrap.append(tools, editor.el, notes.el);
   root.replaceChildren(tabs, body, textWrap);
   on("structure", draw);
@@ -148,22 +126,6 @@ export function mountParts() {
   on("goto", syncCurrent);
   on("current", syncCurrent);
   setTab(S.rightTab);
-}
-
-/** Takes a line out of (or adds one to) the paragraph at the caret. */
-async function fitPar(dir: -1 | 1) {
-  await editor.flushAll();
-  const id = editor.currentParId;
-  if (!id) return void toast("הצב את הסמן בתוך הפסקה");
-  const r = await mutate(call<{ level: number; message: string }>("fit_paragraph", { parId: id, dir }));
-  toast(r.message, { action: "בטל", onAction: () => emit("undo-request") });
-}
-
-async function resetPar() {
-  const id = editor.currentParId;
-  if (!id) return void toast("הצב את הסמן בתוך הפסקה");
-  await mutate(call("reset_paragraph_fit", { parId: id }));
-  toast("הפסקה חזרה לריווח הרגיל", { action: "בטל", onAction: () => emit("undo-request") });
 }
 
 function wordsOfPart(): string {
@@ -184,11 +146,11 @@ export function setTab(t: "parts" | "text") {
 }
 
 export function mountEditorIn(container: HTMLElement, notesHost?: HTMLElement) {
-  container.append(editor.el);
+  container.append(edBar(), editor.el);
   notesHost?.append(notes.el);
 }
 export function restoreEditor() {
-  textWrap.append(editor.el, notes.el);
+  textWrap.append(edBar(), editor.el, notes.el);
 }
 
 export async function reloadEditor() {
