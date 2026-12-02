@@ -67,6 +67,34 @@ struct RawPara {
     /// The pictures in the paragraph, each at the place in its text where it
     /// stands (in letters).
     pics: Vec<(usize, RawPic)>,
+    /// A row of a table: the text of its cells in one paragraph.
+    table_row: bool,
+}
+
+/// Between the cells of a table row brought in as one paragraph.
+pub const CELL_SEP: &str = " | ";
+
+impl RawPara {
+    fn len(&self) -> usize {
+        self.runs.iter().map(|r| r.text.chars().count()).sum()
+    }
+
+    /// Adds a paragraph of a cell to the row: after the cell's earlier
+    /// paragraphs with a space, after the row's earlier cells with
+    /// `CELL_SEP`. Its footnotes and pictures keep their places.
+    fn append_cell_para(&mut self, c: RawPara, same_cell: bool) {
+        if self.runs.is_empty() && self.pics.is_empty() {
+            self.style_id = c.style_id.clone();
+            self.center = c.center;
+        } else {
+            let sep = if same_cell { " " } else { CELL_SEP };
+            self.runs.push(Run { text: sep.into(), ..Default::default() });
+        }
+        let at = self.len();
+        self.notes.extend(c.notes.into_iter().map(|(p, t)| (p + at, t)));
+        self.pics.extend(c.pics.into_iter().map(|(p, x)| (p + at, x)));
+        self.runs.extend(c.runs);
+    }
 }
 
 /// A picture of the Word file as the text refers to it: its relationship id
@@ -465,7 +493,10 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
         let section_break = rp.section_break;
         let text_at = paras.len();
         'text: {
-            looks.push(look_of(&rp, &styles));
+            // A row of a table is running text: never a heading, and not in
+            // the styles of its cells.
+            let (name, role, known) = if rp.table_row { (String::new(), "body".to_string(), true) } else { (name, role, known) };
+            looks.push(if rp.table_row { None } else { look_of(&rp, &styles) });
             // A style of the user's own that is a heading by its outline level
             // (its own, or one inherited from "heading 1" and the like) keeps
             // its name.
@@ -1064,6 +1095,11 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
     // a paragraph), for the width of the text block.
     let mut in_body_sect = false;
     let (mut page_w, mut margins) = (None::<f32>, (None::<f32>, None::<f32>));
+    // A table: each row of the outermost one becomes one paragraph, its
+    // cells' text side by side. A table inside a cell is part of that cell.
+    let mut tbl_depth = 0usize;
+    let mut row: Option<RawPara> = None;
+    let mut cell_has_text = false;
     // Where the text of the current paragraph has got to, in letters.
     let at = |c: &Option<RawPara>, run: &Run| -> usize {
         c.as_ref().map_or(0, |c| c.runs.iter().map(|r| r.text.chars().count()).sum::<usize>()) + run.text.chars().count()
@@ -1131,7 +1167,11 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
                     b"w:p" => {
                         cur = Some(RawPara::default());
                         if is_empty {
-                            out.push(cur.take().unwrap());
+                            let c = cur.take().unwrap();
+                            // An empty paragraph of a cell adds nothing to its row.
+                            if !(tbl_depth > 0 && row.is_some()) {
+                                out.push(c);
+                            }
                         }
                     }
                     b"w:pPr" => in_ppr = true,
@@ -1194,7 +1234,14 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
                             }
                         }
                     }
-                    b"w:tbl" if !is_empty => ex.tables += 1,
+                    b"w:tbl" if !is_empty => {
+                        if tbl_depth == 0 {
+                            ex.tables += 1;
+                        }
+                        tbl_depth += 1;
+                    }
+                    b"w:tr" if !is_empty && tbl_depth == 1 => row = Some(RawPara { table_row: true, ..Default::default() }),
+                    b"w:tc" if tbl_depth == 1 => cell_has_text = false,
                     _ => {}
                 }
             }
@@ -1234,10 +1281,29 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
                     }
                     b"w:p" => {
                         if let Some(mut c) = cur.take() {
-                            c.bold_all = !c.runs.is_empty() && c.runs.iter().all(|r| r.bold || r.text.trim().is_empty());
-                            out.push(c);
+                            match row.as_mut() {
+                                Some(rw) if tbl_depth > 0 => {
+                                    let has = c.runs.iter().any(|r| !r.text.trim().is_empty()) || !c.pics.is_empty() || !c.notes.is_empty();
+                                    if has {
+                                        rw.append_cell_para(c, cell_has_text);
+                                        cell_has_text = true;
+                                    }
+                                }
+                                _ => {
+                                    c.bold_all = !c.runs.is_empty() && c.runs.iter().all(|r| r.bold || r.text.trim().is_empty());
+                                    out.push(c);
+                                }
+                            }
                         }
                     }
+                    b"w:tr" if tbl_depth == 1 => {
+                        if let Some(rw) = row.take() {
+                            if !rw.runs.is_empty() || !rw.pics.is_empty() {
+                                out.push(rw);
+                            }
+                        }
+                    }
+                    b"w:tbl" => tbl_depth = tbl_depth.saturating_sub(1),
                     _ => {}
                 }
             }
@@ -1249,7 +1315,11 @@ fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<R
         ex.text_w_pt = Some(w - l - r).filter(|w| *w > 36.0);
     }
     if ex.tables > 0 {
-        let text = if ex.tables == 1 { "טבלה אחת יובאה כטקסט רציף, בלי מבנה טבלה".to_string() } else { format!("{} טבלאות יובאו כטקסט רציף, בלי מבנה טבלה", ex.tables) };
+        let text = if ex.tables == 1 {
+            "טבלה אחת יובאה כטקסט: כל שורה בה היא פסקה, והתאים מופרדים בקו (|)".to_string()
+        } else {
+            format!("{} טבלאות יובאו כטקסט: כל שורה בהן היא פסקה, והתאים מופרדים בקו (|)", ex.tables)
+        };
         report.push(ReportLine { kind: "changed".into(), text });
     }
     if ex.shapes > 0 {
@@ -2394,4 +2464,60 @@ mod tests {
         assert_eq!(lay.pages.iter().map(|p| p.images.len()).sum::<usize>(), 2);
         assert_no_text_over_pictures(&lay);
     }
+
+    /// Each row of a table is one paragraph, its cells side by side.
+    #[test]
+    fn a_table_comes_in_a_row_to_a_paragraph() {
+        let tc = |inner: &str| format!("<w:tc><w:tcPr/>{inner}</w:tc>");
+        let p = |s: &str| format!("<w:p><w:r><w:t>{s}</w:t></w:r></w:p>");
+        let bold = |s: &str| format!("<w:p><w:r><w:rPr><w:b/><w:bCs/></w:rPr><w:t>{s}</w:t></w:r></w:p>");
+        let note = r#"<w:p><w:r><w:t>ראה</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>"#;
+        let nested = format!("<w:tbl><w:tr>{}{}</w:tr></w:tbl>", tc(&p("פנימי א")), tc(&p("פנימי ב")));
+        let body = format!(
+            "{}<w:tbl><w:tblPr/><w:tr>{}{}{}</w:tr><w:tr>{}{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl>{}",
+            p("לפני"),
+            tc(&bold("שיטה")),
+            tc(&bold("מקור")),
+            tc("<w:p/>"),
+            tc(&(p("רש״י") + &p("שורה שנייה"))),
+            tc("<w:p/>"),
+            tc(note),
+            tc(&p("חיצוני")),
+            tc(&nested),
+            p("אחרי")
+        );
+        let xml = format!("<w:document><w:body>{body}</w:body></w:document>");
+        let notes: HashMap<String, String> = [("1".to_string(), "הערה בתא".to_string())].into();
+        let mut report = Vec::new();
+        let (raws, ex) = parse_document(&xml, &notes, &mut report);
+        let texts: Vec<String> = raws.iter().map(|p| p.runs.iter().map(|r| r.text.as_str()).collect()).collect();
+        assert_eq!(texts, ["לפני", "שיטה | מקור", "רש״י שורה שנייה | ראה", "חיצוני | פנימי א פנימי ב", "אחרי"]);
+        assert_eq!(ex.tables, 1, "the table inside a cell is part of it");
+        assert!(raws[1..4].iter().all(|r| r.table_row) && !raws[0].table_row && !raws[4].table_row);
+        // The footnote stays after its word.
+        assert_eq!(raws[2].notes, [("רש״י שורה שנייה | ראה".chars().count(), "הערה בתא".to_string())]);
+        assert!(report.iter().any(|r| r.text.starts_with("טבלה אחת יובאה כטקסט")), "{:?}", report.iter().map(|r| &r.text).collect::<Vec<_>>());
+    }
+
+    /// A bold header row of a table is not taken for a heading.
+    #[test]
+    fn a_bold_table_row_is_not_a_heading() {
+        let dir = std::env::temp_dir().join(format!("keter-docx-table-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("table.docx");
+        let tc = |s: &str| format!(r#"<w:tc><w:p><w:r><w:rPr><w:b/><w:bCs/></w:rPr><w:t>{s}</w:t></w:r></w:p></w:tc>"#);
+        let body = format!(
+            r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>פרק</w:t></w:r></w:p><w:p><w:r><w:t>טקסט רגיל.</w:t></w:r></w:p><w:tbl><w:tr>{}{}</w:tr></w:tbl><w:p><w:r><w:rPr><w:b/><w:bCs/></w:rPr><w:t>שורה מודגשת</w:t></w:r></w:p>"#,
+            tc("שם"),
+            tc("מקום")
+        );
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        z.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(format!(r#"<w:document xmlns:w="w"><w:body>{body}</w:body></w:document>"#).as_bytes()).unwrap();
+        z.finish().unwrap();
+        let imp = import(&path, None).unwrap();
+        let paras: Vec<(&str, &str)> = imp.chapters.iter().flat_map(|c| c.paras.iter()).map(|p| (p.role.as_str(), p.text.as_str())).collect();
+        assert_eq!(paras, [("h1", "פרק"), ("body", "טקסט רגיל."), ("body", "שם | מקום"), ("h2", "שורה מודגשת")], "the bold line out of the table still reads as a heading");
+    }
+
 }
