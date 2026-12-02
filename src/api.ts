@@ -89,6 +89,8 @@ export interface Design {
   extra_heads: HeadStyle[];
   /** The quote, and the text styles of the user's own and Word's; the font of the notes ("": the body's). */
   quote: TextStyle; text_styles: TextStyle[]; note_font: string;
+  /** The text of tables: font ("" the body's) and size (0: a little under the body). */
+  table_font: string; table_size: number;
   /** The divider (חוצץ) page: the section's name alone ("name") or all the book's sections with this one in full ink ("list"),
    * a title over them, a frame (drawn look or "img" from the library) of some width that may run off the foot of the page,
    * what goes between the names and its width (%), how faded the other names are (%), and their size (0: auto). */
@@ -160,7 +162,15 @@ export interface ParaImage {
 }
 /** The settings of a table, kept on the row that starts it: the width of
  * each column as a part of the table's (empty: by the text in them). */
-export interface TableMeta { widths: number[] }
+export interface TableMeta {
+  widths: number[];
+  /** "" every rule, "rows" only across, "none" none. */
+  rules?: string;
+  /** The first row is a header: bold, and again at the top of every page. */
+  header?: boolean;
+  /** Each column: "" (right), "center" or "left". */
+  align?: string[];
+}
 /** `table` is set on a row of a table that starts a table of its own. */
 export interface Para { id: string; style: string; text: string; spans: Span[]; image?: ParaImage; page_break?: boolean; table?: TableMeta }
 /** `table`: the settings of a table that this row now starts, or null when it

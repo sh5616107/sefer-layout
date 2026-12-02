@@ -863,7 +863,7 @@ function stepHeads(b: HTMLElement) {
 // ------------------------------------------------------------- text styles
 
 /** The keys of the text group's rows in the list: the body, the quote, the notes, and the styles of the user's own and Word's. */
-const isTextKey = (k: string) => k === "body" || k === "quote" || k === "note" || (D().text_styles ?? []).some((t) => t.id === k);
+const isTextKey = (k: string) => k === "body" || k === "quote" || k === "note" || k === "table" || (D().text_styles ?? []).some((t) => t.id === k);
 /** A text style being added: its name and the style it starts from, made only when confirmed. */
 let newText: { name: string; from: string } | null = null;
 
@@ -912,6 +912,7 @@ function textStylesList(): (HTMLElement | string)[] {
       headRow("body", "גוף הטקסט", `${d.body_size} נק׳ · ⁨${d.body_font}⁩`, () => bodyControls(), "", look({ font: d.body_font, size: d.body_size })),
       headRow("quote", "ציטוט", `${textSummary(d.quote)} · ${countNote("quote")}`, () => textStyleControls(d.quote, false), "", look(d.quote)),
       headRow("note", "הערה", `${d.note_size} נק׳${d.note_font ? ` · ⁨${d.note_font}⁩` : ""}`, () => noteControls(), "", look({ font: d.note_font, size: d.note_size })),
+      headRow("table", "טבלה", `${tableSize()} נק׳${d.table_font ? ` · ⁨${d.table_font}⁩` : ""} · ${countNote("table")}`, () => tableControls(), "", look({ font: d.table_font, size: tableSize() })),
       ...texts.map((t) => headRow(t.id, t.name, `${textSummary(t)} · ${countNote(t.id)}`, () => textStyleControls(t, true), t.word ? "מ-Word" : "", look(t))),
       newText ? newTextCard(newText) : null,
     ),
@@ -947,6 +948,22 @@ function noteControls(): HTMLElement {
     fontOrBody("גופן", d.note_font, (v) => setD({ note_font: v }, "גופן הערות", true)),
     slider("גודל אותיות", 7, 12, 0.5, d.note_size, (v) => `${v} נק׳`, (v) => setD({ note_size: v, note_leading: round1(v * 1.28) }, "גודל הערות"), "נק׳"),
     slider("גובה שורה", 7, 20, 0.5, d.note_leading, (v) => `${v} נק׳`, (v) => setD({ note_leading: v }, "גובה שורה בהערות"), "נק׳"),
+  );
+}
+
+/** The size of the text of tables: set, or a little under the body's (as `design.rs` makes it). */
+function tableSize(): number {
+  const d = D();
+  return d.table_size > 0 ? d.table_size : Math.round(d.body_size * 0.9 * 2) / 2;
+}
+
+/** The font and size of the text of every table in the book. Rules, a header
+ * and the alignment of columns are set on each table, in the text. */
+function tableControls(): HTMLElement {
+  const d = D();
+  return h("div", { class: "head-level" },
+    fontOrBody("גופן", d.table_font ?? "", (v) => setD({ table_font: v }, "גופן טבלאות", true)),
+    slider("גודל אותיות", 7, 14, 0.5, tableSize(), (v) => `${v} נק׳`, (v) => setD({ table_size: v }, "גודל טבלאות"), "נק׳"),
   );
 }
 
