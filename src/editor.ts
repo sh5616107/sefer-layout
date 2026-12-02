@@ -761,6 +761,7 @@ export class Editor {
     const joinable = this.mergeRuns().length > 0;
     selectionBar("editor", extra ? `${what} (${extra})` : what, [
       ...(joinable ? [{ label: "אחד לפסקה אחת", title: "מחבר את הפסקאות הרצופות שנבחרו לפסקה אחת, עם רווח ביניהן (Ctrl+J). לשורות שהגיעו שבורות מהמקור.", onClick: () => void this.mergePicked() }] : []),
+      ...(this.pickedTextIds().length ? [{ label: "סגנון", title: "החלת סגנון אחד על כל הפסקאות שנבחרו. אפשר לבטל עם Ctrl+Z.", onClick: (e: MouseEvent) => this.pickedStyleMenu(e.currentTarget as HTMLElement) }] : []),
       { label: "מספר", title: "רק הפסקאות שסומנו כך ימוספרו (א. ב. ג.), והמספור מתחיל מחדש בכל פרק.", onClick: () => void this.numberPicked(true) },
       { label: "מחק", danger: true, title: "מחיקת הפסקאות שנבחרו (Delete). אפשר לבטל עם Ctrl+Z.", onClick: () => void this.deletePicked() },
       ...(all ? [] : [{ label: "בחר את כל החלק", title: "Ctrl+A", onClick: () => this.pickAll() }]),
@@ -843,6 +844,10 @@ export class Editor {
       const n = this.picked.size;
       const runs = this.mergeRuns();
       return menuAt(e.clientX, e.clientY, [
+        ...(this.pickedTextIds().length
+          ? [{ label: "סגנון הפסקאות שנבחרו…", disabled: ro, onClick: () => this.pickedStyleMenuAt(e.clientX, e.clientY) }]
+          : []),
+        { label: "", sep: true, onClick: () => {} },
         { label: "אחד לפסקה אחת", hint: "Ctrl+J", disabled: ro || !runs.length, onClick: () => void this.mergePicked() },
         { label: "מספר את הפסקאות שנבחרו", disabled: ro, onClick: () => void this.numberPicked(true) },
         { label: "הסר מספור מהפסקאות שנבחרו", disabled: ro || ![...this.picked].some((x) => this.isNumbered(x)), onClick: () => void this.numberPicked(false) },
@@ -1337,19 +1342,54 @@ export class Editor {
     return blk;
   }
 
+  /** The styles to pick from, headings first and then text; the opening
+   * paragraph is set by the layout, so it shows only when it is `keep`. */
+  private styleItems(keep: string, pick: (style: string) => void) {
+    return [...(S.st?.styles ?? [])]
+      .filter((s) => s.id !== "opening" || s.id === keep)
+      .sort((a, b) => Number(a.level === null) - Number(b.level === null))
+      .flatMap((s, i, all) => [
+        ...(i > 0 && s.level === null && all[i - 1].level !== null ? [{ label: "", sep: true, onClick: () => {} }] : []),
+        { label: s.name, hint: s.level ? (s.base ? "" : `כותרת ${s.level}`) : s.word ? "מ-Word" : "", onClick: () => pick(s.id) },
+      ]);
+  }
+
+  /** The picked paragraphs that hold text (not pictures), in book order. */
+  private pickedTextIds(): string[] {
+    return this.blocks().filter((b) => this.picked.has(b.dataset.id!) && !b.dataset.image).map((b) => b.dataset.id!);
+  }
+
+  /** The style menu for all the picked paragraphs together. */
+  private pickedStyleMenu(anchor: HTMLElement) {
+    menu(anchor, this.styleItems("", (s) => void this.setPickedStyle(s)));
+  }
+
+  private pickedStyleMenuAt(x: number, y: number) {
+    menuAt(x, y, this.styleItems("", (s) => void this.setPickedStyle(s)));
+  }
+
+  /** Puts every picked text paragraph in one style, as one step to undo. */
+  async setPickedStyle(style: string) {
+    if (S.st?.readonly) return void toast("הספר פתוח לקריאה בלבד", { error: true });
+    const ids = this.pickedTextIds();
+    if (!ids.length) return;
+    await this.flushAll();
+    await mutate(call("set_paragraph_style", { partId: this.partId, ids, style }));
+    for (const id of ids) {
+      const blk = this.blockOf(id);
+      if (blk) this.showStyle(blk, style);
+    }
+    this.syncPicks();
+    const n = ids.length;
+    toast(n === 1 ? `הפסקה הועברה לסגנון ״${this.styleName(style)}״` : `${n.toLocaleString("he-IL")} פסקאות הועברו לסגנון ״${this.styleName(style)}״`, { action: "בטל", onAction: () => emit("undo-request") });
+  }
+
   private styleMenu(blk: HTMLElement, anchor: HTMLElement) {
     const ro = !!S.st?.readonly;
     const style = blk.dataset.style ?? "body";
     const empty = !blk.dataset.image && !readText(blk.querySelector(".blk-text") as HTMLElement).text;
     menu(anchor, [
-      // Headings first, then text; the opening paragraph is set by the layout, not picked here.
-      ...[...(S.st?.styles ?? [])]
-        .filter((s) => s.id !== "opening" || s.id === style)
-        .sort((a, b) => Number(a.level === null) - Number(b.level === null))
-        .flatMap((s, i, all) => [
-          ...(i > 0 && s.level === null && all[i - 1].level !== null ? [{ label: "", sep: true, onClick: () => {} }] : []),
-          { label: s.name, hint: s.level ? (s.base ? "" : `כותרת ${s.level}`) : s.word ? "מ-Word" : "", onClick: () => void this.setStyle(blk, s.id) },
-        ]),
+      ...this.styleItems(style, (s) => void this.setStyle(blk, s)),
       { label: "", sep: true, onClick: () => {} },
       { label: `עיצוב הסגנון ״${this.styleName(style)}״`, onClick: () => openStyleDesign(style) },
       { label: "סגנון חדש מהפסקה הזו…", disabled: ro || !!S.st?.styles.find((s) => s.id === style)?.level, onClick: () => void this.newStyleFrom(blk, style) },
@@ -1401,6 +1441,12 @@ export class Editor {
   async setStyle(blk: HTMLElement, style: string) {
     await this.flushAll();
     await mutate(call("set_paragraph_style", { partId: this.partId, ids: [blk.dataset.id], style }));
+    this.showStyle(blk, style);
+    blk.classList.add("cur");
+  }
+
+  /** Shows a paragraph in the style it was just given. */
+  private showStyle(blk: HTMLElement, style: string) {
     if (isHeading(style) && !isHeading(blk.dataset.style ?? "")) {
       // As the book does: a new heading loses the bold, italic and underline
       // typed into it, and keeps its footnote references and sources.
@@ -1410,7 +1456,8 @@ export class Editor {
         renderText(el, text, spans.filter((s) => s.cstyle).map((s) => ({ ...s, bold: false, italic: false, underline: false })));
       }
     }
-    blk.className = `blk cur s-${style}`;
+    [...blk.classList].filter((c) => c.startsWith("s-")).forEach((c) => blk.classList.remove(c));
+    blk.classList.add(`s-${style}`);
     blk.dataset.style = style;
     (blk.querySelector(".blk-style") as HTMLElement).textContent = this.styleName(style);
   }
