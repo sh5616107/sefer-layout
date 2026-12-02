@@ -1,6 +1,6 @@
-import { call, Cover, CoverRow, FontInfo, Para, ParaImage, ParaIn, Part, Span } from "./api";
+import { call, Cover, CoverRow, FontInfo, Para, ParaImage, ParaIn, Part, Span, TableMeta } from "./api";
 import { emit, goTo, mutate, S } from "./state";
-import { askName, confirmBox, debounce, h, menu, menuAt, selectionBar, toast, pastedText } from "./ui";
+import { askName, confirmBox, debounce, h, menu, menuAt, selectionBar, toast, pastedText, pastedTable } from "./ui";
 import { openStyleDesign } from "./design";
 import { dedicationForm, offerTemplates } from "./dedication";
 import { libSlot, type LibImg } from "./library";
@@ -24,7 +24,71 @@ function appendPiece(el: Node, piece: string) {
   });
 }
 
+/** The style of a row of a table, and what stands between its cells in its
+ * text (as in `table.rs`). */
+export const TABLE = "table";
+export const CELL = "\t";
+
+/** The spans of `spans` over characters `a..b`, counted from `a`. */
+function sliceSpans(spans: Span[], a: number, b: number): Span[] {
+  return spans
+    .filter((s) => s.end > a && s.start < b)
+    .map((s) => ({ ...s, start: Math.max(s.start, a) - a, end: Math.min(s.end, b) - a }))
+    .filter((s) => s.end > s.start);
+}
+
+type Cell = { text: string; spans: Span[] };
+
+/** The cells of a row's text. */
+export function splitRow(text: string, spans: Span[]): Cell[] {
+  const out: Cell[] = [];
+  let at = 0;
+  for (const t of text.split(CELL)) {
+    const n = clen(t);
+    out.push({ text: t, spans: sliceSpans(spans, at, at + n) });
+    at += n + 1;
+  }
+  return out;
+}
+
+/** A row's text from its cells. */
+export function joinRow(cells: Cell[]): Cell {
+  let text = "";
+  const spans: Span[] = [];
+  cells.forEach((c, i) => {
+    if (i) text += CELL;
+    spans.push(...shiftSpans(c.spans, clen(text)));
+    text += c.text.split(CELL).join(" ");
+  });
+  return { text, spans };
+}
+
+/** A row of a table: each cell editable on its own, side by side, and a
+ * hidden tab between them, so the row reads back as its text. */
+function renderRow(el: HTMLElement, text: string, spans: Span[]) {
+  el.replaceChildren();
+  const editable = el.dataset.ro ? "false" : "true";
+  splitRow(text, spans).forEach((c, i) => {
+    if (i) el.append(h("span", { class: "cell-tab", contentEditable: "false" }, CELL));
+    const cell = h("div", { class: "blk-cell", contentEditable: editable, spellcheck: false, dir: "rtl", dataset: { cell: String(i) } });
+    renderText(cell, c.text, c.spans);
+    el.append(cell);
+  });
+}
+
+/** The cells of a row's text box, in order. */
+function cellsOf(el: HTMLElement): HTMLElement[] {
+  return [...el.querySelectorAll<HTMLElement>(":scope > [data-cell]")];
+}
+
+/** Whether no cell comes after `el` among its siblings. */
+function lastCell(el: HTMLElement): boolean {
+  for (let n = el.nextElementSibling; n; n = n.nextElementSibling) if ((n as HTMLElement).dataset?.cell !== undefined) return false;
+  return true;
+}
+
 export function renderText(el: HTMLElement, text: string, spans: Span[]) {
+  if (el.dataset.row !== undefined) return renderRow(el, text, spans);
   el.replaceChildren();
   const cs = chars(text);
   const cuts = new Set<number>([0, cs.length]);
@@ -89,6 +153,14 @@ export function readText(el: Node, keepTrailing = false): { text: string; spans:
     }
     if (n.nodeType !== Node.ELEMENT_NODE) return;
     const e = n as HTMLElement;
+    if (e.dataset?.cell !== undefined) {
+      // A cell of a row: read on its own, so the line it keeps for the caret
+      // (an empty cell's <br>) is not taken for text.
+      const sub = readText(e, keepTrailing && lastCell(e));
+      spans.push(...shiftSpans(sub.spans, clen(text)));
+      text += sub.text;
+      return;
+    }
     const tag = e.tagName;
     const nf = { ...f };
     if (tag === "B" || tag === "STRONG" || e.style.fontWeight === "bold" || Number(e.style.fontWeight) >= 600) nf.bold = true;
@@ -147,8 +219,24 @@ export function caretOffsetIn(block: HTMLElement): number {
 }
 
 export function setCaret(block: HTMLElement, at: number | "end" | "start") {
+  if (block.dataset.row !== undefined) {
+    // A row: the place is in one of its cells.
+    const cells = cellsOf(block);
+    if (!cells.length) return;
+    if (at === "start") return setCaret(cells[0], "start");
+    if (at === "end") return setCaret(cells[cells.length - 1], "end");
+    let left = at;
+    for (const c of cells) {
+      const n = clen(readText(c).text);
+      if (left <= n) return setCaret(c, left);
+      left -= n + 1;
+    }
+    return setCaret(cells[cells.length - 1], "end");
+  }
   const sel = getSelection();
   if (!sel) return;
+  // A cell is an editable box of its own: the caret goes there with the focus.
+  if (block.dataset.cell !== undefined && document.activeElement !== block) block.focus({ preventScroll: true });
   const r = document.createRange();
   if (at === "start") {
     r.setStart(block, 0);
@@ -871,6 +959,19 @@ export class Editor {
             ? { label: "הסר מספור מהפסקה", disabled: ro, onClick: () => void this.numberPicked(false, [id]) }
             : { label: "מספר את הפסקה", disabled: ro, onClick: () => void this.numberPicked(true, [id]) }]
         : []),
+      ...(blk.dataset.row
+        ? [
+            { label: "", sep: true, onClick: () => {} },
+            { label: "שורה מעל", disabled: ro, onClick: () => void this.addRow(blk, false, this.cellIndex(blk)) },
+            { label: "שורה מתחת", hint: "Enter", disabled: ro, onClick: () => void this.addRow(blk, true, this.cellIndex(blk)) },
+            { label: "עמודה מימין", disabled: ro, onClick: () => void this.addColumn(blk, this.cellIndex(blk), false) },
+            { label: "עמודה משמאל", disabled: ro, onClick: () => void this.addColumn(blk, this.cellIndex(blk), true) },
+            { label: "מחק את השורה", disabled: ro, onClick: () => void this.deleteRow(blk) },
+            { label: "מחק את העמודה", disabled: ro, onClick: () => void this.deleteColumn(blk, this.cellIndex(blk)) },
+            { label: "מחק את הטבלה", disabled: ro, onClick: () => void this.deleteTable(blk) },
+            { label: "", sep: true, onClick: () => {} },
+          ]
+        : [{ label: "טבלה אחרי הפסקה", disabled: ro, onClick: () => { this.placeCaret(id, 0); void this.insertTable(); } }]),
       { label: "הוסף כאן מקובץ Word…", disabled: ro, onClick: () => void this.insertWord(undefined, id) },
       { label: "חוצץ אחרי הפסקה (מדור חדש)", disabled: ro, onClick: () => { this.placeCaret(id, 0); void this.insertDivider(); } },
       { label: "", sep: true, onClick: () => {} },
@@ -902,7 +1003,7 @@ export class Editor {
     const runs: HTMLElement[][] = [];
     let cur: HTMLElement[] = [];
     for (const b of this.blocks()) {
-      if (this.picked.has(b.dataset.id!) && !b.dataset.image) cur.push(b);
+      if (this.picked.has(b.dataset.id!) && !b.dataset.image && !b.dataset.row) cur.push(b);
       else {
         if (cur.length > 1) runs.push(cur);
         cur = [];
@@ -1071,6 +1172,21 @@ export class Editor {
     const frag = document.createDocumentFragment();
     for (const p of paras) frag.append(this.makeBlock(p));
     this.el.append(frag);
+    this.showWidths();
+  }
+
+  /** Gives the cells of each table with widths from Word their widths. */
+  private showWidths() {
+    let widths: number[] = [];
+    for (const b of this.blocks()) {
+      if (!b.dataset.row) {
+        widths = [];
+        continue;
+      }
+      if (b.dataset.tstart) widths = this.tableMeta(b)?.widths ?? [];
+      const cells = cellsOf(b.querySelector(".blk-text") as HTMLElement);
+      cells.forEach((c, i) => (c.style.flexGrow = widths.length === cells.length ? String(widths[i] * 100) : ""));
+    }
   }
 
   private async insertFirst() {
@@ -1325,12 +1441,16 @@ export class Editor {
 
   private makeBlock(p: Para): HTMLElement {
     if (p.image) return this.makeImageBlock(p, p.image);
+    const row = p.style === TABLE;
+    const ro = !!S.st?.readonly;
+    // A row of a table is a box of cells, each editable on its own.
     const text = h("div", {
-      class: "blk-text",
-      contentEditable: S.st?.readonly ? "false" : "true",
+      class: row ? "blk-text blk-row" : "blk-text",
+      contentEditable: ro || row ? "false" : "true",
       spellcheck: false,
       dir: "rtl",
-      "aria-label": `פסקה, סגנון ${this.styleName(p.style)}`,
+      "aria-label": row ? "שורה של טבלה" : `פסקה, סגנון ${this.styleName(p.style)}`,
+      dataset: row ? { row: "1", ...(ro ? { ro: "1" } : {}) } : undefined,
     });
     renderText(text, p.text, p.spans);
     const chip = h("button", {
@@ -1340,7 +1460,22 @@ export class Editor {
       title: "שינוי סגנון הפסקה",
       onclick: (e: Event) => this.styleMenu(blk, e.currentTarget as HTMLElement),
     });
-    const blk = h("div", { class: `blk s-${p.style}`, dataset: { id: p.id, style: p.style, ...(p.page_break ? { pageBreak: "1" } : {}) } }, chip, text);
+    const blk: HTMLElement = h(
+      "div",
+      {
+        class: `blk s-${p.style}`,
+        dataset: {
+          id: p.id,
+          style: p.style,
+          ...(p.page_break ? { pageBreak: "1" } : {}),
+          ...(row ? { row: "1" } : {}),
+          ...(row && p.table ? { tstart: "1", widths: JSON.stringify(p.table.widths ?? []) } : {}),
+        },
+      },
+      chip,
+      text,
+      row && !ro ? this.rowTools(() => blk) : null,
+    );
     text.addEventListener("input", () => {
       holdLayout();
       this.dirty.set(blk.dataset.id!, blk);
@@ -1348,14 +1483,315 @@ export class Editor {
     });
     text.addEventListener("keydown", (e) => void this.onKey(e, blk, text));
     text.addEventListener("paste", (e) => void this.onPaste(e, blk, text));
-    text.addEventListener("focus", () => {
+    text.addEventListener("focusin", () => {
       this.currentParId = blk.dataset.id!;
       this.el.querySelectorAll(".blk.cur").forEach((b) => b.classList.remove("cur"));
       blk.classList.add("cur");
+      // The table's tools show under its last row.
+      this.el.querySelectorAll(".blk.tlast").forEach((b) => b.classList.remove("tlast"));
+      if (row) this.tableRows(blk).slice(-1)[0]?.classList.add("tlast");
       this.caretTimer();
     });
-    text.addEventListener("blur", () => void this.flushAll());
+    text.addEventListener("focusout", () => void this.flushAll());
     return blk;
+  }
+
+  // ----- tables
+
+  /** The bar under the row the caret is in: rows and columns. */
+  private rowTools(blk: () => HTMLElement): HTMLElement {
+    const tool = (text: string, title: string, run: (b: HTMLElement, c: number) => Promise<void>, cls = "tool") =>
+      h("button", {
+        class: cls,
+        text,
+        title,
+        tabIndex: -1,
+        // The caret stays in its cell, so the tool knows which column it means.
+        onmousedown: (e: Event) => e.preventDefault(),
+        onclick: () => {
+          // The row the caret is in (the bar shows under the table's last row).
+          const cur = this.currentBlock();
+          const b = cur?.dataset.row && this.tableRows(blk()).includes(cur) ? cur : blk();
+          void run(b, this.cellIndex(b));
+        },
+      });
+    return h(
+      "div",
+      { class: "blk-row-tools" },
+      h("span", { class: "muted small", text: "שורה:" }),
+      tool("מעל", "שורה חדשה מעל השורה הזו", (b) => this.addRow(b, false)),
+      tool("מתחת", "שורה חדשה מתחת לשורה הזו (Enter)", (b) => this.addRow(b, true)),
+      h("span", { class: "sep" }),
+      h("span", { class: "muted small", text: "עמודה:" }),
+      tool("מימין", "עמודה חדשה מימין לעמודה שבה הסמן", (b, c) => this.addColumn(b, c, false)),
+      tool("משמאל", "עמודה חדשה משמאל לעמודה שבה הסמן", (b, c) => this.addColumn(b, c, true)),
+      h("span", { class: "grow" }),
+      tool("מחק שורה", "מחיקת השורה הזו", (b) => this.deleteRow(b), "tool danger"),
+      tool("מחק עמודה", "מחיקת העמודה שבה הסמן מכל השורות", (b, c) => this.deleteColumn(b, c), "tool danger"),
+      tool("מחק טבלה", "מחיקת כל הטבלה", (b) => this.deleteTable(b), "tool danger"),
+    );
+  }
+
+  /** The cell the caret is in, in the row `blk` (0 when it is not in one). */
+  private cellIndex(blk: HTMLElement): number {
+    const n = getSelection()?.anchorNode ?? null;
+    const el = (n instanceof HTMLElement ? n : n?.parentElement)?.closest<HTMLElement>("[data-cell]");
+    return el && blk.contains(el) ? Number(el.dataset.cell) || 0 : 0;
+  }
+
+  /** The rows of the table that the row `blk` is in, in order. */
+  private tableRows(blk: HTMLElement): HTMLElement[] {
+    const all = this.blocks();
+    const i = all.indexOf(blk);
+    if (i < 0 || !blk.dataset.row) return [];
+    let a = i;
+    while (a > 0 && !all[a].dataset.tstart && all[a - 1].dataset.row) a--;
+    let b = i;
+    while (b + 1 < all.length && all[b + 1].dataset.row && !all[b + 1].dataset.tstart) b++;
+    return all.slice(a, b + 1);
+  }
+
+  /** The settings of the table that starts at `first`, when it has them. */
+  private tableMeta(first: HTMLElement): TableMeta | undefined {
+    if (!first.dataset.tstart) return undefined;
+    try {
+      return { widths: JSON.parse(first.dataset.widths ?? "[]") };
+    } catch {
+      return { widths: [] };
+    }
+  }
+
+  /** The number of cells of the widest row of a table. */
+  private columnsOf(rows: HTMLElement[]): number {
+    return Math.max(1, ...rows.map((r) => cellsOf(r.querySelector(".blk-text") as HTMLElement).length));
+  }
+
+  /** Lays the part out again in the editor, and puts the caret in a cell. */
+  private async reloadAt(rowId: string | null, cell: number, at: "start" | "end" = "start") {
+    await this.load(this.partId);
+    const t = rowId ? this.blockOf(rowId)?.querySelector<HTMLElement>(".blk-text") : null;
+    if (!t) return;
+    const cells = cellsOf(t);
+    const c = cells[Math.min(cell, cells.length - 1)];
+    if (c) setCaret(c, at);
+    else {
+      t.focus();
+      setCaret(t, at);
+    }
+    reveal(t.closest<HTMLElement>(".blk")!);
+  }
+
+  private readonlyNote(): boolean {
+    if (S.st?.readonly) toast("הספר פתוח לקריאה בלבד", { error: true });
+    return !!S.st?.readonly;
+  }
+
+  /** A new table after the paragraph at the caret (in place of it when it is
+   * empty), three rows of three cells, with a paragraph after it to go on. */
+  async insertTable() {
+    if (this.readonlyNote()) return;
+    const part = S.st?.parts.find((p) => p.id === this.partId);
+    if (!part || ["cover", "toc", "copyright", "blank"].includes(part.kind) || part.page) return void toast("בחר חלק עם טקסט (למשל גוף הספר) כדי להוסיף בו טבלה");
+    await this.flushAll();
+    const cur = this.currentBlock();
+    const here = cur && this.el.contains(cur) ? cur : null;
+    const empty = !!here && !here.dataset.image && !here.dataset.row && !this.toIn(here).text.trim();
+    const after = here ? (empty ? this.prevId(here) : here.dataset.id!) : null;
+    const rows: ParaIn[] = [0, 1, 2].map((k) => ({ id: null, style: TABLE, text: CELL.repeat(2), spans: [], ...(k === 0 ? { table: { widths: [] } } : {}) }));
+    const next = here ? (here.nextElementSibling as HTMLElement | null) : null;
+    const keep = empty ? [{ ...this.toIn(here!), table: undefined }] : !next || next.dataset.image || next.dataset.row ? [{ id: null, style: "body", text: "", spans: [] }] : [];
+    if (empty) this.dirty.delete(here!.dataset.id!);
+    const ids = await mutate(call<string[]>("replace_paragraphs", { partId: this.partId, remove: [], after, new: [...rows, ...keep], label: "הוספת טבלה" }));
+    await this.reloadAt(ids[0], 0);
+    toast("נוספה טבלה. Tab עובר לתא הבא, Enter מוסיף שורה, ובסרגל שמתחת לשורה מוסיפים ומוחקים שורות ועמודות.", { action: "בטל", onAction: () => emit("undo-request"), ms: 7000 });
+  }
+
+  /** A new empty row over or under `blk`. */
+  private async addRow(blk: HTMLElement, below: boolean, cell = 0) {
+    if (this.readonlyNote()) return;
+    await this.flushAll();
+    const rows = this.tableRows(blk);
+    const n = this.columnsOf(rows);
+    const fresh: ParaIn = { id: null, style: TABLE, text: CELL.repeat(n - 1), spans: [] };
+    let items: ParaIn[];
+    let after: string | null;
+    if (below) {
+      items = [fresh];
+      after = blk.dataset.id!;
+    } else {
+      after = this.prevId(blk);
+      // Over the first row, the new row starts the table and takes its settings.
+      const meta = blk === rows[0] ? this.tableMeta(blk) : undefined;
+      items = meta ? [{ ...fresh, table: meta }, { ...this.toIn(blk), table: null }] : [fresh];
+      if (!meta) after = this.prevId(blk);
+    }
+    const ids = await mutate(call<string[]>("replace_paragraphs", { partId: this.partId, remove: [], after, new: items, label: "הוספת שורה" }));
+    await this.reloadAt(ids[0], cell);
+  }
+
+  private async deleteRow(blk: HTMLElement) {
+    if (this.readonlyNote()) return;
+    const rows = this.tableRows(blk);
+    if (rows.length <= 1) return this.deleteTable(blk);
+    await this.flushAll();
+    const i = rows.indexOf(blk);
+    const meta = i === 0 ? this.tableMeta(blk) : undefined;
+    const items: ParaIn[] = meta ? [{ ...this.toIn(rows[1]), table: meta }] : [];
+    for (const r of rows) this.dirty.delete(r.dataset.id!);
+    await mutate(call("replace_paragraphs", { partId: this.partId, remove: [blk.dataset.id], after: null, new: items, label: "מחיקת שורה" }));
+    const to = rows[i + 1] ?? rows[i - 1];
+    await this.reloadAt(to.dataset.id!, this.cellIndex(blk));
+    toast("השורה נמחקה", { action: "בטל", onAction: () => emit("undo-request") });
+  }
+
+  /** Changes every row of the table that `blk` is in, as one step to undo. */
+  private async editColumns(blk: HTMLElement, label: string, edit: (cells: Cell[]) => Cell[], widths: (w: number[]) => number[], focus: number) {
+    if (this.readonlyNote()) return;
+    await this.flushAll();
+    const rows = this.tableRows(blk);
+    const n = this.columnsOf(rows);
+    const meta = this.tableMeta(rows[0]);
+    const items: ParaIn[] = rows.map((r, k) => {
+      const x = this.toIn(r);
+      const cells = splitRow(x.text, x.spans);
+      while (cells.length < n) cells.push({ text: "", spans: [] });
+      const row = joinRow(edit(cells));
+      const w = meta && meta.widths.length === n ? widths(meta.widths) : [];
+      return { ...x, ...row, ...(k === 0 && meta ? { table: { ...meta, widths: w } } : {}) };
+    });
+    for (const r of rows) this.dirty.delete(r.dataset.id!);
+    await mutate(call("replace_paragraphs", { partId: this.partId, remove: [], after: null, new: items, label }));
+    await this.reloadAt(blk.dataset.id!, focus);
+  }
+
+  /** A new empty column at the side of column `c` (to its left: `after`). */
+  private async addColumn(blk: HTMLElement, c: number, after: boolean) {
+    const at = c + (after ? 1 : 0);
+    const norm = (w: number[]) => {
+      const sum = w.reduce((a, b) => a + b, 0) || 1;
+      return w.map((x) => x / sum);
+    };
+    await this.editColumns(
+      blk,
+      "הוספת עמודה",
+      (cells) => [...cells.slice(0, at), { text: "", spans: [] }, ...cells.slice(at)],
+      (w) => norm([...w.slice(0, at), w.reduce((a, b) => a + b, 0) / w.length, ...w.slice(at)]),
+      at,
+    );
+  }
+
+  private async deleteColumn(blk: HTMLElement, c: number) {
+    if (this.columnsOf(this.tableRows(blk)) <= 1) return this.deleteTable(blk);
+    await this.editColumns(
+      blk,
+      "מחיקת עמודה",
+      (cells) => cells.filter((_, i) => i !== c),
+      (w) => {
+        const rest = w.filter((_, i) => i !== c);
+        const sum = rest.reduce((a, b) => a + b, 0) || 1;
+        return rest.map((x) => x / sum);
+      },
+      Math.max(0, c - 1),
+    );
+    toast("העמודה נמחקה", { action: "בטל", onAction: () => emit("undo-request") });
+  }
+
+  private async deleteTable(blk: HTMLElement) {
+    if (this.readonlyNote()) return;
+    const rows = this.tableRows(blk);
+    if (!rows.length) return;
+    await this.flushAll();
+    const ids = rows.map((r) => r.dataset.id!);
+    for (const id of ids) this.dirty.delete(id);
+    const near = (rows[rows.length - 1].nextElementSibling ?? rows[0].previousElementSibling) as HTMLElement | null;
+    await mutate(call("replace_paragraphs", { partId: this.partId, remove: ids, after: null, new: [], label: "מחיקת טבלה" }));
+    await this.load(this.partId);
+    const t = near?.dataset.id ? this.blockOf(near.dataset.id)?.querySelector<HTMLElement>(".blk-text") : null;
+    if (t) {
+      t.focus();
+      setCaret(t, "start");
+    }
+    toast("הטבלה נמחקה", { action: "בטל", onAction: () => emit("undo-request") });
+  }
+
+  /** Puts rows pasted in after the row `blk` of a table, or as a table of
+   * their own after the paragraph `blk` (in place of it when it is empty). */
+  private async pasteTable(blk: HTMLElement, cells: string[][]) {
+    if (this.readonlyNote()) return;
+    await this.flushAll();
+    const inRow = !!blk.dataset.row;
+    const empty = !inRow && !this.toIn(blk).text.trim();
+    const n = Math.max(...cells.map((r) => r.length));
+    const rows: ParaIn[] = cells.map((r, k) => {
+      const full = [...r, ...Array(inRow ? 0 : n - r.length).fill("")];
+      return { id: null, style: TABLE, text: full.map((c) => c.split(CELL).join(" ")).join(CELL), spans: [], ...(k === 0 && !inRow ? { table: { widths: [] } } : {}) };
+    });
+    const after = empty ? this.prevId(blk) : blk.dataset.id!;
+    const next = blk.nextElementSibling as HTMLElement | null;
+    const keep = empty ? [this.toIn(blk)] : !inRow && (!next || next.dataset.image || next.dataset.row) ? [{ id: null, style: "body", text: "", spans: [] }] : [];
+    if (empty) this.dirty.delete(blk.dataset.id!);
+    const ids = await mutate(call<string[]>("replace_paragraphs", { partId: this.partId, remove: [], after, new: [...rows, ...keep], label: "הדבקת טבלה" }));
+    await this.reloadAt(ids[rows.length - 1], 0, "end");
+    toast(rows.length === 1 ? "הודבקה שורה אחת של טבלה" : `הודבקה טבלה של ${rows.length.toLocaleString("he-IL")} שורות`, { action: "בטל", onAction: () => emit("undo-request") });
+  }
+
+  /** The keys that move between the cells of a row and add rows. True when
+   * the key was taken. */
+  private async onRowKey(e: KeyboardEvent, blk: HTMLElement, text: HTMLElement): Promise<boolean> {
+    const cells = cellsOf(text);
+    const ci = this.cellIndex(blk);
+    const cell = cells[ci];
+    if (!cell || e.ctrlKey || e.metaKey || e.altKey) return false;
+    const rows = this.tableRows(blk);
+    const ri = rows.indexOf(blk);
+    const rowText = (r: HTMLElement) => r.querySelector(".blk-text") as HTMLElement;
+    if (e.key === "Tab") {
+      e.preventDefault();
+      if (!e.shiftKey) {
+        if (ci + 1 < cells.length) setCaret(cells[ci + 1], "end");
+        else if (rows[ri + 1]) setCaret(cellsOf(rowText(rows[ri + 1]))[0] ?? rowText(rows[ri + 1]), "end");
+        else await this.addRow(blk, true);
+      } else if (ci > 0) setCaret(cells[ci - 1], "end");
+      else if (rows[ri - 1]) setCaret(rowText(rows[ri - 1]), "end");
+      return true;
+    }
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      await this.addRow(blk, true);
+      return true;
+    }
+    const sel = getSelection();
+    const collapsed = !!sel && sel.isCollapsed;
+    const off = collapsed ? caretOffsetIn(cell) : -1;
+    const len = clen(readText(cell).text);
+    const rowEmpty = !readText(text).text.split(CELL).join("").trim();
+    if (e.key === "Backspace" && off === 0) {
+      e.preventDefault();
+      if (rowEmpty && rows.length > 1) await this.deleteRow(blk);
+      else if (ci > 0) setCaret(cells[ci - 1], "end");
+      return true;
+    }
+    if (e.key === "Delete" && collapsed && off >= len) {
+      e.preventDefault();
+      if (ci + 1 < cells.length) setCaret(cells[ci + 1], "start");
+      return true;
+    }
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !e.shiftKey && collapsed) {
+      const down = e.key === "ArrowDown";
+      if (!this.onEdgeLine(cell, down)) return false;
+      const target = this.textSibling(blk, down);
+      if (!target) return false;
+      e.preventDefault();
+      const t = rowText(target);
+      const tc = cellsOf(t);
+      if (tc.length) setCaret(tc[Math.min(ci, tc.length - 1)], down ? "start" : "end");
+      else {
+        t.focus();
+        setCaret(t, down ? "start" : "end");
+      }
+      return true;
+    }
+    return false;
   }
 
   /** The styles to pick from, headings first and then text; the opening
@@ -1457,12 +1893,20 @@ export class Editor {
   async setStyle(blk: HTMLElement, style: string) {
     await this.flushAll();
     await mutate(call("set_paragraph_style", { partId: this.partId, ids: [blk.dataset.id], style }));
-    this.showStyle(blk, style);
-    blk.classList.add("cur");
+    const nb = this.showStyle(blk, style);
+    nb.classList.add("cur");
+    if (nb !== blk) setCaret(nb.querySelector(".blk-text") as HTMLElement, "start");
   }
 
-  /** Shows a paragraph in the style it was just given. */
-  private showStyle(blk: HTMLElement, style: string) {
+  /** Shows a paragraph in the style it was just given: the block itself, or
+   * a new one in its place when it becomes a row of a table or stops being one. */
+  private showStyle(blk: HTMLElement, style: string): HTMLElement {
+    if ((style === TABLE) !== !!blk.dataset.row) {
+      const { text, spans } = this.toIn(blk);
+      const nb = this.makeBlock({ id: blk.dataset.id!, style, text, spans, ...(blk.dataset.pageBreak ? { page_break: true } : {}) });
+      blk.replaceWith(nb);
+      return nb;
+    }
     if (isHeading(style) && !isHeading(blk.dataset.style ?? "")) {
       // As the book does: a new heading loses the bold, italic and underline
       // typed into it, and keeps its footnote references and sources.
@@ -1476,6 +1920,7 @@ export class Editor {
     blk.classList.add(`s-${style}`);
     blk.dataset.style = style;
     (blk.querySelector(".blk-style") as HTMLElement).textContent = this.styleName(style);
+    return blk;
   }
 
   /** Opens the paragraph style menu for the block under the caret. */
@@ -1528,6 +1973,7 @@ export class Editor {
   }
 
   private async onKey(e: KeyboardEvent, blk: HTMLElement, text: HTMLElement) {
+    if (blk.dataset.row && (await this.onRowKey(e, blk, text))) return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && !e.altKey) {
       const k = e.code;
@@ -1571,6 +2017,8 @@ export class Editor {
       // An empty paragraph just goes (after a picture too, which is not merged into).
       if (!readText(text).text) return void (await this.dropEmpty(blk, prev));
       if (prev.dataset.image) return;
+      // A paragraph is not merged into a row of a table: the caret goes there.
+      if (prev.dataset.row) return void setCaret(prev.querySelector(".blk-text") as HTMLElement, "end");
       await this.merge(prev, blk);
     } else if (e.key === "Delete" && this.atEdge(text, "end") && blk.nextElementSibling) {
       e.preventDefault();
@@ -1578,6 +2026,7 @@ export class Editor {
       // An empty paragraph goes, and the next one keeps its own style.
       if (!readText(text).text) return void (await this.dropEmpty(blk, next, true));
       if (next.dataset.image) return;
+      if (next.dataset.row) return void setCaret(next.querySelector(".blk-text") as HTMLElement, "start");
       await this.merge(blk, next);
     } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && e.shiftKey) {
       // Shift and an arrow past the first or last line picks whole paragraphs.
@@ -1700,6 +2149,18 @@ export class Editor {
 
   private async onPaste(e: ClipboardEvent, blk: HTMLElement, text: HTMLElement) {
     e.preventDefault();
+    const table = pastedTable(e);
+    if (table) return void (await this.pasteTable(blk, table));
+    if (blk.dataset.row) {
+      // In a cell: all of it in the cell, its lines as line breaks.
+      const t = (e.clipboardData?.getData("text/plain") ?? "")
+        .replace(/\r\n?/g, "\n")
+        .replace(/[\v\u2028\n]+/g, LINE_BREAK)
+        .replace(/\t+/g, " ")
+        .replace(/^\u2028+|\u2028+$/g, "");
+      if (t) insertWithBreaks(t);
+      return;
+    }
     const raw = pastedText(e);
     // A manual line break (Word copies it as \v) stays a line break inside the paragraph.
     const clean = raw
@@ -1768,7 +2229,10 @@ export class Editor {
   async focusPar(parId: string) {
     const b = this.el.querySelector<HTMLElement>(`.blk[data-id="${parId}"]`);
     if (!b) return;
-    (b.querySelector(".blk-text") as HTMLElement | null)?.focus({ preventScroll: true });
+    const t = b.querySelector<HTMLElement>(".blk-text");
+    // A row of a table takes the caret in its first cell.
+    if (t?.dataset.row !== undefined) setCaret(t, "start");
+    else t?.focus({ preventScroll: true });
     reveal(b, "center");
   }
 
@@ -1893,7 +2357,7 @@ export class Editor {
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       const nodes: Text[] = [];
       for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-        if ((n.parentElement as HTMLElement | null)?.closest(".fn-ref")) continue;
+        if ((n.parentElement as HTMLElement | null)?.closest(".fn-ref, .cell-tab")) continue;
         if (inRange && !inRange.intersectsNode(n)) continue;
         nodes.push(n as Text);
       }

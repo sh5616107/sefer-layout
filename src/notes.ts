@@ -149,7 +149,7 @@ class NotesPanel {
   backToText(id: string) {
     const r = editor.el.querySelector<HTMLElement>(`.fn-ref[data-cs="fn:${id}"]`);
     if (!r) return;
-    const blk = r.closest(".blk-text") as HTMLElement | null;
+    const blk = r.closest(".blk-cell, .blk-text") as HTMLElement | null;
     blk?.focus();
     const sel = getSelection();
     if (sel) {

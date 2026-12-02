@@ -304,6 +304,19 @@ body[data-mode="writing"] .writing { position: relative; display: grid; grid-tem
 .blk-pic-tools .row-break { flex-basis: 100%; height: 0; }
 .blk-pic-tools .hide { display: none; }
 .blk-pic-note { padding: 2px 6px 0; }
+/* A row of a table: its cells side by side, each editable on its own. */
+.blk[data-row] { padding: 0; }
+.blk-row { display: flex; padding: 0; border-radius: 0; white-space: normal; min-height: 0; }
+.blk-row .cell-tab { display: none; }
+.blk-cell { flex: 1 1 0; min-width: 0; outline: none; padding: 3px 6px; min-height: 1.6em; white-space: pre-wrap; word-break: break-word; border: 1px solid var(--line); border-inline-start-width: 0; }
+.blk-cell:first-of-type { border-inline-start-width: 1px; }
+.blk[data-row] + .blk[data-row]:not([data-tstart]) .blk-cell { border-top-width: 0; }
+.blk-cell:focus, .blk-cell:focus-visible { background: #fff; outline: 1px solid var(--accent); outline-offset: -1px; }
+.blk-row-tools { display: none; gap: 2px; align-items: center; flex-wrap: wrap; padding: 3px 0 4px; }
+.blk.tlast > .blk-row-tools { display: flex; }
+.blk-row-tools .tool.danger { color: var(--danger, #a33); }
+.blk-row-tools .grow { flex: 1; }
+.blk-row-tools .sep { width: 1px; height: 16px; background: var(--line); margin: 0 4px; }
 .blk.cur { background: color-mix(in srgb, var(--accent-soft) 40%, transparent); }
 /* Paragraphs picked together (Shift or Ctrl and a click) to delete at once. */
 .blk.picked { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: inset -3px 0 0 var(--accent); }

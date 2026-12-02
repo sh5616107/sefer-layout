@@ -158,8 +158,14 @@ export interface ParaImage {
   /** Spread over all the columns, not in one of them. */
   span: boolean;
 }
-export interface Para { id: string; style: string; text: string; spans: Span[]; image?: ParaImage; page_break?: boolean }
-export interface ParaIn { id?: string | null; style: string; text: string; spans: Span[] }
+/** The settings of a table, kept on the row that starts it: the width of
+ * each column as a part of the table's (empty: by the text in them). */
+export interface TableMeta { widths: number[] }
+/** `table` is set on a row of a table that starts a table of its own. */
+export interface Para { id: string; style: string; text: string; spans: Span[]; image?: ParaImage; page_break?: boolean; table?: TableMeta }
+/** `table`: the settings of a table that this row now starts, or null when it
+ * no longer starts one; left out, they are not touched. */
+export interface ParaIn { id?: string | null; style: string; text: string; spans: Span[]; table?: TableMeta | null }
 export interface FontInfo { family: string; hebrew: boolean; niqqud: boolean; taamim: boolean; builtin: boolean }
 /** `note_id` is set for a match in a footnote; `par_id` is then the paragraph
  * that holds its reference. */
