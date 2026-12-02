@@ -255,7 +255,7 @@ fn collect_headings(doc: &DocumentRoot, meta: &UiMeta) -> Vec<HeadingRef> {
                     id: p.id.to_string(),
                     part_id: sec.id.to_string(),
                     depth,
-                    text: one_line(&p.text),
+                    text: heading_text(p),
                     page: 0,
                     style: p.style_id.clone(),
                     toc,
@@ -1255,7 +1255,21 @@ pub const FN_MARK: char = '\u{E000}';
 /// A paragraph's text on one line: a line break inside it (Shift+Enter) read
 /// as a space, for a TOC entry, a running head or a heading in a list.
 pub fn one_line(text: &str) -> String {
+    let text: String = text.chars().filter(|c| *c != FN_MARK).collect();
     text.trim().split(tok_typeset::engine::LINE_BREAK).map(str::trim).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// A heading's text for the table of contents and the running heads: on one
+/// line, without its footnote references. After `prepare_footnotes` a
+/// reference is its printed number, under a span styled `fn:<id>`.
+fn heading_text(p: &ParagraphNode) -> String {
+    let is_mark = |i: usize| {
+        p.spans
+            .iter()
+            .any(|s| s.start <= i && i < s.end && s.format.character_style_id.as_deref().is_some_and(|c| c.starts_with("fn:")))
+    };
+    let text: String = p.text.chars().enumerate().filter(|(i, _)| !is_mark(*i)).map(|(_, c)| c).collect();
+    one_line(&text)
 }
 
 pub fn fn_marker_label(design: &Design, n: usize) -> String {
@@ -3989,5 +4003,28 @@ mod fill_notes_tests {
         let mut pages = vec![page(vec![column("frame_1_b0_col_0", 10, 5)], 400.0)];
         fill_to_notes(&mut pages, 9.0, &Default::default());
         assert!((bottom(&pages[0].frames[0]) - 210.0).abs() < 0.01);
+    }
+}
+
+#[cfg(test)]
+mod heading_text_tests {
+    use super::{heading_text, one_line, FN_MARK};
+    use tok_core::id::FractionalIndex;
+    use tok_core::model::ParagraphNode;
+    use tok_core::spans::TextSpan;
+    use tok_core::styles::CharacterFormat;
+
+    #[test]
+    fn footnote_number_stays_out_of_heading_text() {
+        // "פרק א" with the printed reference "12" after it, as prepare_footnotes leaves it.
+        let mut p = ParagraphNode::new(FractionalIndex::new("a"), "h1", "פרק א12");
+        let mark = CharacterFormat { character_style_id: Some("fn:n1".into()), ..Default::default() };
+        p.spans = vec![TextSpan::new(5, 7, mark)];
+        assert_eq!(heading_text(&p), "פרק א");
+    }
+
+    #[test]
+    fn reference_mark_stays_out_of_one_line() {
+        assert_eq!(one_line(&format!("פרק א{FN_MARK}")), "פרק א");
     }
 }
