@@ -170,6 +170,8 @@ export interface TableMeta {
   header?: boolean;
   /** Each column: "" (right), "center" or "left". */
   align?: string[];
+  /** In a part of several columns: in one column, not across them all. */
+  column?: boolean;
   /** The merged cells. */
   merges?: Merge[];
 }

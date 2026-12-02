@@ -84,17 +84,23 @@ export const saveNow = () => {
 
 /** Runs a command that changes the book, then refreshes and schedules a save. */
 export async function mutate<T>(p: Promise<T>): Promise<T> {
+  // Marked busy before the change is known to be done: a short layout can
+  // finish (and clear it) before the command's answer comes back, and must
+  // not leave the pages marked as laying out for good.
+  S.busy = true;
+  emit("busy");
   try {
     const r = await p;
     await refreshStructure();
-    S.busy = true;
-    emit("busy");
     if (S.st) S.st.dirty = true;
     S.saveState = "saving";
     emit("save");
     saveSoon();
     return r;
   } catch (e) {
+    // Nothing changed, so no layout is coming to clear the mark.
+    S.busy = false;
+    emit("busy");
     toast((e as Error).message, { error: true });
     throw e;
   }
