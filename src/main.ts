@@ -8,6 +8,7 @@ import { openExport } from "./export";
 import { findDialog } from "./find";
 import { mountPages, setView } from "./pages";
 import { insertFootnote, mountNotes } from "./notes";
+import { syncEdBar } from "./edbar";
 import { mountEditorIn, mountParts, reloadEditor, restoreEditor, setTab } from "./parts";
 import { openProof } from "./proof";
 import { openSettings, openAbout } from "./settings";
@@ -94,6 +95,7 @@ function setMode(m: Mode) {
     if (S.rightTab === "text") void editor.load(S.part);
     emit("goto");
   }
+  syncEdBar();
   if (S.init) {
     S.init.settings.mode = m;
     void call("save_settings", { settings: S.init.settings });
