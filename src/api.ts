@@ -170,7 +170,13 @@ export interface TableMeta {
   header?: boolean;
   /** Each column: "" (right), "center" or "left". */
   align?: string[];
+  /** The merged cells. */
+  merges?: Merge[];
 }
+/** A merged cell: from row `row` and column `col` (from the table's first
+ * row and its first column, at the right), over `rows` rows and `cols`
+ * columns. The text is the first cell's; the cells it covers stay empty. */
+export interface Merge { row: number; col: number; rows: number; cols: number }
 /** `table` is set on a row of a table that starts a table of its own. */
 export interface Para { id: string; style: string; text: string; spans: Span[]; image?: ParaImage; page_break?: boolean; table?: TableMeta }
 /** `table`: the settings of a table that this row now starts, or null when it
