@@ -3102,6 +3102,9 @@ pub struct BalanceFix {
     /// The section end (its closing paragraph) whose end ornament is left
     /// out, when it stood alone on a page and could not be brought back.
     pub drop_orn: Option<String>,
+    /// The page (by its first paragraph) whose column bottoms are evened
+    /// out by spreading its lines, as "fill with space" does.
+    pub fill: Option<String>,
 }
 
 /// Largest difference between column bottoms on a page, in points.
@@ -3372,7 +3375,7 @@ fn pull_back_short_end(
             space: true,
         }))
         .collect();
-    Some(BalanceFix { changes, remaining: 0.0, drop_orn: None })
+    Some(BalanceFix { changes, remaining: 0.0, drop_orn: None, fill: None })
 }
 
 fn empty_flow_end(
@@ -3460,7 +3463,7 @@ fn empty_flow_end(
             space: false,
         })
         .collect();
-    Some(BalanceFix { changes, remaining: 0.0, drop_orn: None })
+    Some(BalanceFix { changes, remaining: 0.0, drop_orn: None, fill: None })
 }
 
 /// The page with the last line of a paragraph.
@@ -3499,6 +3502,36 @@ fn ends_flow(root: &DocumentRoot, meta: &UiMeta, pages: &[PageLayoutBox], page_p
 /// new problems or new pages. Paragraphs whose last line is short are tried
 /// for tightening first, nearly full ones for loosening.
 pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine, lay: &Layout, page: usize, deadline: std::time::Instant) -> Option<BalanceFix> {
+    let open = |code: &str| lay.diags.iter().any(|d| d.page == page && d.code == code && d.status != "waived");
+    // A lone line is fixed first, even where the columns are also uneven;
+    // when it cannot be, the columns are evened out at least.
+    if open(LONE_LINE) && open("COLUMN_BALANCE_DELTA_EXCEEDED") && !open(SHORT_END) {
+        if let Some(fix) = solve_page(root, meta, engine, lay, page, deadline, true).filter(|f| f.remaining < 100.0) {
+            return Some(fix);
+        }
+        return solve_page(root, meta, engine, lay, page, deadline, false);
+    }
+    solve_page(root, meta, engine, lay, page, deadline, open(LONE_LINE))
+}
+
+/// Spreads the lines of a page whose lone line was taken away but whose
+/// columns now end unevenly (`changes` in `m`), as "fill with space" does.
+/// Only when this evens the columns with no new problem elsewhere.
+fn fill_after(root: &DocumentRoot, m: &UiMeta, engine: &TypesettingEngine, lay: &Layout, page: usize, changes: Vec<FitChange>, base_off: usize) -> Option<BalanceFix> {
+    let l = trial_layout(root, m, engine, lay);
+    let anchor = l.page_first_par.get(page).cloned().flatten()?;
+    let mut m2 = m.clone();
+    if !m2.page_fill.contains(&anchor) {
+        m2.page_fill.push(anchor.clone());
+    }
+    let l2 = trial_layout(root, &m2, engine, lay);
+    let lone = l2.diags.iter().any(|d| d.page == page && d.code == LONE_LINE && d.status != "waived");
+    let even = page_delta(&l2, page) <= GAP_TOLERANCE;
+    (!lone && even && l2.pages.len() <= lay.pages.len() && problems_off_page(&l2, page) <= base_off)
+        .then_some(BalanceFix { changes, remaining: 0.0, drop_orn: None, fill: Some(anchor) })
+}
+
+fn solve_page(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine, lay: &Layout, page: usize, deadline: std::time::Instant, lone: bool) -> Option<BalanceFix> {
     const ROUNDS: usize = 5;
     const TRIALS: usize = 12;
     lay.pages.get(page)?;
@@ -3508,14 +3541,12 @@ pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEng
         // tightening, or else is left out at this section end only.
         if orn_alone(&lay.pages[page]) {
             let par = last_text_par(lay.pages.get(page.checked_sub(1)?)?)?;
-            return pull_back_short_end(root, meta, engine, lay, page, &par, deadline).or(Some(BalanceFix { changes: Vec::new(), remaining: 0.0, drop_orn: Some(par) }));
+            return pull_back_short_end(root, meta, engine, lay, page, &par, deadline).or(Some(BalanceFix { changes: Vec::new(), remaining: 0.0, drop_orn: Some(par), fill: None }));
         }
         let par = page_ends_flow(root, meta, lay, page)?;
         return pull_back_short_end(root, meta, engine, lay, page, &par, deadline);
     }
     // A lone line is fixed from this page and the one before it.
-    let lone = lay.diags.iter().any(|d| d.page == page && d.code == LONE_LINE && d.status != "waived")
-        && !lay.diags.iter().any(|d| d.page == page && d.code == "COLUMN_BALANCE_DELTA_EXCEEDED" && d.status != "waived");
     // Lines can also come from the page before: loosening a paragraph there
     // pushes a line onto this page, tightening one pulls a line back.
     let first_page = page.saturating_sub(1);
@@ -3535,6 +3566,7 @@ pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEng
     let mut delta = page_score(lay, page, lone, end_of);
     // The page has no problem left when the score is this low.
     let mut changes: Vec<FitChange> = Vec::new();
+    let mut lone_gone: Option<(Vec<FitChange>, UiMeta)> = None;
     for _ in 0..ROUNDS {
         if delta <= GAP_TOLERANCE {
             break;
@@ -3644,7 +3676,7 @@ pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEng
                         changes.retain(|c| !(c.id == id && c.space == space));
                         changes.push(FitChange { id, level, space });
                         changes.extend(f.changes);
-                        return Some(BalanceFix { changes, remaining: 0.0, drop_orn: None });
+                        return Some(BalanceFix { changes, remaining: 0.0, drop_orn: None, fill: None });
                     }
                 }
             }
@@ -3665,6 +3697,10 @@ pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEng
         changes.retain(|c| !(c.id == id && c.space == space));
         changes.push(FitChange { id, level, space });
         delta = d2;
+        // The lone line is gone, though the columns may now end unevenly.
+        if lone && d2 < 100.0 && lone_gone.is_none() {
+            lone_gone = Some((changes.clone(), cur_meta.clone()));
+        }
         // On the way, the page itself may get worse in another way (one line
         // left after pulling one back); only a clean state is offered.
         if other_problems(&lay2, page, code) <= base_problems && best_valid.as_ref().is_none_or(|b| d2 < b.1) {
@@ -3681,7 +3717,12 @@ pub fn solve_balance(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEng
             }
         }
     }
-    best_valid.map(|(changes, _, remaining)| BalanceFix { changes, remaining, drop_orn: None })
+    if best_valid.is_none() || best_valid.as_ref().is_some_and(|b| b.1 >= 100.0) {
+        if let Some(fix) = lone_gone.and_then(|(changes, m)| fill_after(root, &m, engine, lay, page, changes, base_off)) {
+            return Some(fix);
+        }
+    }
+    best_valid.map(|(changes, _, remaining)| BalanceFix { changes, remaining, drop_orn: None, fill: None })
 }
 
 // ---------------------------------------------------------------------------
