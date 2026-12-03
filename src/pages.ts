@@ -3,7 +3,7 @@ import { emit, goTo, mutate, on, S, View } from "./state";
 import { insertFootnote, notes } from "./notes";
 import { openCharPicker } from "./chars";
 import { editor } from "./editor";
-import { applyFix, balance, fillPage, fitLine, showDiag, waiveDialog } from "./errors";
+import { applyFix, balance, fillPage, fitLine, headAtColumnEnd, showDiag, waiveDialog } from "./errors";
 import { icon } from "./icons";
 import { confirmBox, menuAt, modal, selectionBar, toast } from "./ui";
 import { $, h, uniqueSvg } from "./ui";
@@ -702,6 +702,7 @@ function diagItems(d: Diag, ro: boolean): Item[] {
   if (open && d.fix === "page_break") out.push({ label: "החל הצעה: עמוד חדש לפני הכותרת", disabled: ro, onClick: () => void applyFix(d) });
   if (open && d.fix === "balance") out.push({ label: "תקן (צמצום או ריווח קל בעמוד)", disabled: ro, onClick: () => void balance(d) });
   if (open && d.fix === "fit_line") out.push({ label: "תקן (צמצום או ריווח קל של הפסקה)", disabled: ro, onClick: () => void fitLine(d) });
+  if (open && d.head) out.push({ label: "כותרת בסוף טור (במקרה דחוק)", disabled: ro, onClick: () => void headAtColumnEnd(d) });
   if (open && d.code === "COLUMN_BALANCE_DELTA_EXCEEDED") out.push({ label: "מלא ברווח", disabled: ro, onClick: () => void fillPage(d) });
   out.push(
     open ? { label: "אשר כמו שזה…", disabled: ro, onClick: () => waiveDialog([d]) } : { label: "בטל אישור", disabled: ro, onClick: () => void mutate(call("unwaive", { id: d.id })) },

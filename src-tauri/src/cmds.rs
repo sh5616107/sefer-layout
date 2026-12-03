@@ -2670,6 +2670,25 @@ pub fn set_page_break(part_id: String, par_id: String, on: bool, app: AppHandle,
     Ok(())
 }
 
+/// Lets a heading end a column (never a page), so that the columns of its
+/// page can end together: for a page where the heading would otherwise open
+/// the next column and leave the one before it short.
+#[tauri::command]
+pub fn set_head_col_end(par_id: String, on: bool, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        b.edit(if on { "כותרת בסוף טור" } else { "ביטול כותרת בסוף טור" }, |root, _| {
+            for p in root.sections.iter_mut().flat_map(|s| s.flows.iter_mut()).flat_map(|f| f.paragraphs.iter_mut()).filter(|p| p.id.to_string() == par_id) {
+                let mut o = p.overrides.clone().unwrap_or_default();
+                o.may_end_column = on;
+                p.overrides = if o == Default::default() { None } else { Some(o) };
+            }
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
 
 /// Sets a table of contents line by hand: its own text (None or empty goes
 /// back to the heading's text) and whether it is left out.

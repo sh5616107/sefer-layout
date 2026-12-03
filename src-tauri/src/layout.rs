@@ -66,6 +66,10 @@ pub struct DiagItem {
     /// than its column: by how many points).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<f32>,
+    /// A heading that opens a column although the column before it ends
+    /// short: it may be allowed to end that column instead (uneven columns).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
 }
 
 #[derive(Default)]
@@ -1128,6 +1132,7 @@ fn layout_once(
             waiver_scope: None,
             mark: None,
             size: None,
+            head: None,
             fix: "none".into(),
         });
     }
@@ -2535,6 +2540,39 @@ struct ParInfo<'a> {
     part: usize,
 }
 
+/// A heading that opens a column (not the first) of a page while the column
+/// before it ends short: the engine moved it over rather than leave it at the
+/// bottom of that column. Allowed to stay there, the columns could end
+/// together.
+fn pushed_heading(p: &PageLayoutBox, doc: &DocumentRoot, infos: &HashMap<NodeId, ParInfo>) -> Option<NodeId> {
+    let mut groups: HashMap<&str, Vec<&TextFrameBox>> = HashMap::new();
+    for f in &p.frames {
+        if let Some(pos) = f.frame_id.find("_col_") {
+            groups.entry(&f.frame_id[..pos]).or_default().push(f);
+        }
+    }
+    let bottom = |f: &TextFrameBox| f.lines.last().map(|l| f.rect.y + l.baseline_y);
+    for cols in groups.values() {
+        for w in cols.windows(2) {
+            let (prev, col) = (w[0], w[1]);
+            let Some(id) = col.lines.first().and_then(|l| l.paragraph_id) else { continue };
+            // The heading itself, not the continuation of its paragraph.
+            if prev.lines.last().and_then(|l| l.paragraph_id) == Some(id) {
+                continue;
+            }
+            let Some(info) = infos.get(&id) else { continue };
+            if !info.node.effective_style(&doc.paragraph_styles).keep_with_next {
+                continue;
+            }
+            let (Some(a), Some(b)) = (bottom(prev), bottom(col)) else { continue };
+            if b - a > GAP_TOLERANCE {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
 fn diagnose(
     pages: &[PageLayoutBox],
     doc: &DocumentRoot,
@@ -2597,6 +2635,7 @@ fn diagnose(
                 }
                 groups.iter().all(|(k, v)| odd.contains(k) || v.len() < 2 || v.iter().cloned().fold(f32::MIN, f32::max) - v.iter().cloned().fold(f32::MAX, f32::min) <= GAP_TOLERANCE)
             };
+            let head = if d.code == "COLUMN_BALANCE_DELTA_EXCEEDED" && !odd_end { pushed_heading(p, doc, &infos) } else { None };
             out.push(DiagItem {
                 id: format!("{}:{}", d.code, first.map(|i| i.to_string()).unwrap_or_default()),
                 code: d.code.clone(),
@@ -2631,6 +2670,7 @@ fn diagnose(
                 waiver_scope: None,
                 mark: None,
                 size: None,
+                head: head.map(|i| i.to_string()),
                 fix: fix.into(),
             });
         }
@@ -2667,6 +2707,7 @@ fn diagnose(
                 waiver_scope: None,
                 mark: None,
                 size: None,
+                head: None,
                 fix: "balance".into(),
             });
             continue;
@@ -2702,6 +2743,7 @@ fn diagnose(
             waiver_scope: None,
             mark: None,
             size: None,
+            head: None,
             fix: "balance".into(),
         });
     }
@@ -2765,6 +2807,7 @@ fn diagnose(
                         // contents is set by the program.
                         fix: if line_over && !generated(pi) { "fit_line" } else { "none" }.into(),
                         size: line_over.then_some(over_pt),
+                        head: None,
                     });
                 }
                 last_body = Some((pid, style));
@@ -2790,6 +2833,7 @@ fn diagnose(
                     waiver_scope: None,
                     mark: None,
                     size: None,
+                    head: None,
                     fix: "page_break".into(),
                 });
             }
@@ -2891,6 +2935,7 @@ fn missing_glyphs(
                 waiver_scope: None,
                 mark: None,
                 size: None,
+                head: None,
                 fix: "none".into(),
             });
         }
