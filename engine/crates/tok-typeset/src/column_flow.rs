@@ -25,6 +25,10 @@ pub const MIN_COLUMN_WIDTH_PT: f32 = 36.0;
 
 /// Tolerance threshold (2.0 pt = 2000 mpt) for column bottom balance verification.
 pub const COLUMN_BALANCE_TOLERANCE_MPT: Mpt = Mpt(2_000);
+/// The cost of ending a column on a heading that was allowed to (see
+/// `ColumnParagraphInput::may_end_column`): more than a gap within the
+/// tolerance, far less than a line.
+pub const HEADING_AT_COLUMN_END_MPT: Mpt = Mpt(3_000);
 
 /// Info marker for a band where the text ends with one line more in the
 /// earlier columns than in the later ones (an odd line count). Its message is
@@ -130,6 +134,9 @@ pub struct ColumnParagraphInput {
     pub space_after_pt: f32,
     pub keep_with_next: bool,
     pub keep_together: bool,
+    /// A heading allowed at the bottom of a column (not of a page) when the
+    /// columns cannot be balanced otherwise.
+    pub may_end_column: bool,
     pub orphan_control: u8,
     /// The first `orphan_control` lines may never be cut off, even when the
     /// balancer relaxes widow/orphan rules (an empty window under the first word).
@@ -156,6 +163,7 @@ pub struct ColumnLineItem {
     pub advance_after_mpt: Mpt,
     pub keep_with_next: bool,
     pub keep_together: bool,
+    pub may_end_column: bool,
     pub orphan_lines: usize,
     pub hard_orphan: bool,
     pub widow_lines: usize,
@@ -305,6 +313,10 @@ impl ColumnBalanceSolver {
             }
             // Slight preference for paragraph boundaries over intra-paragraph splits when heights tie.
             Some((Mpt(200), false))
+        } else if prev.keep_with_next && prev.may_end_column {
+            // Allowed by hand on a page whose columns end unevenly otherwise:
+            // a small cost, so even columns without it still win.
+            Some((HEADING_AT_COLUMN_END_MPT, false))
         } else if prev.keep_with_next {
             // A heading left at the bottom of a column is never better than
             // uneven columns.
@@ -589,7 +601,7 @@ impl ColumnBalanceSolver {
             // Never end a column on a heading, nor in the middle of one, if
             // the next column can take it.
             let mut back = end;
-            while back > cur + 1 && back < m && items[back - 1].keep_with_next {
+            while back > cur + 1 && back < m && items[back - 1].keep_with_next && !items[back - 1].may_end_column {
                 let p_idx = items[back - 1].para_idx;
                 back -= 1;
                 while back > cur && items[back - 1].para_idx == p_idx {
@@ -1120,6 +1132,7 @@ impl ContinuousColumnPaginator {
                     advance_after_mpt,
                     keep_with_next: p.keep_with_next,
                     keep_together: p.keep_together,
+                    may_end_column: p.may_end_column,
                     orphan_lines: p.orphan_control.max(1) as usize,
                     hard_orphan: p.hard_orphan,
                     widow_lines: p.widow_control.max(1) as usize,
@@ -1218,10 +1231,12 @@ impl ContinuousColumnPaginator {
                 }
             }
             // A heading (keep with next) never ends a column: it moves on with
-            // the text it introduces.
+            // the text it introduces. One allowed to end a column still never
+            // ends the page.
             while cur > col_start
                 && cur < slice.len()
                 && slice[cur - 1].keep_with_next
+                && !(slice[cur - 1].may_end_column && col + 1 < num_cols)
                 && slice[cur - 1].para_idx != slice[cur].para_idx
             {
                 let p_idx = slice[cur - 1].para_idx;
@@ -1812,6 +1827,7 @@ mod tests {
             space_after_pt: 0.0,
             keep_with_next: false,
             keep_together: false,
+            may_end_column: false,
             orphan_control: 2,
             hard_orphan: false,
             widow_control: 2,
@@ -2114,5 +2130,58 @@ mod tests {
         assert!(body_bottom <= notes.rect.y + 0.01, "body and footnotes do not overlap");
         let total_notes: usize = pages.iter().flat_map(|p| &p.frames).filter(|f| f.flow_id == "notes").map(|f| f.lines.len()).sum();
         assert_eq!(total_notes, 20);
+    }
+
+    /// A heading that falls at the bottom of the first column moves to the
+    /// second and leaves the first a line short. Allowed to end the column,
+    /// it stays there and both columns end on the same line.
+    #[test]
+    fn heading_allowed_to_end_a_column_keeps_columns_even() {
+        let area = PhysicalRect::new(40.0, 40.0, 340.0, 100.0);
+        let cfg = ColumnFlowConfig {
+            column_count: 2,
+            column_gutter_pt: 16.0,
+            column_distribution: ColumnDistributionMode::Balanced,
+            ..Default::default()
+        };
+        let run = |allow: bool| {
+            let before = make_para(0, 9, 10.0);
+            let mut head = make_para(1, 1, 10.0);
+            head.keep_with_next = true;
+            head.may_end_column = allow;
+            let after = make_para(2, 30, 10.0);
+            let head_id = head.paragraph_id;
+            let pages = ContinuousColumnPaginator::paginate_section(&[before, head, after], &[], &cfg, |_| area);
+            let counts: Vec<usize> = pages[0].frames.iter().map(|f| f.lines.len()).collect();
+            let first_ends_on_head = pages[0].frames[0].lines.last().and_then(|l| l.paragraph_id) == head_id;
+            (counts, first_ends_on_head)
+        };
+        let (counts, on_head) = run(false);
+        assert_eq!(counts, vec![9, 10], "by default the heading opens the second column");
+        assert!(!on_head);
+        let (counts, on_head) = run(true);
+        assert_eq!(counts, vec![10, 10], "allowed, the heading ends the first column");
+        assert!(on_head);
+    }
+
+    /// Allowed to end a column, a heading still never ends a page.
+    #[test]
+    fn heading_allowed_to_end_a_column_never_ends_the_page() {
+        let area = PhysicalRect::new(40.0, 40.0, 340.0, 100.0);
+        let cfg = ColumnFlowConfig {
+            column_count: 2,
+            column_gutter_pt: 16.0,
+            column_distribution: ColumnDistributionMode::Balanced,
+            ..Default::default()
+        };
+        let before = make_para(0, 19, 10.0);
+        let mut head = make_para(1, 1, 10.0);
+        head.keep_with_next = true;
+        head.may_end_column = true;
+        let head_id = head.paragraph_id;
+        let after = make_para(2, 30, 10.0);
+        let pages = ContinuousColumnPaginator::paginate_section(&[before, head, after], &[], &cfg, |_| area);
+        let last = pages[0].frames.iter().filter(|f| !f.lines.is_empty()).last().unwrap();
+        assert_ne!(last.lines.last().and_then(|l| l.paragraph_id), head_id);
     }
 }
