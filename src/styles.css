@@ -602,6 +602,16 @@ body.readonly .float-top { display: none; }
 .fn-num { flex: 0 0 auto; min-width: 22px; border: 1px solid var(--line-strong); background: var(--accent-soft); color: var(--accent-deep); border-radius: 4px; font-weight: 700; padding: 0 4px; }
 .fn-text { flex: 1; min-width: 0; outline: none; font-family: "Frank Ruhl Libre", "David Libre", serif; font-size: .9em; line-height: 1.55; padding: 2px 4px; border-radius: 4px; }
 .fn-text:focus { background: #fff; }
+.fn-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.fn-tools { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.fn-tools .field.small { width: auto; padding: 2px 4px; min-height: 26px; font-size: 12px; }
+.fn-pic { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.fn-pic-img { max-width: 160px; max-height: 120px; border: 1px solid var(--line); background: #fff; }
+.fn-table { display: flex; flex-direction: column; gap: 4px; }
+.fn-grid { border-collapse: collapse; width: 100%; background: #fff; font-family: "Frank Ruhl Libre", "David Libre", serif; font-size: .85em; }
+.fn-grid td { border: 1px solid var(--line-strong); padding: 2px 5px; min-width: 2.5em; vertical-align: top; outline: none; }
+.fn-grid td:focus { background: var(--accent-soft); }
+.fn-grid td.head { font-weight: 700; }
 .w-notes .fn-panel { border-top: 0; margin: 0; padding: 8px; }
 
 /* character picker */

@@ -13,6 +13,7 @@ mod layout;
 mod library;
 mod libpack;
 mod meta;
+mod notebox;
 mod pagetpl;
 mod proof;
 mod svg;
@@ -113,6 +114,8 @@ pub fn run() {
             cmds::set_page_tpl,
             cmds::page_tpl_preview,
             cmds::set_image,
+            cmds::set_note_image,
+            cmds::set_note_table,
             cmds::image_data,
             cmds::part_paragraphs,
             cmds::replace_paragraphs,

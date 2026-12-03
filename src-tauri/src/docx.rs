@@ -59,7 +59,7 @@ struct RawPara {
     style_id: String,
     outline: Option<u8>,
     runs: Vec<Run>,
-    notes: Vec<(usize, String)>,
+    notes: Vec<(usize, ImpNote)>,
     section_break: bool,
     bold_all: bool,
     /// The paragraph's own alignment is centered (`None`: as its style).
@@ -126,7 +126,7 @@ pub struct ImpPara {
     pub role: String,
     pub text: String,
     pub spans: Vec<(usize, usize, bool, bool, bool)>,
-    pub notes: Vec<(usize, String)>,
+    pub notes: Vec<(usize, ImpNote)>,
     pub style_name: Option<String>,
     /// The Word heading style of the user's own this paragraph has (one
     /// based on a heading, or with an outline level), by name.
@@ -363,47 +363,132 @@ fn parse_styles(xml: &str) -> Styles {
     Styles { defs: m, default_id, default_size }
 }
 
-fn parse_footnotes(xml: &str) -> HashMap<String, String> {
+/// A Word footnote as the book keeps it: one paragraph, Word's paragraphs
+/// joined by line breaks, its bold, italic and underline kept; under it the
+/// first picture and the first table it has. A table after the first comes
+/// as lines of text, its cells side by side.
+#[derive(Clone, Debug, Default)]
+pub struct ImpNote {
+    pub text: String,
+    pub spans: Vec<(usize, usize, bool, bool, bool)>,
+    pub image: Option<ImpImage>,
+    pub table: Option<ImpNoteTable>,
+    /// The pictures and tables after the first, to report.
+    pub more_pics: usize,
+    pub more_tables: usize,
+    /// Its pictures as the file refers to them (`image` is the first, once
+    /// read from the file).
+    raw_pics: Vec<RawPic>,
+}
+
+/// A table in a footnote: each row's cells side by side with `table::CELL`
+/// between them, with its formatting, and the table's settings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImpNoteTable {
+    pub rows: Vec<(String, Vec<(usize, usize, bool, bool, bool)>)>,
+    pub table: crate::table::TableMeta,
+}
+
+/// A table's settings from its first row as read from Word.
+fn table_meta_of(rp: &RawPara) -> Option<crate::table::TableMeta> {
+    rp.table_start.as_ref().map(|g| {
+        let sum: f32 = g.iter().sum();
+        let widths = if sum > 0.0 && g.iter().all(|w| *w > 0.0) { g.iter().map(|w| w / sum).collect() } else { Vec::new() };
+        crate::table::TableMeta { widths, header: rp.table_header, merges: rp.table_merges.clone(), ..Default::default() }
+    })
+}
+
+/// The text of `runs` and its bold, italic and underlined stretches.
+fn runs_text(runs: &[Run]) -> (String, Vec<(usize, usize, bool, bool, bool)>) {
+    let mut text = String::new();
+    let mut spans = Vec::new();
+    let mut n = 0usize;
+    for r in runs {
+        let start = n;
+        text.push_str(&r.text);
+        n += r.text.chars().count();
+        if n > start && (r.bold || r.italic || r.underline) {
+            spans.push((start, n, r.bold, r.italic, r.underline));
+        }
+    }
+    (text, spans)
+}
+
+/// The paragraphs of a footnote as one: each on a line of its own, the
+/// spaces at its ends dropped; its first table and pictures apart.
+fn note_of(raws: &[RawPara]) -> ImpNote {
+    let mut note = ImpNote::default();
+    let mut n = 0usize;
+    // In the note's first table.
+    let mut in_first = false;
+    let mut tables = 0usize;
+    for rp in raws {
+        note.raw_pics.extend(rp.pics.iter().map(|(_, p)| p.clone()));
+        if rp.table_row && rp.table_start.is_some() {
+            tables += 1;
+            in_first = tables == 1;
+            if in_first {
+                note.table = Some(ImpNoteTable { rows: Vec::new(), table: table_meta_of(rp).unwrap_or_default() });
+            }
+        }
+        if !rp.table_row {
+            in_first = false;
+        }
+        let (text, spans) = runs_text(&rp.runs);
+        if rp.table_row && in_first {
+            if let Some(t) = note.table.as_mut() {
+                t.rows.push((text, spans));
+            }
+            continue;
+        }
+        // A row of a later table: its cells side by side, with spaces between them.
+        let text = if rp.table_row { text.replace(crate::table::CELL, "  ") } else { text };
+        let chars: Vec<char> = text.chars().collect();
+        let lead = chars.iter().take_while(|c| c.is_whitespace()).count();
+        let keep = chars.len() - chars[lead..].iter().rev().take_while(|c| c.is_whitespace()).count();
+        if keep <= lead {
+            continue;
+        }
+        if n > 0 {
+            note.text.push(tok_typeset::engine::LINE_BREAK);
+            n += 1;
+        }
+        note.text.extend(&chars[lead..keep]);
+        for (s, e, b, i, u) in spans {
+            let (s, e) = (s.clamp(lead, keep), e.clamp(lead, keep));
+            if e > s {
+                note.spans.push((s - lead + n, e - lead + n, b, i, u));
+            }
+        }
+        n += keep - lead;
+    }
+    note.more_tables = tables.saturating_sub(1);
+    note.more_pics = note.raw_pics.len().saturating_sub(1);
+    note
+}
+
+/// The footnotes of a Word file (`word/footnotes.xml`) by their ids, each
+/// read as the body is (its runs, tables and pictures).
+fn parse_footnotes(xml: &str) -> HashMap<String, ImpNote> {
     let mut m = HashMap::new();
     let mut r = Reader::from_str(xml);
-    let mut id: Option<String> = None;
-    let mut text = String::new();
-    let mut in_t = false;
+    // The note being read: its id and where its content starts in `xml`.
+    let mut open: Option<(String, usize)> = None;
     loop {
+        let before = r.buffer_position() as usize;
         match r.read_event() {
-            Ok(Event::Start(e)) => match e.name().as_ref() {
-                b"w:footnote" => {
-                    let sep = attr(&e, b"w:type").is_some_and(|t| t != "normal");
-                    id = if sep { None } else { attr(&e, b"w:id") };
-                    text.clear();
-                }
-                b"w:t" => in_t = true,
-                _ => {}
-            },
-            Ok(Event::Empty(e)) => {
-                if e.name().as_ref() == b"w:tab" {
-                    text.push(' ');
+            Ok(Event::Start(e)) if e.name().as_ref() == b"w:footnote" => {
+                // Separators and the like are not notes.
+                let sep = attr(&e, b"w:type").is_some_and(|t| t != "normal");
+                open = if sep { None } else { attr(&e, b"w:id").map(|id| (id, r.buffer_position() as usize)) };
+            }
+            Ok(Event::End(e)) if e.name().as_ref() == b"w:footnote" => {
+                if let Some((id, from)) = open.take() {
+                    let inner = &xml[from.min(before)..before];
+                    let (raws, _) = parse_document(inner, &HashMap::new(), &mut Vec::new());
+                    m.insert(id, note_of(&raws));
                 }
             }
-            Ok(Event::Text(t)) if in_t => {
-                if let Ok(s) = t.unescape() {
-                    text.push_str(&s);
-                }
-            }
-            Ok(Event::End(e)) => match e.name().as_ref() {
-                b"w:t" => in_t = false,
-                b"w:p" => {
-                    if id.is_some() && !text.is_empty() && !text.ends_with(' ') {
-                        text.push(' ');
-                    }
-                }
-                b"w:footnote" => {
-                    if let Some(i) = id.take() {
-                        m.insert(i, text.trim().to_string());
-                    }
-                }
-                _ => {}
-            },
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
@@ -479,10 +564,20 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
     let mut paras: Vec<(ImpPara, bool)> = Vec::new();
     let mut looks: Vec<Option<Look>> = Vec::new();
     let mut footnotes = 0usize;
+    // Pictures and tables in the footnotes: those after the first in a
+    // note are not kept as such; the first tables are.
+    let (mut note_pics, mut note_tables, mut kept_tables) = (0usize, 0usize, 0usize);
+    let note_rels = read_entry(&mut z, "word/_rels/footnotes.xml.rels").map(|x| parse_rels(&x)).unwrap_or_default();
     let resolved: Vec<(String, String, bool)> = raws.iter().map(|rp| style_role(rp, &styles)).collect();
     // Whether the file marks its headings with styles at all.
     let styled_heads = resolved.iter().zip(&raws).any(|((_, role, _), rp)| role.starts_with('h') && rp.runs.iter().any(|r| !r.text.trim().is_empty()));
     for (mut rp, (name, role, known)) in raws.into_iter().zip(resolved) {
+        // A footnote's picture, read from the file.
+        for (_, n) in rp.notes.iter_mut() {
+            if let Some(raw) = n.raw_pics.first() {
+                n.image = pics.take(&mut z, &note_rels, raw);
+            }
+        }
         // The paragraph's pictures, each in a paragraph of its own: those at
         // its start before it, the rest after it (a paragraph with no text
         // is just its pictures).
@@ -501,11 +596,7 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
             // A row of a table is running text: never a heading, and not in
             // the styles of its cells.
             let (name, role, known) = if rp.table_row { (String::new(), crate::table::TABLE.to_string(), true) } else { (name, role, known) };
-            let table_widths = rp.table_start.as_ref().map(|g| {
-                let sum: f32 = g.iter().sum();
-                let widths = if sum > 0.0 && g.iter().all(|w| *w > 0.0) { g.iter().map(|w| w / sum).collect() } else { Vec::new() };
-                crate::table::TableMeta { widths, header: rp.table_header, merges: rp.table_merges.clone(), ..Default::default() }
-            });
+            let table_widths = table_meta_of(&rp);
             looks.push(if rp.table_row { None } else { look_of(&rp, &styles) });
             // A style of the user's own that is a heading by its outline level
             // (its own, or one inherited from "heading 1" and the like) keeps
@@ -532,6 +623,11 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
                 s.1 = s.1.min(keep);
             }
             footnotes += rp.notes.len();
+            for (_, n) in &rp.notes {
+                note_pics += n.more_pics;
+                note_tables += n.more_tables;
+                kept_tables += usize::from(n.table.is_some());
+            }
             let style_name = if role == "body" && !known && !name.is_empty() {
                 if !custom.contains(&name) {
                     custom.push(name.clone());
@@ -568,6 +664,18 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
         }
     }
     report.extend(pics.report());
+    if kept_tables > 0 {
+        let text = if kept_tables == 1 { "טבלה אחת בהערות השוליים יובאה כטבלה".to_string() } else { format!("{kept_tables} טבלאות בהערות השוליים יובאו כטבלאות") };
+        report.push(ReportLine { kind: "kept".into(), text });
+    }
+    if note_tables > 0 {
+        let n = if note_tables == 1 { "טבלה נוספת בהערה יובאה".to_string() } else { format!("{note_tables} טבלאות נוספות בהערות יובאו") };
+        report.push(ReportLine { kind: "changed".into(), text: format!("{n} כשורות טקסט, כי בהערה יש מקום לטבלה אחת") });
+    }
+    if note_pics > 0 {
+        let n = if note_pics == 1 { "תמונה נוספת בהערה לא יובאה".to_string() } else { format!("{note_pics} תמונות נוספות בהערות לא יובאו") };
+        report.push(ReportLine { kind: "dropped".into(), text: format!("{n}, כי בהערה יש מקום לתמונה אחת") });
+    }
 
     let mut heads = suggest_heads(&paras, choices);
     // A file with no heading styles at all: its headings were most likely
@@ -1087,7 +1195,7 @@ fn vml_size(style: &str) -> (f32, f32) {
     (w, h)
 }
 
-fn parse_document(xml: &str, notes: &HashMap<String, String>, report: &mut Vec<ReportLine>) -> (Vec<RawPara>, DocExtras) {
+fn parse_document(xml: &str, notes: &HashMap<String, ImpNote>, report: &mut Vec<ReportLine>) -> (Vec<RawPara>, DocExtras) {
     let mut out: Vec<RawPara> = Vec::new();
     let mut ex = DocExtras::default();
     let mut r = Reader::from_str(xml);
@@ -1490,39 +1598,10 @@ fn style_of(p: &ImpPara, head_ids: &HashMap<String, String>) -> String {
     }
 }
 
-/// One imported paragraph as a paragraph of the book, at `idx`. Its Word
-/// footnotes become real footnotes: their paragraphs go to `notes_acc`
-/// (indexed after `notes_prev`), their references into the text.
-fn make_para(
-    p: &ImpPara,
-    style: &str,
-    idx: FractionalIndex,
-    content_w: f32,
-    notes_prev: &mut Option<FractionalIndex>,
-    notes_acc: &mut Vec<ParagraphNode>,
-) -> ParagraphNode {
-    if let Some(img) = &p.image {
-        // As a picture added in the editor: centered, its width the part of
-        // the text block it took in Word.
-        let w = (img.frac * content_w).max(1.0);
-        let ratio = if img.w_px > 0 { img.h_px as f32 / img.w_px as f32 } else { 1.0 };
-        return ParagraphNode::new(idx, "body", "").with_image(tok_core::model::ImageAttachment {
-            asset_path: img.asset.clone(),
-            width_pt: w,
-            height_pt: (w * ratio).max(1.0),
-            intrinsic_width_px: img.w_px,
-            intrinsic_height_px: img.h_px,
-            alignment: tok_core::styles::TextAlignment::Center,
-            caption: None,
-            page_fill: Default::default(),
-            stretch: false,
-        });
-    }
-    let mut node = ParagraphNode::new(idx, style, &p.text);
-    node.heading_level = heading_level_of_style(style);
-    let n = node.text.chars().count();
-    let spans: Vec<TextSpan> = p
-        .spans
+/// Bold, italic and underlined stretches (start, end, bold, italic,
+/// underline) as the spans of a paragraph of `n` letters.
+fn text_spans(spans: &[(usize, usize, bool, bool, bool)], n: usize) -> Vec<TextSpan> {
+    let spans: Vec<TextSpan> = spans
         .iter()
         .map(|&(s, e, b, i, u)| {
             TextSpan::new(
@@ -1537,7 +1616,49 @@ fn make_para(
             )
         })
         .collect();
-    node.spans = normalize_spans(spans, n);
+    normalize_spans(spans, n)
+}
+
+/// A picture brought from Word, its width the part of the text block it
+/// took in Word; at the right, as in a footnote.
+fn picture_of(img: &ImpImage, content_w: f32) -> tok_core::model::ImageAttachment {
+    let w = (img.frac * content_w).max(1.0);
+    let ratio = if img.w_px > 0 { img.h_px as f32 / img.w_px as f32 } else { 1.0 };
+    tok_core::model::ImageAttachment {
+        asset_path: img.asset.clone(),
+        width_pt: w,
+        height_pt: (w * ratio).max(1.0),
+        intrinsic_width_px: img.w_px,
+        intrinsic_height_px: img.h_px,
+        alignment: tok_core::styles::TextAlignment::Right,
+        caption: None,
+        page_fill: Default::default(),
+        stretch: false,
+        parts_pt: Vec::new(),
+    }
+}
+
+/// One imported paragraph as a paragraph of the book, at `idx`. Its Word
+/// footnotes become real footnotes: their paragraphs go to `notes_acc`
+/// (indexed after `notes_prev`), their references into the text.
+fn make_para(
+    p: &ImpPara,
+    style: &str,
+    idx: FractionalIndex,
+    content_w: f32,
+    notes_prev: &mut Option<FractionalIndex>,
+    notes_acc: &mut Vec<ParagraphNode>,
+    note_tables: &mut Vec<(String, crate::notebox::NoteTable)>,
+) -> ParagraphNode {
+    if let Some(img) = &p.image {
+        // As a picture added in the editor: centered.
+        let mut pic = picture_of(img, content_w);
+        pic.alignment = tok_core::styles::TextAlignment::Center;
+        return ParagraphNode::new(idx, "body", "").with_image(pic);
+    }
+    let mut node = ParagraphNode::new(idx, style, &p.text);
+    node.heading_level = heading_level_of_style(style);
+    node.spans = text_spans(&p.spans, node.text.chars().count());
     if !p.notes.is_empty() {
         // Each Word footnote becomes a real footnote: its paragraph goes to
         // the part's notes, and its reference into the text.
@@ -1553,7 +1674,22 @@ fn make_para(
             while next_note < notes.len() && notes[next_note].0.min(chars.len()) == i {
                 let nidx = next_index(notes_prev.as_ref(), None);
                 *notes_prev = Some(nidx.clone());
-                let np = ParagraphNode::new(nidx, "note", &notes[next_note].1);
+                let note = &notes[next_note].1;
+                let mut np = ParagraphNode::new(nidx, "note", &note.text);
+                np.spans = text_spans(&note.spans, np.text.chars().count());
+                np.image = note.image.as_ref().map(|img| picture_of(img, content_w));
+                if let Some(t) = &note.table {
+                    let rows = t
+                        .rows
+                        .iter()
+                        .map(|(text, spans)| {
+                            let mut row = ParagraphNode::new(np.index.clone(), crate::table::TABLE, text);
+                            row.spans = text_spans(spans, row.text.chars().count());
+                            crate::notebox::NoteRow { text: row.text, spans: row.spans }
+                        })
+                        .collect();
+                    note_tables.push((np.id.to_string(), crate::notebox::NoteTable { rows, table: t.table.clone() }));
+                }
                 marks.push((new_len, np.id.to_string()));
                 notes_acc.push(np);
                 new_text.push(crate::layout::FN_MARK);
@@ -1614,6 +1750,7 @@ pub fn apply_import(
         let mut prev: Option<FractionalIndex> = None;
         let mut notes_prev: Option<FractionalIndex> = None;
         let mut notes_acc: Vec<ParagraphNode> = Vec::new();
+        let mut note_tables = Vec::new();
         for p in &ch.paras {
             let style = style_of(p, &head_ids);
             let flow = if target_body { body.main_flow_mut().unwrap() } else { sec.as_mut().unwrap().main_flow_mut().unwrap() };
@@ -1626,12 +1763,13 @@ pub fn apply_import(
                 prev = Some(n.clone());
                 n
             };
-            let node = make_para(p, &style, idx, content_w, &mut notes_prev, &mut notes_acc);
+            let node = make_para(p, &style, idx, content_w, &mut notes_prev, &mut notes_acc, &mut note_tables);
             if let Some(w) = &p.table {
                 meta.tables.insert(node.id.to_string(), w.clone());
             }
             flow.paragraphs.push(node);
         }
+        meta.note_tables.extend(note_tables);
         if !notes_acc.is_empty() {
             let tsec: &mut SectionNode = if target_body { &mut *body } else { sec.as_mut().unwrap() };
             if !tsec.flows.iter().any(|f| f.flow_type == tok_core::model::FlowType::Footnote) {
@@ -1791,16 +1929,18 @@ pub fn insert_into(
         .and_then(|s| s.flows.iter().find(|f| f.flow_type == FlowType::Footnote))
         .and_then(|f| f.paragraphs.last().map(|p| p.index.clone()));
     let mut notes_acc: Vec<ParagraphNode> = Vec::new();
+    let mut note_tables = Vec::new();
     let nodes: Vec<ParagraphNode> = paras
         .iter()
         .map(|p| {
-            let node = make_para(p, &style_of(p, &head_ids), FractionalIndex::initial(), content_w, &mut notes_prev, &mut notes_acc);
+            let node = make_para(p, &style_of(p, &head_ids), FractionalIndex::initial(), content_w, &mut notes_prev, &mut notes_acc, &mut note_tables);
             if let Some(w) = &p.table {
                 meta.tables.insert(node.id.to_string(), w.clone());
             }
             node
         })
         .collect();
+    meta.note_tables.extend(note_tables);
     let first = nodes.first().map(|n| n.id.to_string());
     let words = nodes.iter().map(|n| n.text.split_whitespace().count()).sum();
     let count = nodes.len();
@@ -2455,6 +2595,7 @@ mod tests {
             caption: None,
             page_fill: Default::default(),
             stretch: false,
+            parts_pt: Vec::new(),
         });
         if span {
             pic.style_patches.push(tok_core::styles::StylePatch { column_span: Some(tok_core::styles::ColumnSpanMode::SpanAllColumns), ..Default::default() });
@@ -2584,7 +2725,8 @@ mod tests {
             p("אחרי")
         );
         let xml = format!("<w:document><w:body>{body}</w:body></w:document>");
-        let notes: HashMap<String, String> = [("1".to_string(), "הערה בתא".to_string())].into();
+        let note = ImpNote { text: "הערה בתא".into(), ..Default::default() };
+        let notes: HashMap<String, ImpNote> = [("1".to_string(), note.clone())].into();
         let mut report = Vec::new();
         let (raws, ex) = parse_document(&xml, &notes, &mut report);
         let texts: Vec<String> = raws.iter().map(|p| p.runs.iter().map(|r| r.text.as_str()).collect()).collect();
@@ -2599,8 +2741,86 @@ mod tests {
         assert!(raws[2..5].iter().all(|r| r.table_start.is_none()));
         assert!(raws[1].table_header && !raws[2].table_header, "Word's repeated header row");
         // The footnote stays after its word.
-        assert_eq!(raws[2].notes, [("רש״י\u{2028}שורה שנייה\t\tראה".chars().count(), "הערה בתא".to_string())]);
+        assert_eq!(raws[2].notes.len(), 1);
+        assert_eq!((raws[2].notes[0].0, raws[2].notes[0].1.text.as_str()), ("רש״י\u{2028}שורה שנייה\t\tראה".chars().count(), "הערה בתא"));
         assert!(report.iter().any(|r| r.text == "טבלה אחת יובאה כטבלה"));
+    }
+
+    /// A Word footnote keeps its bold and italic, and its paragraphs as lines;
+    /// its first table and picture come apart, a second table as text.
+    #[test]
+    fn a_footnote_keeps_its_formatting_and_lines() {
+        let tbl = |a: &str, b: &str| format!("<w:tbl><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"1000\"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>{a}</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:rPr><w:b/><w:bCs/></w:rPr><w:t>{b}</w:t></w:r></w:p></w:tc></w:tr></w:tbl>");
+        let pic = r#"<w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rId9"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+        let xml = format!(
+            r#"<?xml version="1.0"?><w:footnotes xmlns:w="w"><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> ראה </w:t></w:r><w:r><w:rPr><w:b/><w:bCs/></w:rPr><w:t>רש״י</w:t></w:r><w:r><w:t xml:space="preserve"> שם.</w:t></w:r></w:p><w:p><w:r><w:rPr><w:iCs/></w:rPr><w:t>שורה שנייה</w:t></w:r></w:p><w:p/>{}{pic}{}{pic}</w:footnote><w:footnote w:id="2"><w:p><w:r><w:t>פשוטה</w:t></w:r></w:p></w:footnote></w:footnotes>"#,
+            tbl("א", "ב"),
+            tbl("ג", "ד")
+        );
+        let m = parse_footnotes(&xml);
+        assert_eq!(m.len(), 2, "the separator is not a note");
+        let n = &m["1"];
+        assert_eq!(n.text, "ראה רש״י שם.\u{2028}שורה שנייה\u{2028}ג  ד", "the second table as a line of text");
+        let bold = "ראה ".chars().count();
+        assert_eq!(n.spans[0], (bold, bold + 4, true, false, false));
+        let second = "ראה רש״י שם.\u{2028}".chars().count();
+        assert_eq!(n.spans[1], (second, second + "שורה שנייה".chars().count(), false, true, false));
+        let t = n.table.as_ref().expect("the first table");
+        assert_eq!(t.rows, [("א\tב".to_string(), vec![(2, 3, true, false, false)])]);
+        assert_eq!(t.table.widths, [0.75, 0.25]);
+        assert_eq!((n.raw_pics.len(), n.more_pics, n.more_tables), (2, 1, 1));
+        assert_eq!((m["2"].text.as_str(), m["2"].table.is_none(), m["2"].raw_pics.len()), ("פשוטה", true, 0));
+        // As a paragraph of the book: the bold stays.
+        let sp = text_spans(&n.spans, n.text.chars().count());
+        assert!(sp.iter().any(|s| s.start == bold && s.format.font_weight == Some(700)));
+    }
+
+    /// A Word file whose footnote holds a picture and a table: both come
+    /// into the book under the note's text, and onto its page.
+    #[test]
+    fn a_picture_and_a_table_in_a_footnote_come_from_word() {
+        let ns = r#"xmlns:w="w" xmlns:wp="wp" xmlns:a="a" xmlns:pic="pic" xmlns:r="r""#;
+        let body = r#"<w:p><w:r><w:t>טקסט עם הערה</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>"#;
+        let tc = |s: &str| format!("<w:tc><w:p><w:r><w:t>{s}</w:t></w:r></w:p></w:tc>");
+        let note = format!(
+            r#"<w:footnote w:id="1"><w:p><w:r><w:t>הערה עם טבלה</w:t></w:r></w:p><w:p>{}</w:p><w:tbl><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl></w:footnote>"#,
+            inline_pic("rId1", 120.0, 60.0),
+            tc("שיטה"),
+            tc("מקור"),
+            tc("רש״י"),
+            tc("ברכות ב.")
+        );
+        let rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="r"><Relationship Id="rId1" Type="image" Target="media/n.png"/></Relationships>"#;
+        let dir = std::env::temp_dir().join(format!("keter-docx-notebox-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("notebox.docx");
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        for (name, bytes) in [
+            ("word/document.xml", format!(r#"<?xml version="1.0"?><w:document {ns}><w:body>{body}</w:body></w:document>"#).into_bytes()),
+            ("word/footnotes.xml", format!(r#"<?xml version="1.0"?><w:footnotes {ns}>{note}</w:footnotes>"#).into_bytes()),
+            ("word/_rels/footnotes.xml.rels", rels.as_bytes().to_vec()),
+            ("word/media/n.png", png(40, 20)),
+        ] {
+            z.start_file(name, o).unwrap();
+            z.write_all(&bytes).unwrap();
+        }
+        z.finish().unwrap();
+        let imp = import(&path, None).unwrap();
+        let report: Vec<String> = imp.report.iter().map(|r| format!("{}: {}", r.kind, r.text)).collect();
+        assert!(report.iter().any(|r| r == "kept: טבלה אחת בהערות השוליים יובאה כטבלה"), "{report:?}");
+        assert_eq!(imp.assets.len(), 1, "the note's picture is in the book");
+        let mut b = new_book_from(Some(imp));
+        let note = b.root.sections.iter().flat_map(|s| s.flows.iter()).filter(|f| f.flow_type == tok_core::model::FlowType::Footnote).flat_map(|f| f.paragraphs.iter()).next().expect("the note").clone();
+        assert_eq!(note.text, "הערה עם טבלה");
+        assert!(note.image.is_some(), "its picture");
+        let t = b.meta.note_tables.get(&note.id.to_string()).expect("its table");
+        assert_eq!(t.rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["שיטה\tמקור", "רש״י\tברכות ב."]);
+        let lay = b.relayout_now();
+        let page = lay.pages.iter().find(|p| p.frames.iter().any(|f| f.flow_id == "notes")).expect("a page with the note");
+        assert!(page.images.iter().any(|i| i.asset_path.starts_with("images/")), "the picture on the note's page");
+        let cells: Vec<String> = page.frames.iter().filter(|f| f.flow_id == "table").flat_map(|f| f.lines.iter().map(|l| l.text.clone())).collect();
+        assert_eq!(cells.len(), 4, "the table on the note's page: {cells:?}");
     }
 
     /// A bold header row of a table is not taken for a heading.

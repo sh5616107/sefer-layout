@@ -199,6 +199,9 @@ impl ParagraphLayoutCache {
             img.intrinsic_height_px.hash(&mut hasher);
             (img.alignment as u8).hash(&mut hasher);
             img.caption.hash(&mut hasher);
+            for h in &img.parts_pt {
+                h.to_bits().hash(&mut hasher);
+            }
         }
         if let Some(ref orn) = p.ornament {
             orn.ornament_id.hash(&mut hasher);

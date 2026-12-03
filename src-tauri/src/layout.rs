@@ -130,6 +130,7 @@ fn cover_picture(meta: &UiMeta, engine: &TypesettingEngine, idx: &mut Option<Fra
         caption: None,
         page_fill: fill,
         stretch: c.image_stretch,
+        parts_pt: Vec::new(),
     };
     new_par("cover-sub", "", idx).with_image(img)
 }
@@ -587,13 +588,19 @@ fn number_paragraphs(doc: &mut DocumentRoot, meta: &UiMeta) {
 /// and a little under the height of the text block: the page size, the
 /// margins or the columns may have changed since a picture was put in, and
 /// one taller than the page would never be placed.
+/// The most of the text block's height a footnote's picture takes.
+const NOTE_PICTURE_MAX: f32 = 0.3;
+
 fn fit_images(doc: &mut DocumentRoot, content_w: f32, content_h: f32) {
     for sec in doc.sections.iter_mut() {
         let cols = sec.column_count.unwrap_or(1).max(1) as f32;
         let gutter = sec.column_gutter_pt.unwrap_or(0.0);
         let col_w = ((content_w - gutter * (cols - 1.0)) / cols).max(10.0);
-        let max_h = (content_h * 0.94).max(10.0);
         for flow in sec.flows.iter_mut() {
+            // A footnote's picture is as wide as the notes, the whole text
+            // block, and takes no more than a part of the page.
+            let note = flow.flow_type == FlowType::Footnote;
+            let max_h = (content_h * if note { NOTE_PICTURE_MAX } else { 0.94 }).max(10.0);
             // A picture on a page of its own takes up the whole column, starts
             // a page, and the text after it starts the next one. Where it is
             // drawn is set after the layout (`place_page_images`).
@@ -614,7 +621,7 @@ fn fit_images(doc: &mut DocumentRoot, content_w: f32, content_h: f32) {
                 // column, or the whole text block when it spans the columns.
                 let span = spans_columns(p);
                 let Some(img) = p.image.as_mut() else { continue };
-                let area = if span { content_w } else { col_w };
+                let area = if span || note { content_w } else { col_w };
                 let k = area / content_w.max(1.0);
                 let (w, h) = (img.width_pt.max(1.0) * k, img.height_pt.max(1.0) * k);
                 let s = (area / w).min(max_h / h).min(1.0);
@@ -1031,7 +1038,8 @@ fn layout_once(
     let fn_numbers = prepare_footnotes(&mut doc, meta, note_pages);
     // After the footnotes: a cell shows its notes' numbers, and the row keeps
     // the references.
-    let tables = crate::table::prepare(&mut doc, meta, engine, content.width, table_heads);
+    let mut tables = crate::table::prepare(&mut doc, meta, engine, content.width, table_heads);
+    let note_boxes = crate::notebox::prepare(&mut doc, meta, engine, content.width, &mut tables);
     let has_toc = doc
         .sections
         .iter()
@@ -1099,6 +1107,7 @@ fn layout_once(
     let heads = heading_pars(&doc);
     balance_columns(&mut pages, &meta.page_fill, &heads);
     fill_to_notes(&mut pages, crate::book::engine_config_for(&meta.design).footnote_gap_pt, &heads);
+    crate::notebox::place(&mut pages, &note_boxes);
     let table_heads_found = crate::table::draw(&mut pages, &tables);
     crate::pagetpl::add_frames(&mut pages, &page_part, meta, engine);
 

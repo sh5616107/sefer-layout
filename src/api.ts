@@ -212,7 +212,18 @@ export async function call<T = void>(cmd: string, args: Record<string, unknown> 
   }
 }
 
-export interface FootnoteInfo { id: string; text: string; spans: Span[]; par_id: string }
+export interface FootnoteInfo {
+  id: string;
+  text: string;
+  spans: Span[];
+  par_id: string;
+  /** The picture under the note's text: its width as a part of the text block's. */
+  image?: { asset: string; frac: number; align: string } | null;
+  /** The table under the note's text: each row's cells side by side, a tab between them. */
+  table?: NoteTable | null;
+}
+export interface NoteRow { text: string; spans: Span[] }
+export interface NoteTable { rows: NoteRow[]; table: TableMeta }
 
 /** What deleting the content of some pages would take (see `pages_content`). */
 export interface PagesContent { ids: string[]; words: number; parts: string[]; spill_before: boolean; spill_after: number | null; stale: boolean }
