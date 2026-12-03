@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
-use tok_pdf::{PdfExportOptions, PdfPrePressEngine, PdfXStandard, PreflightEngine, PreflightReport};
+use tok_pdf::{PdfExportOptions, PdfPrePressEngine, PdfXStandard, PreflightEngine, PreflightReport, PreflightStatus};
 
 use crate::design::mm_to_pt;
 use crate::AppState;
@@ -67,12 +67,28 @@ fn options(b: &crate::book::Book, o: &ExportOpts, pages: &[tok_typeset::geometry
     }
 }
 
+/// A proof PDF has no bleed by design, so the engine's "bleed under 3 mm"
+/// warning does not apply to it. Only a broken page size still counts.
+fn proof_geometry(report: &mut PreflightReport) {
+    if let Some(g) = report.checks.iter_mut().find(|c| c.id == "geometry") {
+        if g.status == PreflightStatus::Warning {
+            g.status = PreflightStatus::Pass;
+            g.summary = "גודל העמוד תקין (להגהה אין צורך בגלישה)".to_string();
+            g.details.clear();
+        }
+    }
+    report.overall_status = report.checks.iter().map(|c| c.status).max().unwrap_or(PreflightStatus::Pass);
+}
+
 #[tauri::command]
 pub async fn export_preflight(opts: ExportOpts, st: State<'_, AppState>) -> Result<Preflight, String> {
     let mut g = st.0.book.lock().map_err(|e| e.to_string())?;
     let b = g.as_mut().ok_or("אין ספר פתוח")?;
     let lay = b.layout.clone().ok_or("העימוד עדיין לא מוכן")?;
-    let report = PreflightEngine::evaluate(&b.root, &lay.pages, &b.engine.font_manager, &options(b, &opts, &lay.pages));
+    let mut report = PreflightEngine::evaluate(&b.root, &lay.pages, &b.engine.font_manager, &options(b, &opts, &lay.pages));
+    if opts.kind != "print" {
+        proof_geometry(&mut report);
+    }
     let blocking = lay.diags.iter().filter(|d| d.severity == "error" && d.status != "waived").count();
     let waivers_active = lay.diags.iter().filter(|d| d.status == "waived").count();
     let book_waivers = b.meta.waivers.iter().filter(|w| w.scope != "page").count();
