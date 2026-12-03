@@ -632,6 +632,8 @@ impl Design {
             }
             _ => {}
         }
+        // A centred last line suits narrow columns; across a full page it looks out of place.
+        d.last_line_center = d.columns > 1;
         d.quote = TextStyle::quote_for(d.body_size, d.leading);
         d
     }
@@ -1184,6 +1186,17 @@ mod text_style_tests {
         assert!(d.text_styles.iter().all(|t| !t.id.starts_with("toc-")));
         d.apply(&mut root);
         assert!(!root.paragraph_styles.iter().any(|s| s.id == "toc-h2-old"));
+    }
+
+    /// A new book centres the last line of a paragraph only in columns.
+    #[test]
+    fn last_line_centred_only_in_columns() {
+        for id in ["iyun", "shut", "perush", "kuntres", "kis"] {
+            let d = Design::preset(id);
+            assert_eq!(d.last_line_center, d.columns > 1, "{id}");
+        }
+        assert!(Design::preset("perush").last_line_center);
+        assert!(!Design::preset("iyun").last_line_center);
     }
 
     /// The table of contents takes the fonts chosen for it, else the body's
