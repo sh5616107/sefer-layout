@@ -37,6 +37,29 @@ pub const COLUMN_CLOSING_ODD: &str = "COLUMN_CLOSING_ODD";
 /// band's frame id prefix, like [`COLUMN_CLOSING_ODD`].
 pub const COLUMN_CLOSING: &str = "COLUMN_CLOSING";
 
+/// Warning on a page where a footnote referenced on it could not start on it
+/// (it starts on a later page).
+pub const FOOTNOTE_DEFERRED: &str = "FOOTNOTE_DEFERRED";
+
+/// The footnote lines one page takes.
+struct NotePlan {
+    /// Lines taken from each footnote carried over (in `open` order).
+    open_take: Vec<usize>,
+    /// Lines taken from each footnote referenced up to this page and not
+    /// begun yet; 0 for the ones that wait.
+    new_take: Vec<usize>,
+    /// How many footnotes are referenced up to this page and not begun yet.
+    eligible: usize,
+    /// Every such footnote starts here.
+    starts_ok: bool,
+    /// The lines, in the order they are set: the carried over first.
+    lines: Vec<LineBox>,
+    /// Height of `lines`, with the space between footnotes.
+    height: f32,
+    /// Every footnote carried over or due here is set to its end.
+    complete: bool,
+}
+
 struct BodyBuild {
     frames: Vec<TextFrameBox>,
     rules: Vec<(f32, f32, f32, f32)>,
@@ -185,6 +208,8 @@ pub struct ColumnFlowConfig {
     /// the reference in that paragraph). A footnote is placed on the page
     /// where its reference is.
     pub footnote_anchors: std::collections::HashMap<NodeId, (NodeId, u32)>,
+    /// Height kept for the body text on a page with footnotes, in points.
+    pub footnote_min_body_pt: f32,
 }
 
 impl Default for ColumnFlowConfig {
@@ -202,6 +227,7 @@ impl Default for ColumnFlowConfig {
             footnote_flow_id: "notes".to_string(),
             footnote_config: FootnotePaginatorConfig::default(),
             footnote_anchors: Default::default(),
+            footnote_min_body_pt: 0.0,
         }
     }
 }
@@ -1568,6 +1594,106 @@ impl ContinuousColumnPaginator {
         }
     }
 
+    /// The footnote lines a page takes within `band`: first the opening
+    /// lines (`orphan_control`, the whole footnote when it is that short) of
+    /// every footnote referenced before `limit_item` and not begun yet, then
+    /// as much as fits of the footnotes carried over, oldest first, then the
+    /// rest of the new ones. A footnote cut here leaves at least
+    /// `widow_control` lines for the next page; one that stops leaves the
+    /// ones after it waiting, so the order is kept.
+    fn plan_notes(
+        fl: &[LineBox],
+        notes: &[(usize, usize, usize)],
+        open: &[(usize, usize)],
+        next_note: usize,
+        limit_item: usize,
+        band: f32,
+        cfg: &FootnotePaginatorConfig,
+    ) -> NotePlan {
+        let gap = cfg.para_gap_pt.max(0.0);
+        let need = (cfg.orphan_control as usize).max(1);
+        let widow = (cfg.widow_control as usize).max(1);
+        let eligible = notes[next_note..].iter().take_while(|n| n.2 < limit_item).count();
+        let mut open_take = vec![0usize; open.len()];
+        let mut new_take = vec![0usize; eligible];
+        let mut h = 0.0f32;
+        let mut parts = 0usize;
+        // Height of `fl[from..from + n]` added to a footnote with `taken`
+        // lines already on the page.
+        let cost = |from: usize, n: usize, taken: usize, parts: usize| {
+            let lines: f32 = fl[from..from + n].iter().map(|l| l.height).sum();
+            lines + if taken == 0 && n > 0 && parts > 0 { gap } else { 0.0 }
+        };
+        // The most lines of `fl[from..end]` that fit in `room`, leaving the
+        // next page `widow` lines or none.
+        let fit = |from: usize, end: usize, taken: usize, parts: usize, room: f32| {
+            let rem = end - from;
+            let mut n = 0;
+            while n < rem && cost(from, n + 1, taken, parts) <= room + 0.01 {
+                n += 1;
+            }
+            if n < rem && rem - n < widow {
+                n = n.saturating_sub(widow - (rem - n));
+            }
+            n
+        };
+
+        let mut starts_ok = true;
+        for k in 0..eligible {
+            let (s, e, _) = notes[next_note + k];
+            let len = e - s;
+            let want = if len < need + widow { len } else { need };
+            let c = cost(s, want, 0, parts);
+            if h + c > band + 0.01 {
+                starts_ok = false;
+                break;
+            }
+            h += c;
+            parts += 1;
+            new_take[k] = want;
+        }
+        let mut all_done = true;
+        for (i, &(cur, end)) in open.iter().enumerate() {
+            let n = fit(cur, end, 0, parts, band - h);
+            if n > 0 {
+                h += cost(cur, n, 0, parts);
+                parts += 1;
+            }
+            open_take[i] = n;
+            if cur + n < end {
+                all_done = false;
+                break;
+            }
+        }
+        if all_done {
+            for k in 0..eligible {
+                let t = new_take[k];
+                if t == 0 {
+                    break;
+                }
+                let (s, e, _) = notes[next_note + k];
+                let n = fit(s + t, e, t, parts, band - h);
+                h += cost(s + t, n, t, parts);
+                new_take[k] = t + n;
+                if t + n < e - s {
+                    break;
+                }
+            }
+        }
+
+        let mut lines = Vec::new();
+        for (&(cur, _), &n) in open.iter().zip(open_take.iter()) {
+            lines.extend_from_slice(&fl[cur..cur + n]);
+        }
+        for (k, &n) in new_take.iter().enumerate() {
+            let s = notes[next_note + k].0;
+            lines.extend_from_slice(&fl[s..s + n]);
+        }
+        let complete = open.iter().zip(open_take.iter()).all(|(o, t)| o.0 + t >= o.1)
+            && (0..eligible).all(|k| new_take[k] >= notes[next_note + k].1 - notes[next_note + k].0);
+        NotePlan { open_take, new_take, eligible, starts_ok, lines, height: h, complete }
+    }
+
     /// Paginates `paragraphs` (and optional footnote lines) across one or more [`PageLayoutBox`]es.
     pub fn paginate_section(
         paragraphs: &[ColumnParagraphInput],
@@ -1577,16 +1703,32 @@ impl ContinuousColumnPaginator {
     ) -> Vec<PageLayoutBox> {
         let items = Self::flatten_paragraphs(paragraphs);
         let fn_anchor_item = Self::footnote_anchor_items(&items, footnote_lines, &config.footnote_anchors);
+        // Each footnote: its lines in `footnote_lines` and the body item of
+        // its reference.
+        let mut notes: Vec<(usize, usize, usize)> = Vec::new();
+        let mut i = 0;
+        while i < footnote_lines.len() {
+            let pid = footnote_lines[i].paragraph_id;
+            let mut j = i + 1;
+            while pid.is_some() && j < footnote_lines.len() && footnote_lines[j].paragraph_id == pid {
+                j += 1;
+            }
+            notes.push((i, j, fn_anchor_item[i]));
+            i = j;
+        }
         let mut pages: Vec<PageLayoutBox> = Vec::new();
         let mut cursor = 0usize;
-        let mut fn_cursor = 0usize;
+        // Footnotes begun on an earlier page and not finished (next line,
+        // end), oldest first, and the first footnote not begun yet.
+        let mut open: Vec<(usize, usize)> = Vec::new();
+        let mut next_note = 0usize;
         let mut current_page_num = config.start_page_num.max(1);
 
         if items.is_empty() && footnote_lines.is_empty() {
             return pages;
         }
 
-        while cursor < items.len() || fn_cursor < footnote_lines.len() {
+        while cursor < items.len() || !open.is_empty() || next_note < notes.len() {
             // Check forced odd/even parity before opening the page
             if let Some(next_item) = items.get(cursor) {
                 let want_odd =
@@ -1613,16 +1755,26 @@ impl ContinuousColumnPaginator {
             };
             let area = content_rect_for_side(side);
 
-            // Footnotes sit on the page of their reference. The band they need
-            // shrinks the body, which can move references to the next page, so
-            // the page is built again until body and band agree.
-            let fn_rem = &footnote_lines[fn_cursor..];
-            let fn_anchor = &fn_anchor_item[fn_cursor..];
+            // Every footnote starts on the page of its reference (Word does
+            // the same). Footnotes carried over from earlier pages come first
+            // and give way: they are cut shorter so that the footnotes
+            // referenced on this page start here. The band the footnotes need
+            // shrinks the body, which can move references to the next page,
+            // so the page is built again until body and band agree.
             let sep = config.footnote_config.separator_gap_pt;
+            let ratio = config.footnote_config.max_height_ratio;
+            let cap = if cursor >= items.len() {
+                area.height
+            } else {
+                let by_ratio = if ratio >= 0.999 { area.height } else { area.height * ratio.max(0.0) };
+                by_ratio.min(area.height - config.footnote_min_body_pt.max(0.0) - sep).max(0.0)
+            };
+            let plan_for = |body_end: usize, band: f32| {
+                Self::plan_notes(footnote_lines, &notes, &open, next_note, body_end.max(cursor + 1), band, &config.footnote_config)
+            };
             let mut guess = 0.0f32;
             let mut build: Option<BodyBuild> = None;
-            let mut fn_slice_opt: Option<crate::footnote_paginator::FootnotePageSlice> = None;
-            let mut used_fn_h = 0.0f32;
+            let mut plan: Option<NotePlan> = None;
             let mut settled = false;
             for _ in 0..6 {
                 let main_budget_h = if guess > 0.0 {
@@ -1631,86 +1783,46 @@ impl ContinuousColumnPaginator {
                     area.height
                 };
                 let body = Self::build_body(&items, cursor, area, main_budget_h, config, page_idx, current_page_num);
-                let elig = fn_rem
-                    .iter()
-                    .zip(fn_anchor.iter())
-                    .take_while(|(_, a)| **a < body.end.max(cursor + 1))
-                    .count();
-                let mut slice = None;
-                let mut used = 0.0f32;
-                if elig > 0 {
-                    let eligible = &fn_rem[..elig];
-                    if let Some(target) = DynamicFootnotePaginator::calculate_target_height(
-                        eligible,
-                        area.height,
-                        &config.footnote_config,
-                    ) {
-                        let sl = DynamicFootnotePaginator::slice_for_allocated_band(
-                            eligible,
-                            target,
-                            &config.footnote_config,
-                        );
-                        if sl.lines_consumed > 0 {
-                            used = sl
-                                .actual_height_pt
-                                .max(sl.placed_lines.last().map(|l| l.baseline_y).unwrap_or(0.0));
-                            slice = Some(sl);
-                        }
-                    }
-                }
-                let fits = used <= guess + 0.01;
+                let pl = plan_for(body.end, cap);
+                let used = pl.height;
                 build = Some(body);
-                fn_slice_opt = slice;
-                used_fn_h = used;
-                if fits {
+                plan = Some(pl);
+                if used <= guess + 0.01 {
                     settled = true;
                     break;
                 }
                 guess = used;
             }
             // The space kept for footnotes can push their references to the
-            // next page and leave the band (nearly) empty: a page with a large
-            // gap at its bottom. Then give the body back as much height as it
-            // can take while every footnote referenced on the page still
-            // starts on it; a long footnote continues on the next page.
+            // next page and leave the band (nearly) empty, or a footnote
+            // referenced on the page may find no room to start on it. Then
+            // look for the most body the page can take while every footnote
+            // referenced on it starts on it; when none fits, the line of the
+            // reference moves to the next page.
+            let first_ok = plan.as_ref().is_some_and(|p| p.starts_ok);
+            let used_now = plan.as_ref().map_or(0.0, |p| p.height);
             let reserved = if guess > 0.0 { guess + sep } else { 0.0 };
-            let band_used = if used_fn_h > 0.0 { used_fn_h + sep } else { 0.0 };
-            if !settled || reserved - band_used > 4.0 {
-                let floor = (area.height - reserved).max(18.0);
-                let cap = area.height * config.footnote_config.max_height_ratio.max(0.0);
-                // The body built with `budget`, and its footnotes, when every
-                // footnote referenced in it starts on the page.
+            let band_used = if used_now > 0.0 { used_now + sep } else { 0.0 };
+            if !settled || !first_ok || reserved - band_used > 4.0 {
+                let floor = if first_ok {
+                    (area.height - reserved).max(18.0)
+                } else {
+                    config.footnote_min_body_pt.max(18.0).min(area.height)
+                };
+                // Like Word, the footnotes come before the body lines after
+                // the last reference on the page: those lines are added only
+                // while every footnote line due here fits, or the band has
+                // reached its limit.
                 let try_budget = |budget: f32| {
                     let body = Self::build_body(&items, cursor, area, budget, config, page_idx, current_page_num);
-                    let elig = fn_rem
-                        .iter()
-                        .zip(fn_anchor.iter())
-                        .take_while(|(_, a)| **a < body.end.max(cursor + 1))
-                        .count();
-                    if elig == 0 {
-                        return Some((body, None, 0.0));
-                    }
-                    let band = (area.height - budget - sep).min(cap);
-                    if band <= 0.0 {
-                        return None;
-                    }
-                    let sl = DynamicFootnotePaginator::slice_for_allocated_band(&fn_rem[..elig], band, &config.footnote_config);
-                    let used = sl
-                        .actual_height_pt
-                        .max(sl.placed_lines.last().map(|l| l.baseline_y).unwrap_or(0.0));
-                    // The first line of the last footnote referenced here.
-                    let last_pid = fn_rem[elig - 1].paragraph_id;
-                    let last_start = fn_rem[..elig]
-                        .iter()
-                        .rposition(|l| l.paragraph_id != last_pid)
-                        .map_or(0, |i| i + 1);
-                    // It shows at least two of its lines here (all, when shorter).
-                    let need = (config.footnote_config.orphan_control.max(1) as usize).min(elig - last_start);
-                    (used <= band + 0.01 && sl.lines_consumed >= last_start + need).then_some((body, Some(sl), used))
+                    let room = (area.height - budget - sep).max(0.0);
+                    let band = room.min(cap);
+                    let pl = plan_for(body.end, band);
+                    let last_ref = notes[next_note..next_note + pl.eligible].iter().map(|n| n.2).filter(|a| *a >= cursor).max();
+                    let notes_first = pl.complete || room >= cap - 0.01 || last_ref.is_some_and(|r| body.end <= r + 1);
+                    (pl.starts_ok && pl.height <= band + 0.01 && notes_first).then_some((body, pl))
                 };
-                // The largest budget that works, searched between the height
-                // the loop above settled on and the whole page.
-                let mut best = if settled { None } else { try_budget(floor) };
+                let mut best = if settled && first_ok { None } else { try_budget(floor) };
                 let (mut lo, mut hi) = (floor, area.height);
                 if let Some(r) = try_budget(hi) {
                     best = Some(r);
@@ -1726,18 +1838,49 @@ impl ContinuousColumnPaginator {
                         }
                     }
                 }
-                if let Some((body, sl, used)) = best {
-                    if !settled || body.end > build.as_ref().map_or(0, |b| b.end) {
+                if let Some((body, pl)) = best {
+                    if !settled || !first_ok || body.end > build.as_ref().map_or(0, |b| b.end) {
                         build = Some(body);
-                        fn_slice_opt = sl;
-                        used_fn_h = used;
+                        plan = Some(pl);
                     }
                 }
             }
             let body = build.expect("page built at least once");
-            let fn_frame_opt = fn_slice_opt.map(|sl| {
+            let mut plan = plan.expect("page built at least once");
+            // A page with no body left to place and no footnote line on it
+            // would repeat for ever: give the footnotes the whole page.
+            if body.end == cursor && plan.lines.is_empty() {
+                plan = plan_for(body.end, area.height);
+            }
+            let mut page_diags = body.diags;
+            // Footnotes referenced on this page that could not start on it.
+            let started = plan.new_take.iter().filter(|t| **t > 0).count();
+            if notes[next_note + started..next_note + plan.eligible]
+                .iter()
+                .any(|n| n.2 >= cursor && n.2 < body.end)
+            {
+                page_diags.push(LayoutDiagnostic {
+                    code: FOOTNOTE_DEFERRED.to_string(),
+                    severity: DiagnosticSeverity::Warning,
+                    message: "A footnote referenced on this page starts on a later page.".to_string(),
+                    page_index: page_idx,
+                    bottom_delta_pt: None,
+                    waiver: None,
+                });
+            }
+            for (o, t) in open.iter_mut().zip(plan.open_take.iter()) {
+                o.0 += t;
+            }
+            for (k, t) in plan.new_take.iter().take(started).enumerate() {
+                let (s, e, _) = notes[next_note + k];
+                open.push((s + t, e));
+            }
+            open.retain(|o| o.0 < o.1);
+            next_note += started;
+            let used_fn_h = plan.height;
+            let fn_frame_opt = (!plan.lines.is_empty()).then(|| {
+                let sl = DynamicFootnotePaginator::slice_for_allocated_band(&plan.lines, f32::MAX, &config.footnote_config);
                 let fn_y = area.y + area.height - used_fn_h;
-                fn_cursor += sl.lines_consumed;
                 TextFrameBox {
                     frame_id: format!("frame_{}_footnote_{}", current_page_num, config.footnote_flow_id),
                     flow_id: config.footnote_flow_id.clone(),
@@ -1748,7 +1891,6 @@ impl ContinuousColumnPaginator {
             cursor = body.end;
             let mut page_frames = body.frames;
             let page_rules = body.rules;
-            let page_diags = body.diags;
             let page_images = body.images;
             let page_ornaments = body.ornaments;
 
@@ -2114,5 +2256,55 @@ mod tests {
         assert!(body_bottom <= notes.rect.y + 0.01, "body and footnotes do not overlap");
         let total_notes: usize = pages.iter().flat_map(|p| &p.frames).filter(|f| f.flow_id == "notes").map(|f| f.lines.len()).sum();
         assert_eq!(total_notes, 20);
+    }
+
+    #[test]
+    fn every_footnote_starts_on_the_page_of_its_reference() {
+        // Three long footnotes referenced close to each other: each starts on
+        // the page of its reference, the ones carried over come first and
+        // give way, and every line is set once, in order.
+        let area = PhysicalRect::new(40.0, 40.0, 300.0, 200.0);
+        for (ratio, min_body, note_len, refs) in [
+            (1.0f32, 40.0f32, 30usize, [1usize, 9, 17]),
+            (1.0, 40.0, 50, [2, 6, 10]),
+            (0.4, 0.0, 30, [1, 13, 25]),
+            (0.5, 0.0, 12, [3, 4, 5]),
+        ] {
+            let paras: Vec<ColumnParagraphInput> = (0..60).map(|i| make_para(i, 1, 10.0)).collect();
+            let mut cfg = ColumnFlowConfig { column_count: 1, footnote_min_body_pt: min_body, ..Default::default() };
+            cfg.footnote_config.max_height_ratio = ratio;
+            let mut fn_lines = Vec::new();
+            let mut fn_ids = Vec::new();
+            for r in refs {
+                let fid = NodeId::new();
+                cfg.footnote_anchors.insert(fid, (paras[r].paragraph_id.unwrap(), 0));
+                fn_ids.push(fid);
+                fn_lines.extend((0..note_len).map(|i| make_line(i, fid, 10.0, &format!("{i}"))));
+            }
+            let pages = ContinuousColumnPaginator::paginate_section(&paras, &fn_lines, &cfg, |_| area);
+            let page_of = |pid: NodeId, notes: bool| {
+                pages.iter().position(|p| p.frames.iter().any(|f| (f.flow_id == "notes") == notes && f.lines.iter().any(|l| l.paragraph_id == Some(pid))))
+            };
+            for (k, r) in refs.iter().enumerate() {
+                let ref_page = page_of(paras[*r].paragraph_id.unwrap(), false);
+                assert_eq!(page_of(fn_ids[k], true), ref_page, "ratio {ratio}, note {k} starts on the page of its reference");
+            }
+            for fid in &fn_ids {
+                let texts: Vec<String> = pages.iter().flat_map(|p| &p.frames).filter(|f| f.flow_id == "notes").flat_map(|f| &f.lines).filter(|l| l.paragraph_id == Some(*fid)).map(|l| l.text.clone()).collect();
+                let want: Vec<String> = (0..note_len).map(|i| format!("{i}")).collect();
+                assert_eq!(texts, want, "ratio {ratio}: every line once, in order");
+            }
+            for p in &pages {
+                let body: usize = p.frames.iter().filter(|f| f.flow_id != "notes").map(|f| f.lines.len()).sum();
+                if let Some(n) = p.frames.iter().find(|f| f.flow_id == "notes") {
+                    assert!(body as f32 * 10.0 <= n.rect.y - area.y + 0.01, "ratio {ratio}: body and footnotes do not overlap on page {}", p.page_index);
+                    if p.page_index + 1 < pages.len() && body > 0 {
+                        assert!(n.rect.height <= area.height * ratio + 0.01, "ratio {ratio}: the band keeps its limit");
+                    }
+                }
+            }
+            let body_total: usize = pages.iter().flat_map(|p| &p.frames).filter(|f| f.flow_id != "notes").map(|f| f.lines.len()).sum();
+            assert_eq!(body_total, 60);
+        }
     }
 }

@@ -68,6 +68,11 @@ pub struct TypesettingEngineConfig {
     pub footnote_gap_pt: f32,
     /// Extra space between two footnotes, in points.
     pub footnote_para_gap_pt: f32,
+    /// Largest part of the page the footnotes may take (1.0 = no limit
+    /// beyond `footnote_min_body_pt`).
+    pub footnote_max_ratio: f32,
+    /// Height kept for the body text on a page with footnotes, in points.
+    pub footnote_min_body_pt: f32,
     /// The book is bound on the right (Hebrew): the first page is a left-hand
     /// page, so odd pages have their inner margin on the right.
     pub binding_right: bool,
@@ -86,6 +91,8 @@ impl Default for TypesettingEngineConfig {
             masoretic_typography: crate::masoretic::MasoreticTypographyConfig::default(),
             footnote_gap_pt: 6.0,
             footnote_para_gap_pt: 0.0,
+            footnote_max_ratio: 0.40,
+            footnote_min_body_pt: 0.0,
             binding_right: false,
         }
     }
@@ -2153,9 +2160,11 @@ impl TypesettingEngine {
                         footnote_config: FootnotePaginatorConfig {
                             separator_gap_pt: self.config.footnote_gap_pt.max(0.0),
                             para_gap_pt: self.config.footnote_para_gap_pt.max(0.0),
+                            max_height_ratio: self.config.footnote_max_ratio.clamp(0.05, 1.0),
                             ..FootnotePaginatorConfig::default()
                         },
                         footnote_anchors: Self::footnote_anchors(sec),
+                        footnote_min_body_pt: self.config.footnote_min_body_pt.max(0.0),
                     };
                     let col_pages = ContinuousColumnPaginator::paginate_section(
                         &col_inputs,
