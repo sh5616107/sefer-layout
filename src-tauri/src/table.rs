@@ -166,6 +166,21 @@ pub struct RowPlan {
     repeat: Option<(NodeId, Vec<CellPlan>, f32)>,
 }
 
+impl RowPlan {
+    /// The row's own height.
+    pub fn height(&self) -> f32 {
+        self.height
+    }
+}
+
+/// The picture that keeps the place of row `id` at `rect`, as the engine
+/// places it, for `draw` to draw the row there.
+pub fn row_box(id: NodeId, rect: PhysicalRect) -> tok_typeset::geometry::PlacedImageBox {
+    let mut b = crate::pagetpl::picture(format!("{ROW_ASSET}{id}"), rect, (1, 1));
+    b.paragraph_id = Some(id);
+    b
+}
+
 /// The rows of every table, set ahead, by row id.
 pub type Plans = HashMap<NodeId, RowPlan>;
 
@@ -284,206 +299,7 @@ pub fn prepare(doc: &mut DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine
             let width = if span { content_w } else { col_w };
             let style = first.effective_style(&styles);
             let style = ParagraphStyle { first_line_indent_pt: 0.0, indent_start_pt: 0.0, indent_end_pt: 0.0, alignment: TextAlignment::Right, center_last_line: false, ..style };
-            // Each row's cells as paragraphs, with where each starts in the
-            // row's text (in bytes).
-            let mut starts: Vec<Vec<u32>> = Vec::new();
-            let rows: Vec<Vec<ParagraphNode>> = flow.paragraphs[range.clone()]
-                .iter()
-                .map(|row| {
-                    let (mut at, mut byte) = (0, 0);
-                    let mut row_starts = Vec::new();
-                    let ps = cells(&row.text)
-                        .into_iter()
-                        .map(|t| {
-                            let p = cell_par(row, at, t);
-                            row_starts.push(byte as u32);
-                            at += t.chars().count() + 1;
-                            byte += t.len() + CELL.len_utf8();
-                            p
-                        })
-                        .collect();
-                    starts.push(row_starts);
-                    ps
-                })
-                .collect();
-            let n = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
-            let first_id = first.id;
-            let (slots, merges) = grid(&tm.merges, rows.len(), n);
-            let set = tm.widths.clone();
-            let widths: Vec<f32> = if set.len() == n && set.iter().all(|w| *w > 0.0) {
-                let sum: f32 = set.iter().sum();
-                set.iter().map(|w| width * w / sum).collect()
-            } else {
-                // A cell over several columns does not widen any one of them.
-                let alone: Vec<Vec<ParagraphNode>> = rows
-                    .iter()
-                    .enumerate()
-                    .map(|(k, r)| {
-                        r.iter()
-                            .enumerate()
-                            .map(|(c, p)| {
-                                let mut p = p.clone();
-                                if !matches!(slots[k][c], Slot::Free) && !matches!(slots[k][c], Slot::Anchor(m) if merges[m].cols == 1) {
-                                    p.text.clear();
-                                    p.spans.clear();
-                                }
-                                p
-                            })
-                            .collect()
-                    })
-                    .collect();
-                auto_widths(engine, &style, &alone, n, width)
-            };
-            // Where columns `c..c + k` start from the table's left edge (the
-            // first column at the right), and how wide they are together.
-            let span_x = |c: usize, k: usize| -> (f32, f32) { (width - widths[..c + k].iter().sum::<f32>(), widths[c..c + k].iter().sum()) };
-            let last = range.end - 1;
-            // Each column's style: its alignment, and bold in a header.
-            let col_style = |c: usize, bold: bool| {
-                let alignment = match tm.align.get(c).map(String::as_str) {
-                    Some("center") => TextAlignment::Center,
-                    Some("left") => TextAlignment::Left,
-                    _ => TextAlignment::Right,
-                };
-                ParagraphStyle { alignment, font_weight: if bold { tok_core::styles::FONT_WEIGHT_BOLD } else { style.font_weight }, ..style.clone() }
-            };
-            // How high a cell's text is, from the cell's top.
-            let text_h = |lines: &[LineBox]| lines.last().map_or(style.line_height_pt, |l| style.line_height_pt.max(l.baseline_y + style.font_size_pt * 0.3));
-            // Each cell's lines (none for one that a merge covers), and the
-            // height of each row by its cells of one row.
-            let mut set_lines: Vec<Vec<Option<Vec<LineBox>>>> = Vec::new();
-            let mut heights: Vec<f32> = Vec::new();
-            for (k, (row_cells, row_starts)) in rows.iter().zip(&starts).enumerate() {
-                let bold = tm.header && k == 0;
-                let mut tallest = style.line_height_pt;
-                let mut out = Vec::new();
-                for c in 0..n {
-                    let (cols, alone) = match slots[k][c] {
-                        Slot::Free => (1, true),
-                        Slot::Anchor(m) => (merges[m].cols, merges[m].rows == 1),
-                        Slot::Covered(_) => {
-                            out.push(None);
-                            continue;
-                        }
-                    };
-                    let w = span_x(c, cols).1;
-                    let mut lines = row_cells.get(c).map(|p| set_cell(engine, &col_style(c, bold), p, w - 2.0 * PAD_X)).unwrap_or_default();
-                    // Places in the cell as places in the row, for the cursor.
-                    let from = row_starts.get(c).copied().unwrap_or(0);
-                    for g in lines.iter_mut().flat_map(|l| l.glyphs.iter_mut()) {
-                        g.cluster += from;
-                    }
-                    if alone {
-                        tallest = tallest.max(text_h(&lines));
-                    }
-                    out.push(Some(lines));
-                }
-                heights.push((tallest + 2.0 * PAD_Y).ceil());
-                set_lines.push(out);
-            }
-            // A cell over several rows: the last of them grows when the cell
-            // needs more room than they have.
-            let mut tall: Vec<&Merge> = merges.iter().filter(|m| m.rows > 1).collect();
-            tall.sort_by_key(|m| m.row + m.rows);
-            for m in tall {
-                let need = (text_h(set_lines[m.row][m.col].as_deref().unwrap_or(&[])) + 2.0 * PAD_Y).ceil();
-                let have: f32 = heights[m.row..m.row + m.rows].iter().sum();
-                if need > have {
-                    heights[m.row + m.rows - 1] += need - have;
-                }
-            }
-            // The lines of a cell over several rows that fall in row `j`,
-            // from that row's top.
-            let part = |m: &Merge, lines: &[LineBox], j: usize| -> Vec<LineBox> {
-                let off = |r: usize| heights[m.row..r].iter().sum::<f32>();
-                lines
-                    .iter()
-                    .filter(|l| {
-                        // The first row the line ends inside.
-                        let bottom = PAD_Y + l.baseline_y + style.font_size_pt * 0.3;
-                        (m.row..m.row + m.rows).find(|&r| bottom <= off(r + 1) + 0.01).unwrap_or(m.row + m.rows - 1) == j
-                    })
-                    .map(|l| {
-                        let mut l = l.clone();
-                        l.baseline_y -= off(j);
-                        l
-                    })
-                    .collect()
-            };
-            let ids: Vec<NodeId> = flow.paragraphs[range.clone()].iter().map(|p| p.id).collect();
-            let mut header_plan: Option<(NodeId, Vec<CellPlan>, f32)> = None;
-            for (k, i) in range.clone().enumerate() {
-                let bold = tm.header && k == 0;
-                // Right to left: the first cell at the right.
-                let mut cells_out = Vec::new();
-                for c in 0..n {
-                    match slots[k][c] {
-                        Slot::Free => {
-                            let (x, w) = span_x(c, 1);
-                            cells_out.push(CellPlan { x, w, lines: set_lines[k][c].take().unwrap_or_default(), owner: None });
-                        }
-                        // A merged cell, in its first column.
-                        Slot::Anchor(m) | Slot::Covered(m) if merges[m].col == c => {
-                            let m = &merges[m];
-                            let (x, w) = span_x(c, m.cols);
-                            let all = set_lines[m.row][c].as_deref().unwrap_or(&[]);
-                            let lines = if m.rows == 1 { all.to_vec() } else { part(m, all, k) };
-                            cells_out.push(CellPlan { x, w, lines, owner: (k != m.row).then(|| ids[m.row]) });
-                        }
-                        _ => {}
-                    }
-                }
-                let gaps: Vec<(f32, f32)> = merges
-                    .iter()
-                    .filter(|m| m.row <= k && k + 1 < m.row + m.rows)
-                    .map(|m| {
-                        let (x, w) = span_x(m.col, m.cols);
-                        (x, x + w)
-                    })
-                    .collect();
-                let height = heights[k];
-                let p = &mut flow.paragraphs[i];
-                if bold {
-                    header_plan = Some((p.id, cells_out.clone(), height));
-                }
-                let repeat = if k > 0 && tm.header && heads.contains(&p.id) { header_plan.clone() } else { None };
-                let total = height + repeat.as_ref().map_or(0.0, |r| r.2);
-                // A row that a merged cell goes on from stays on the page of
-                // the row below it.
-                if !gaps.is_empty() {
-                    p.style_id = KEEP.into();
-                    keep = true;
-                }
-                plans.insert(p.id, RowPlan { cells: cells_out, width, height, table: first_id, first: k == 0, header: tm.header, rules: tm.rules.clone(), gaps, repeat });
-                // The footnotes referred to in its cells stay anchored to the
-                // row, so the engine sets them on the row's page.
-                let refs: Vec<TextSpan> = p
-                    .spans
-                    .iter()
-                    .filter(|s| s.format.character_style_id.as_deref().is_some_and(|c| c.starts_with("fn:")))
-                    .map(|s| TextSpan::new(0, 0, s.format.clone()))
-                    .collect();
-                p.text.clear();
-                p.spans = refs;
-                p.image = Some(ImageAttachment {
-                    asset_path: format!("{ROW_ASSET}{}", p.id),
-                    width_pt: width,
-                    height_pt: total,
-                    intrinsic_width_px: 1,
-                    intrinsic_height_px: 1,
-                    alignment: TextAlignment::Center,
-                    caption: None,
-                    page_fill: Default::default(),
-                    stretch: false,
-                });
-                p.style_patches.push(StylePatch {
-                    column_span: span.then_some(tok_core::styles::ColumnSpanMode::SpanAllColumns),
-                    space_before_pt: Some(if k == 0 { AROUND } else { 0.0 }),
-                    space_after_pt: Some(if i == last { AROUND } else { 0.0 }),
-                    first_line_indent_pt: Some(0.0),
-                    ..Default::default()
-                });
-            }
+            keep |= plan_table(&mut flow.paragraphs[range], &tm, width, span, &style, engine, heads, &mut plans);
         }
     }
     if keep {
@@ -493,6 +309,219 @@ pub fn prepare(doc: &mut DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine
         doc.paragraph_styles.push(st);
     }
     plans
+}
+
+/// Sets the rows `paras` of one table (settings `tm`) ahead at `width`, in
+/// `style`, into `plans`; each row is left an empty paragraph holding a
+/// picture of its height, set across the columns when `span`. Whether a
+/// row is kept with the next one (a merged cell goes on into it).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_table(paras: &mut [ParagraphNode], tm: &TableMeta, width: f32, span: bool, style: &ParagraphStyle, engine: &TypesettingEngine, heads: &HashSet<NodeId>, plans: &mut Plans) -> bool {
+    let style = style.clone();
+    let mut keep = false;
+    let first = &paras[0];
+    // Each row's cells as paragraphs, with where each starts in the
+    // row's text (in bytes).
+    let mut starts: Vec<Vec<u32>> = Vec::new();
+    let rows: Vec<Vec<ParagraphNode>> = paras
+        .iter()
+        .map(|row| {
+            let (mut at, mut byte) = (0, 0);
+            let mut row_starts = Vec::new();
+            let ps = cells(&row.text)
+                .into_iter()
+                .map(|t| {
+                    let p = cell_par(row, at, t);
+                    row_starts.push(byte as u32);
+                    at += t.chars().count() + 1;
+                    byte += t.len() + CELL.len_utf8();
+                    p
+                })
+                .collect();
+            starts.push(row_starts);
+            ps
+        })
+        .collect();
+    let n = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
+    let first_id = first.id;
+    let (slots, merges) = grid(&tm.merges, rows.len(), n);
+    let set = tm.widths.clone();
+    let widths: Vec<f32> = if set.len() == n && set.iter().all(|w| *w > 0.0) {
+        let sum: f32 = set.iter().sum();
+        set.iter().map(|w| width * w / sum).collect()
+    } else {
+        // A cell over several columns does not widen any one of them.
+        let alone: Vec<Vec<ParagraphNode>> = rows
+            .iter()
+            .enumerate()
+            .map(|(k, r)| {
+                r.iter()
+                    .enumerate()
+                    .map(|(c, p)| {
+                        let mut p = p.clone();
+                        if !matches!(slots[k][c], Slot::Free) && !matches!(slots[k][c], Slot::Anchor(m) if merges[m].cols == 1) {
+                            p.text.clear();
+                            p.spans.clear();
+                        }
+                        p
+                    })
+                    .collect()
+            })
+            .collect();
+        auto_widths(engine, &style, &alone, n, width)
+    };
+    // Where columns `c..c + k` start from the table's left edge (the
+    // first column at the right), and how wide they are together.
+    let span_x = |c: usize, k: usize| -> (f32, f32) { (width - widths[..c + k].iter().sum::<f32>(), widths[c..c + k].iter().sum()) };
+    let last = paras.len() - 1;
+    // Each column's style: its alignment, and bold in a header.
+    let col_style = |c: usize, bold: bool| {
+        let alignment = match tm.align.get(c).map(String::as_str) {
+            Some("center") => TextAlignment::Center,
+            Some("left") => TextAlignment::Left,
+            _ => TextAlignment::Right,
+        };
+        ParagraphStyle { alignment, font_weight: if bold { tok_core::styles::FONT_WEIGHT_BOLD } else { style.font_weight }, ..style.clone() }
+    };
+    // How high a cell's text is, from the cell's top.
+    let text_h = |lines: &[LineBox]| lines.last().map_or(style.line_height_pt, |l| style.line_height_pt.max(l.baseline_y + style.font_size_pt * 0.3));
+    // Each cell's lines (none for one that a merge covers), and the
+    // height of each row by its cells of one row.
+    let mut set_lines: Vec<Vec<Option<Vec<LineBox>>>> = Vec::new();
+    let mut heights: Vec<f32> = Vec::new();
+    for (k, (row_cells, row_starts)) in rows.iter().zip(&starts).enumerate() {
+        let bold = tm.header && k == 0;
+        let mut tallest = style.line_height_pt;
+        let mut out = Vec::new();
+        for c in 0..n {
+            let (cols, alone) = match slots[k][c] {
+                Slot::Free => (1, true),
+                Slot::Anchor(m) => (merges[m].cols, merges[m].rows == 1),
+                Slot::Covered(_) => {
+                    out.push(None);
+                    continue;
+                }
+            };
+            let w = span_x(c, cols).1;
+            let mut lines = row_cells.get(c).map(|p| set_cell(engine, &col_style(c, bold), p, w - 2.0 * PAD_X)).unwrap_or_default();
+            // Places in the cell as places in the row, for the cursor.
+            let from = row_starts.get(c).copied().unwrap_or(0);
+            for g in lines.iter_mut().flat_map(|l| l.glyphs.iter_mut()) {
+                g.cluster += from;
+            }
+            if alone {
+                tallest = tallest.max(text_h(&lines));
+            }
+            out.push(Some(lines));
+        }
+        heights.push((tallest + 2.0 * PAD_Y).ceil());
+        set_lines.push(out);
+    }
+    // A cell over several rows: the last of them grows when the cell
+    // needs more room than they have.
+    let mut tall: Vec<&Merge> = merges.iter().filter(|m| m.rows > 1).collect();
+    tall.sort_by_key(|m| m.row + m.rows);
+    for m in tall {
+        let need = (text_h(set_lines[m.row][m.col].as_deref().unwrap_or(&[])) + 2.0 * PAD_Y).ceil();
+        let have: f32 = heights[m.row..m.row + m.rows].iter().sum();
+        if need > have {
+            heights[m.row + m.rows - 1] += need - have;
+        }
+    }
+    // The lines of a cell over several rows that fall in row `j`,
+    // from that row's top.
+    let part = |m: &Merge, lines: &[LineBox], j: usize| -> Vec<LineBox> {
+        let off = |r: usize| heights[m.row..r].iter().sum::<f32>();
+        lines
+            .iter()
+            .filter(|l| {
+                // The first row the line ends inside.
+                let bottom = PAD_Y + l.baseline_y + style.font_size_pt * 0.3;
+                (m.row..m.row + m.rows).find(|&r| bottom <= off(r + 1) + 0.01).unwrap_or(m.row + m.rows - 1) == j
+            })
+            .map(|l| {
+                let mut l = l.clone();
+                l.baseline_y -= off(j);
+                l
+            })
+            .collect()
+    };
+    let ids: Vec<NodeId> = paras.iter().map(|p| p.id).collect();
+    let mut header_plan: Option<(NodeId, Vec<CellPlan>, f32)> = None;
+    for (k, i) in (0..paras.len()).enumerate() {
+        let bold = tm.header && k == 0;
+        // Right to left: the first cell at the right.
+        let mut cells_out = Vec::new();
+        for c in 0..n {
+            match slots[k][c] {
+                Slot::Free => {
+                    let (x, w) = span_x(c, 1);
+                    cells_out.push(CellPlan { x, w, lines: set_lines[k][c].take().unwrap_or_default(), owner: None });
+                }
+                // A merged cell, in its first column.
+                Slot::Anchor(m) | Slot::Covered(m) if merges[m].col == c => {
+                    let m = &merges[m];
+                    let (x, w) = span_x(c, m.cols);
+                    let all = set_lines[m.row][c].as_deref().unwrap_or(&[]);
+                    let lines = if m.rows == 1 { all.to_vec() } else { part(m, all, k) };
+                    cells_out.push(CellPlan { x, w, lines, owner: (k != m.row).then(|| ids[m.row]) });
+                }
+                _ => {}
+            }
+        }
+        let gaps: Vec<(f32, f32)> = merges
+            .iter()
+            .filter(|m| m.row <= k && k + 1 < m.row + m.rows)
+            .map(|m| {
+                let (x, w) = span_x(m.col, m.cols);
+                (x, x + w)
+            })
+            .collect();
+        let height = heights[k];
+        let p = &mut paras[i];
+        if bold {
+            header_plan = Some((p.id, cells_out.clone(), height));
+        }
+        let repeat = if k > 0 && tm.header && heads.contains(&p.id) { header_plan.clone() } else { None };
+        let total = height + repeat.as_ref().map_or(0.0, |r| r.2);
+        // A row that a merged cell goes on from stays on the page of
+        // the row below it.
+        if !gaps.is_empty() {
+            p.style_id = KEEP.into();
+            keep = true;
+        }
+        plans.insert(p.id, RowPlan { cells: cells_out, width, height, table: first_id, first: k == 0, header: tm.header, rules: tm.rules.clone(), gaps, repeat });
+        // The footnotes referred to in its cells stay anchored to the
+        // row, so the engine sets them on the row's page.
+        let refs: Vec<TextSpan> = p
+            .spans
+            .iter()
+            .filter(|s| s.format.character_style_id.as_deref().is_some_and(|c| c.starts_with("fn:")))
+            .map(|s| TextSpan::new(0, 0, s.format.clone()))
+            .collect();
+        p.text.clear();
+        p.spans = refs;
+        p.image = Some(ImageAttachment {
+            asset_path: format!("{ROW_ASSET}{}", p.id),
+            width_pt: width,
+            height_pt: total,
+            intrinsic_width_px: 1,
+            intrinsic_height_px: 1,
+            alignment: TextAlignment::Center,
+            caption: None,
+            page_fill: Default::default(),
+            stretch: false,
+            parts_pt: Vec::new(),
+        });
+        p.style_patches.push(StylePatch {
+            column_span: span.then_some(tok_core::styles::ColumnSpanMode::SpanAllColumns),
+            space_before_pt: Some(if k == 0 { AROUND } else { 0.0 }),
+            space_after_pt: Some(if i == last { AROUND } else { 0.0 }),
+            first_line_indent_pt: Some(0.0),
+            ..Default::default()
+        });
+    }
+    keep
 }
 
 /// Whether a picture keeps the place of a row of a table (not one to fit).

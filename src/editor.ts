@@ -5,6 +5,7 @@ import { openStyleDesign } from "./design";
 import { dedicationForm, offerTemplates } from "./dedication";
 import { libSlot, type LibImg } from "./library";
 import { tip } from "./help";
+import { notes } from "./notes";
 
 /** Text of the book in editable blocks. Each paragraph is its own editable
  * block so a structural change is always an explicit command to the engine. */
@@ -660,7 +661,7 @@ function backForm(partId: string): HTMLElement {
 
 /** Pictures already fetched from the book, as data URLs, by asset path. */
 const imageUrls = new Map<string, Promise<string>>();
-function imageUrl(path: string): Promise<string> {
+export function imageUrl(path: string): Promise<string> {
   let p = imageUrls.get(path);
   if (!p) {
     p = call<string>("image_data", { path });
@@ -1315,6 +1316,9 @@ export class Editor {
    * (or at the end of the part). */
   async insertImage(file?: string) {
     if (S.st?.readonly) return void toast("הספר פתוח לקריאה בלבד", { error: true });
+    // The cursor in a footnote: the picture goes under its text.
+    const note = notes.current();
+    if (note) return void notes.addImage(note, file);
     const part = S.st?.parts.find((p) => p.id === this.partId);
     if (!part || ["cover", "toc", "copyright"].includes(part.kind)) return void toast("בחר חלק עם טקסט כדי להוסיף בו תמונה");
     if (part.page) return void toast("בדף מוכן אין מקום לתמונה. עבור לטקסט חופשי כדי להוסיף תמונה.");
@@ -1723,6 +1727,8 @@ export class Editor {
    * empty), three rows of three cells, with a paragraph after it to go on. */
   async insertTable() {
     if (this.readonlyNote()) return;
+    const note = notes.current();
+    if (note) return void notes.addTable(note);
     const part = S.st?.parts.find((p) => p.id === this.partId);
     if (!part || ["cover", "toc", "copyright", "blank"].includes(part.kind) || part.page) return void toast("בחר חלק עם טקסט (למשל גוף הספר) כדי להוסיף בו טבלה");
     await this.flushAll();

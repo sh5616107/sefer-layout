@@ -504,16 +504,21 @@ impl TypesettingEngine {
             }
         }
         if let Some(ref img) = paragraph.image {
-            let h = img.height_pt.max(1.0);
-            lines.push(LineBox {
-                line_index: lines.len(),
-                paragraph_id: Some(paragraph.id),
-                baseline_y: h,
-                height: h,
-                width: img.width_pt.min(max_width_pt).max(1.0),
-                is_rtl,
-                ..Default::default()
-            });
+            // A picture in parts takes a line for each part.
+            let one = [img.height_pt];
+            let parts: &[f32] = if img.parts_pt.is_empty() { &one } else { &img.parts_pt };
+            for h in parts {
+                let h = h.max(1.0);
+                lines.push(LineBox {
+                    line_index: lines.len(),
+                    paragraph_id: Some(paragraph.id),
+                    baseline_y: h,
+                    height: h,
+                    width: img.width_pt.min(max_width_pt).max(1.0),
+                    is_rtl,
+                    ..Default::default()
+                });
+            }
             modified = true;
         }
         if let Some(ref orn) = paragraph.ornament {

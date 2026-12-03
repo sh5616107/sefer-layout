@@ -1867,6 +1867,22 @@ impl ContinuousColumnPaginator {
             if body.end == cursor && plan.lines.is_empty() {
                 plan = plan_for(body.end, area.height);
             }
+            // Still none: a footnote line taller than the page (a picture
+            // too large). It goes on alone, past the page's foot, rather
+            // than never.
+            if body.end == cursor && plan.lines.is_empty() {
+                if let Some(&(cur, _)) = open.first() {
+                    plan.open_take = vec![0; open.len()];
+                    plan.open_take[0] = 1;
+                    plan.lines = vec![footnote_lines[cur].clone()];
+                } else if next_note < notes.len() {
+                    plan.eligible = plan.eligible.max(1);
+                    plan.new_take = vec![0; plan.eligible];
+                    plan.new_take[0] = 1;
+                    plan.lines = vec![footnote_lines[notes[next_note].0].clone()];
+                }
+                plan.height = plan.lines.iter().map(|l| l.height).sum();
+            }
             let mut page_diags = body.diags;
             // Footnotes referenced on this page that could not start on it.
             let started = plan.new_take.iter().filter(|t| **t > 0).count();
@@ -2244,6 +2260,23 @@ mod tests {
         let rule = pages[0].column_rules[0];
         assert!(rule.1 >= pages[0].frames[1].rect.y - 0.1);
         assert!(rule.3 <= pages[0].frames[3].rect.y + 0.1);
+    }
+
+    #[test]
+    fn a_footnote_line_taller_than_the_page_still_comes_out() {
+        // A footnote's picture higher than the whole page: it is set on a
+        // page of its own, past the page's foot, instead of never.
+        let area = PhysicalRect::new(40.0, 40.0, 300.0, 200.0);
+        let anchor = make_para(0, 3, 10.0);
+        let anchor_pid = anchor.paragraph_id.unwrap();
+        let fn_pid = NodeId::new();
+        let fn_lines = vec![make_line(0, fn_pid, 10.0, "הערה"), make_line(1, fn_pid, 500.0, ""), make_line(2, fn_pid, 10.0, "")];
+        let mut cfg = ColumnFlowConfig { column_count: 1, ..Default::default() };
+        cfg.footnote_anchors.insert(fn_pid, (anchor_pid, 0));
+        let pages = ContinuousColumnPaginator::paginate_section(&[anchor], &fn_lines, &cfg, |_| area);
+        assert!(pages.len() <= 6, "{} pages", pages.len());
+        let total_notes: usize = pages.iter().flat_map(|p| &p.frames).filter(|f| f.flow_id == "notes").map(|f| f.lines.len()).sum();
+        assert_eq!(total_notes, 3, "every line of the footnote is set");
     }
 
     #[test]

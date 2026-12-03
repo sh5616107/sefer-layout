@@ -1362,6 +1362,22 @@ pub fn remove_text_style(id: String, app: AppHandle, st: State<'_, AppState>) ->
 
 /// Puts a picture (PNG or JPEG) from a file into a part, as a paragraph of
 /// its own after `after` (or at the end of the part). Returns its id.
+/// A picture file for the book: its name in the book (from its bytes, so
+/// the same picture is stored once), its bytes and its size in pixels.
+fn read_picture(path: &str) -> Res<(String, Vec<u8>, u32, u32)> {
+    let bytes = std::fs::read(path).map_err(|e| format!("לא ניתן לקרוא את הקובץ ({e})"))?;
+    // The PDF has to read it too: refuse now what it could not.
+    let dec = tok_pdf::decode_image(&bytes)
+        .map_err(|_| "אפשר להוסיף רק תמונות PNG או JPEG רגילות. שמור את התמונה מחדש כ-PNG או JPEG ונסה שוב.".to_string())?;
+    let ext = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { "png" } else { "jpg" };
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for c in &bytes {
+        hash ^= u64::from(*c);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    Ok((format!("images/{hash:016x}.{ext}"), bytes, dec.width, dec.height))
+}
+
 #[tauri::command]
 pub fn insert_image(
     part_id: String,
@@ -1371,19 +1387,7 @@ pub fn insert_image(
     app: AppHandle,
     st: State<'_, AppState>,
 ) -> Res<String> {
-    let bytes = std::fs::read(&path).map_err(|e| format!("לא ניתן לקרוא את הקובץ ({e})"))?;
-    // The PDF has to read it too: refuse now what it could not.
-    let dec = tok_pdf::decode_image(&bytes)
-        .map_err(|_| "אפשר להוסיף רק תמונות PNG או JPEG רגילות. שמור את התמונה מחדש כ-PNG או JPEG ונסה שוב.".to_string())?;
-    let (w_px, h_px) = (dec.width, dec.height);
-    let ext = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { "png" } else { "jpg" };
-    // The name comes from the bytes, so the same picture is stored once.
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for c in &bytes {
-        hash ^= u64::from(*c);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    let asset = format!("images/{hash:016x}.{ext}");
+    let (asset, bytes, w_px, h_px) = read_picture(&path)?;
     let id = with_book(&st, |b| {
         if b.readonly {
             return Err("הספר פתוח לקריאה בלבד.".into());
@@ -1423,6 +1427,7 @@ pub fn insert_image(
                 caption: None,
                 page_fill: Default::default(),
                 stretch: false,
+                parts_pt: Vec::new(),
             };
             size_image(&mut img, 1.0, cw);
             let node = ParagraphNode::new(next_index(prev.as_ref(), next.as_ref()), "body", "").with_image(img);
@@ -2766,12 +2771,69 @@ pub struct FootnoteInfo {
     spans: Vec<SpanIo>,
     /// Paragraph holding the reference.
     par_id: String,
+    /// The note's picture, under its text.
+    image: Option<NoteImageIo>,
+    /// The note's table, under its text (and its picture).
+    table: Option<NoteTableIo>,
+}
+
+#[derive(Serialize)]
+pub struct NoteImageIo {
+    asset: String,
+    /// Its width as a part of the text block's.
+    frac: f32,
+    /// "right" | "center" | "left".
+    align: String,
+}
+
+/// A row of a table in a note: its cells' text side by side with
+/// `table::CELL` between them.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct NoteRowIo {
+    text: String,
+    #[serde(default)]
+    spans: Vec<SpanIo>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct NoteTableIo {
+    rows: Vec<NoteRowIo>,
+    #[serde(default)]
+    table: crate::table::TableMeta,
+}
+
+/// What a note holds besides its text, for the notes panel.
+fn note_extras(n: &ParagraphNode, meta: &crate::meta::UiMeta, cw: f32) -> (Option<NoteImageIo>, Option<NoteTableIo>) {
+    let image = n.image.as_ref().map(|i| NoteImageIo {
+        asset: i.asset_path.clone(),
+        frac: (i.width_pt / cw.max(1.0)).clamp(0.05, 1.0),
+        align: match i.alignment {
+            tok_core::styles::TextAlignment::Center => "center",
+            tok_core::styles::TextAlignment::Left => "left",
+            _ => "right",
+        }
+        .into(),
+    });
+    let table = meta.note_tables.get(&n.id.to_string()).filter(|t| !t.rows.is_empty()).map(|t| NoteTableIo {
+        rows: t
+            .rows
+            .iter()
+            .map(|r| {
+                let mut p = ParagraphNode::new(n.index.clone(), "", &r.text);
+                p.spans = r.spans.clone();
+                NoteRowIo { text: r.text.clone(), spans: spans_out(&p) }
+            })
+            .collect(),
+        table: t.table.clone(),
+    });
+    (image, table)
 }
 
 /// The footnotes of a part in the order of their references in the text.
 #[tauri::command]
 pub fn part_footnotes(part_id: String, st: State<'_, AppState>) -> Res<Vec<FootnoteInfo>> {
     with_book(&st, |b| {
+        let cw = content_width(b);
         let Some(sec) = b.root.sections.iter().find(|s| s.id.to_string() == part_id) else {
             return Ok(vec![]);
         };
@@ -2788,7 +2850,8 @@ pub fn part_footnotes(part_id: String, st: State<'_, AppState>) -> Res<Vec<Footn
                     let Some(id) = sp.format.character_style_id.as_deref().and_then(|c| c.strip_prefix("fn:")) else { continue };
                     if let Some(n) = notes.iter().find(|n| n.id.to_string() == id) {
                         if !out.iter().any(|o: &FootnoteInfo| o.id == id) {
-                            out.push(FootnoteInfo { id: id.to_string(), text: n.text.clone(), spans: spans_out(n), par_id: p.id.to_string() });
+                            let (image, table) = note_extras(n, &b.meta, cw);
+                            out.push(FootnoteInfo { id: id.to_string(), text: n.text.clone(), spans: spans_out(n), par_id: p.id.to_string(), image, table });
                         }
                     }
                 }
@@ -2859,6 +2922,94 @@ pub fn set_footnote(
     })?;
     schedule(&app, &st.0);
     Ok(())
+}
+
+/// Puts a picture under a footnote's text (from the file at `path`), in
+/// place of the one it had, or takes it away (`path` None).
+#[tauri::command]
+pub fn set_note_image(part_id: String, id: String, path: Option<String>, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    let pic = path.as_deref().map(read_picture).transpose()?;
+    with_book(&st, |b| {
+        if b.readonly {
+            return Err("הספר פתוח לקריאה בלבד.".into());
+        }
+        let cw = content_width(b);
+        let label = if pic.is_some() { "תמונה בהערה" } else { "הסרת תמונה מהערה" };
+        let img = pic.map(|(asset, bytes, w_px, h_px)| {
+            b.pkg.add_image_asset(&asset, bytes);
+            let mut img = tok_core::model::ImageAttachment {
+                asset_path: asset,
+                width_pt: 0.0,
+                height_pt: 0.0,
+                intrinsic_width_px: w_px,
+                intrinsic_height_px: h_px,
+                alignment: tok_core::styles::TextAlignment::Right,
+                caption: None,
+                page_fill: Default::default(),
+                stretch: false,
+                parts_pt: Vec::new(),
+            };
+            size_image(&mut img, NOTE_PICTURE_FRAC, cw);
+            img
+        });
+        b.edit(label, |root, _| {
+            let note = footnote_mut(root, &part_id, &id).ok_or("אין הערה כזו")?;
+            note.image = img;
+            Ok::<_, String>(())
+        })
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+/// The width of a picture put in a footnote, as a part of the text block's.
+const NOTE_PICTURE_FRAC: f32 = 0.4;
+
+/// Sets the table under a footnote's text (`rows` None: takes it away).
+#[tauri::command]
+pub fn set_note_table(part_id: String, id: String, rows: Option<Vec<NoteRowIo>>, table: Option<crate::table::TableMeta>, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        if b.readonly {
+            return Err("הספר פתוח לקריאה בלבד.".into());
+        }
+        let label = if rows.is_some() { "טבלה בהערה" } else { "מחיקת טבלה מהערה" };
+        b.edit(label, |root, meta| {
+            footnote_mut(root, &part_id, &id).ok_or("אין הערה כזו")?;
+            match rows {
+                Some(rows) if !rows.is_empty() => {
+                    let rows = rows
+                        .into_iter()
+                        .map(|r| {
+                            let text = HebrewNormalizer::normalize(&r.text);
+                            let n = text.chars().count();
+                            let spans = tok_core::spans::normalize_spans(spans_in(&r.spans).into_iter().filter(|s| s.end <= n).collect(), n);
+                            crate::notebox::NoteRow { text, spans }
+                        })
+                        .collect();
+                    let table = table.unwrap_or_else(|| meta.note_tables.get(&id).map(|t| t.table.clone()).unwrap_or_default());
+                    meta.note_tables.insert(id.clone(), crate::notebox::NoteTable { rows, table });
+                }
+                _ => {
+                    meta.note_tables.remove(&id);
+                }
+            }
+            Ok::<_, String>(())
+        })
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+/// The footnote `id` of part `part_id`.
+fn footnote_mut<'a>(root: &'a mut DocumentRoot, part_id: &str, id: &str) -> Option<&'a mut ParagraphNode> {
+    root.sections
+        .iter_mut()
+        .find(|s| s.id.to_string() == part_id)?
+        .flows
+        .iter_mut()
+        .filter(|f| f.flow_type == tok_core::model::FlowType::Footnote)
+        .flat_map(|f| f.paragraphs.iter_mut())
+        .find(|p| p.id.to_string() == id)
 }
 
 // ------------------------------------------------------------ local fitting
@@ -3240,6 +3391,7 @@ mod page_image_tests {
             caption: None,
             page_fill: fill,
             stretch,
+            parts_pt: Vec::new(),
         };
         let style = flow.paragraphs[0].style_id.clone();
         flow.paragraphs.insert(1, ParagraphNode::new(idx, style, "").with_image(img));
@@ -3809,6 +3961,77 @@ mod library_page_tests {
         p.spans.push(tok_core::spans::TextSpan::new(at, at + 1, tok_core::styles::CharacterFormat { character_style_id: Some(format!("fn:{id}")), ..Default::default() }));
         b.sync_meta();
         b
+    }
+
+    /// The id of the note of `book_with_note`.
+    fn note_id(b: &Book) -> String {
+        b.root.sections.iter().flat_map(|s| s.flows.iter()).find(|f| f.flow_type == tok_core::model::FlowType::Footnote).unwrap().paragraphs[0].id.to_string()
+    }
+
+    /// A footnote's picture is set under its text, inside the notes.
+    #[test]
+    fn a_picture_in_a_footnote() {
+        let mut b = book_with_note("שורה ראשונה של הספר עם הערה");
+        let id = note_id(&b);
+        for f in b.root.sections.iter_mut().flat_map(|s| s.flows.iter_mut()) {
+            for p in f.paragraphs.iter_mut().filter(|p| p.id.to_string() == id) {
+                p.image = Some(tok_core::model::ImageAttachment {
+                    asset_path: "images/n.png".into(),
+                    width_pt: 80.0,
+                    height_pt: 40.0,
+                    intrinsic_width_px: 800,
+                    intrinsic_height_px: 400,
+                    alignment: tok_core::styles::TextAlignment::Right,
+                    caption: None,
+                    page_fill: Default::default(),
+                    stretch: false,
+                    parts_pt: Vec::new(),
+                });
+            }
+        }
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let page = lay.pages.iter().find(|p| p.images.iter().any(|i| i.asset_path == "images/n.png")).expect("the note's picture is placed");
+        let notes = page.frames.iter().find(|f| f.flow_id == "notes").expect("the notes on its page");
+        let im = page.images.iter().find(|i| i.asset_path == "images/n.png").unwrap().rect;
+        let text_bottom = notes.lines.iter().filter(|l| !l.glyphs.is_empty()).map(|l| notes.rect.y + l.baseline_y).fold(0.0, f32::max);
+        println!("notes {:?} picture {:?} text bottom {text_bottom}", notes.rect, im);
+        assert!(im.y >= text_bottom, "under the note's text");
+        assert!(im.y + im.height <= notes.rect.y + notes.rect.height + 0.5, "inside the notes");
+        assert!((im.width - 80.0).abs() < 0.5 && (im.x + im.width - (notes.rect.x + notes.rect.width)).abs() < 0.5, "at the right");
+        let body_bottom = page.frames.iter().filter(|f| f.flow_id != "notes" && f.flow_id != "header").flat_map(|f| f.lines.iter().map(move |l| f.rect.y + l.baseline_y)).fold(0.0, f32::max);
+        assert!(body_bottom < notes.rect.y, "the text stays above the notes");
+    }
+
+    /// A footnote's table is drawn under its text, row by row, in the notes;
+    /// a table taller than the room for notes still comes out.
+    #[test]
+    fn a_table_in_a_footnote() {
+        for rows in [2usize, 60] {
+            let mut b = book_with_note("שורה ראשונה של הספר עם הערה");
+            let id = note_id(&b);
+            let t = crate::notebox::NoteTable {
+                rows: (0..rows).map(|k| crate::notebox::NoteRow { text: format!("שורה {k}\tתא שני"), spans: vec![] }).collect(),
+                table: Default::default(),
+            };
+            b.meta.note_tables.insert(id, t);
+            b.sync_meta();
+            let lay = b.relayout_now();
+            let cells: Vec<(usize, String, f32)> = lay
+                .pages
+                .iter()
+                .flat_map(|p| p.frames.iter().filter(|f| f.flow_id == "table").flat_map(move |f| f.lines.iter().map(move |l| (p.page_index, l.text.clone(), f.rect.y))))
+                .collect();
+            assert_eq!(cells.len(), rows * 2, "every cell is drawn: {cells:?}");
+            if rows == 2 {
+                let page = lay.pages.iter().find(|p| p.frames.iter().any(|f| f.flow_id == "table")).unwrap();
+                let notes = page.frames.iter().find(|f| f.flow_id == "notes").expect("the notes on the table's page");
+                for (_, t, y) in &cells {
+                    assert!(*y >= notes.rect.y && *y <= notes.rect.y + notes.rect.height, "{t} inside the notes {:?}", notes.rect);
+                }
+                assert!(page.ornaments.iter().any(|o| o.asset_path.as_deref().is_some_and(|a| a.starts_with(crate::table::RULES_ASSET))), "with its rules");
+            }
+        }
     }
 
     /// A heading broken by Shift+Enter is two lines in the book, one heading.

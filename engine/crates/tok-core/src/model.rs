@@ -63,6 +63,11 @@ pub struct ImageAttachment {
     /// With `page_fill`: stretched to the exact area, not kept in proportion.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stretch: bool,
+    /// A picture that may break between pages: the heights of its parts,
+    /// top to bottom, each set on a line of its own. Empty: one line, the
+    /// picture's height.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts_pt: Vec<f32>,
 }
 
 /// Where a picture on a page of its own goes.

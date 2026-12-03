@@ -301,6 +301,10 @@ pub struct UiMeta {
     /// settings starts a table of its own (see `table`).
     #[serde(default)]
     pub tables: HashMap<String, crate::table::TableMeta>,
+    /// The table in each footnote that has one, by the note's id (see
+    /// `notebox`).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub note_tables: HashMap<String, crate::notebox::NoteTable>,
     /// Section ends (by the paragraph that closes the section) whose end
     /// ornament is left out: it would stand alone on a page of its own.
     pub end_orn_skip: Vec<String>,
@@ -396,6 +400,7 @@ impl Default for UiMeta {
             par_numbered: Vec::new(),
             page_fill: Vec::new(),
             tables: HashMap::new(),
+            note_tables: HashMap::new(),
             end_orn_skip: Vec::new(),
             chapter_orn: None,
             chapter_orn_pos: "before".into(),
