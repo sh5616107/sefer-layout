@@ -103,6 +103,9 @@ pub struct Design {
     pub note_gap: f32,
     /// Extra space between two footnotes, in points (0 = none).
     pub note_space: f32,
+    /// Largest part of the page the footnotes may take, in percent: "40"
+    /// .. "70", or "none" (no limit; the page keeps four lines of text).
+    pub note_max: String,
     /// The number at the start of each footnote: same size as the note text,
     /// bold, with a dot right after it ("א."), instead of a small raised number.
     pub note_marker_inline: bool,
@@ -443,6 +446,11 @@ impl Design {
 
     /// Height of the band the notes' separator takes beyond a plain rule, in
     /// points: the room its middle and its ends need.
+    /// The part of the page the footnotes may take (1.0 = no limit).
+    pub fn note_max_ratio(&self) -> f32 {
+        self.note_max.parse::<f32>().map_or(1.0, |v| (v / 100.0).clamp(0.2, 1.0))
+    }
+
     pub fn note_sep_band(&self) -> f32 {
         let w = self.note_sep_weight.clamp(0.1, 4.0);
         let mut h: f32 = match self.note_sep_line.as_str() {
@@ -520,6 +528,7 @@ impl Design {
             note_allow_split: true,
             note_gap: 6.0,
             note_space: 0.0,
+            note_max: "none".into(),
             note_marker_inline: true,
             paren_size: 0.0,
             bracket_size: 0.0,

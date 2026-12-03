@@ -154,6 +154,7 @@ const TIP = {
   noteInline: "בתחתית העמוד, לפני ההערה: מספר בגודל הטקסט, מודגש ועם נקודה (א.), במקום מספר קטן ומורם.",
   noteSep: "הקו שמפריד בין הטקסט להערות בתחתית העמוד. בוחרים צורה מוכנה, וב״התאמה אישית״ קובעים כל פרט: סוג הקו, מיקום, אורך, ומה באמצע ובקצוות.",
   noteSplit: "הערה ארוכה שלא נכנסת כולה בעמוד יכולה להמשיך בתחתית העמוד הבא.",
+  noteMax: "כמה מהעמוד ההערות יכולות לתפוס. ״ללא הגבלה״: הערות ארוכות יכולות למלא את רוב העמוד, ונשארות בו לפחות ארבע שורות של טקסט. בכל מקרה כל הערה מתחילה בעמוד של ההפניה שלה, והמשך של הערה ארוכה עובר לעמוד הבא ובא שם ראשון.",
   tocLeader: "מה ממלא את הרווח בין שם הכותרת למספר העמוד בתוכן העניינים: שורת נקודות, קו, או כלום.",
   tocStyles: "כל רמת כותרת בספר, וגם סגנונות כותרת שהגיעו מוורד, מופיעה כאן עם מתג. מדליקים את הרמות שייכנסו לתוכן העניינים (למשל רק כותרת 1, או כותרת 1 וכותרת 2), ולכל אחת קובעים אם יופיע לה מספר עמוד או שהיא שורה לבד (שם הכותב, שם המדור).",
   headerTpl: "מה כתוב בכותרת. אפשר לשלב {ספר}, {מחבר}, {חלק}, {פרק} ו־{סעיף}. הסימן | מחלק בין ימין, אמצע ושמאל, ומילים בין כוכביות (*כך*) גדולות ומודגשות. זה מה שהתיבה ״גדול ומודגש״ בשלבים כותבת כאן.",
@@ -1484,6 +1485,8 @@ function stepNotes(b: HTMLElement) {
     slider("גודל אותיות בהערות", 7, 12, 0.5, d.note_size, (v) => `${v} נק׳`, (v) => setD({ note_size: v, note_leading: round1(v * 1.28) }, "גודל הערות"), "נק׳"),
     withTip(toggle("מספר ההערה בגודל מלא, מודגש ועם נקודה (א.)", d.note_marker_inline, (v) => setD({ note_marker_inline: v }, "סימון הערות", true)), TIP.noteInline),
     withTip(slider("רווח בין הערות", 0, 12, 0.5, d.note_space ?? 0, (v) => `${v} נק׳`, (v) => setD({ note_space: v }, "רווח בין הערות"), "נק׳"), TIP.noteSpace),
+    lbl("גובה מרבי להערות", TIP.noteMax),
+    segmented([["none", "ללא הגבלה"], ["70", "70%"], ["60", "60%"], ["50", "50%"], ["40", "40%"]], d.note_max || "none", (v) => setD({ note_max: v }, "גובה ההערות", true)),
     withTip(slider("רווח בין הטקסט לקו ההפרדה", 0, 30, 0.5, d.note_gap, (v) => `${v} נק׳`, (v) => setD({ note_gap: v }, "רווח מעל הערות"), "נק׳"), TIP.noteGap),
     noteSeparator(),
   );
@@ -1824,6 +1827,7 @@ const GROUPS: [string, string, Field[]][] = [
     { k: "note_gap", label: "רווח בין הטקסט לקו ההפרדה", t: "pt", min: 0, max: 40, step: 0.5 },
     { k: "note_space", label: "רווח בין הערות", t: "pt", min: 0, max: 12, step: 0.5 },
     { k: "note_allow_split", label: "הערה יכולה לגלוש לעמוד הבא", t: "bool" },
+    { k: "note_max", label: "גובה מרבי להערות", t: "select", opts: [["none", "ללא הגבלה"], ["70", "70%"], ["60", "60%"], ["50", "50%"], ["40", "40%"]] },
   ]],
   ["header", "כותרת עליונה ומספור", [
     { k: "header_on", label: "כותרת עליונה", t: "bool" },
@@ -1859,7 +1863,7 @@ function parseLen(text: string, unit: string): number | null {
 const FIELD_TIPS: Record<string, string> = {
   margin_inner: TIP.margins, columns: TIP.columns, leading: TIP.leading, profile: TIP.profile,
   chapter_side: TIP.chapterSide, opening: TIP.opening, par_numbers: TIP.parNumbers, par_number_restart: TIP.parRestart,
-  note_marker_inline: TIP.noteInline, note_restart: TIP.noteRestart, note_sep_line: TIP.noteSep, note_allow_split: TIP.noteSplit,
+  note_marker_inline: TIP.noteInline, note_restart: TIP.noteRestart, note_sep_line: TIP.noteSep, note_allow_split: TIP.noteSplit, note_max: TIP.noteMax,
   header_right_tpl: TIP.headerTpl, header_left_tpl: TIP.headerTpl, toc_leader: TIP.tocLeader,
 };
 

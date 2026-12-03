@@ -2614,6 +2614,11 @@ fn diagnose(
                     "התוכנה תחפש פסקה בעמוד או בעמוד שלפניו שאפשר לצמצם או לרווח מעט כדי שהשורה לא תישאר לבד.",
                     "balance",
                 ),
+                tok_typeset::column_flow::FOOTNOTE_DEFERRED => (
+                    "הערת שוליים לא מתחילה בעמוד של ההפניה",
+                    "אפשר להגדיל את הגובה המרבי של ההערות בעיצוב ההערות, או לקצר את ההערות שבעמוד.",
+                    "none",
+                ),
                 _ => ("בעיית עימוד", "בדוק את העמוד.", "none"),
             };
             let first = page_pars(p).first().copied();
@@ -2647,6 +2652,7 @@ fn diagnose(
                     ("COLUMN_BALANCE_DELTA_EXCEEDED", Some(v)) => format!("הטורים בעמוד לא נגמרים באותה שורה: הפרש של {v:.1} נקודות."),
                     ("COLUMN_BALANCE_DELTA_EXCEEDED", None) => "הטורים בעמוד לא נגמרים באותו גובה.".to_string(),
                     ("COLUMN_WIDOW_ORPHAN_RELAXED", _) => "כדי לאזן את הטורים, המנוע התיר שורה בודדת בראש או בסוף טור.".to_string(),
+                    (tok_typeset::column_flow::FOOTNOTE_DEFERRED, _) => "יש בעמוד הזה הפניה להערה שאין לה מקום כאן, והיא מתחילה רק בעמוד הבא.".to_string(),
                     _ => d.message.clone(),
                 },
                 suggestion: if odd_end && d.code == "COLUMN_BALANCE_DELTA_EXCEEDED" {
