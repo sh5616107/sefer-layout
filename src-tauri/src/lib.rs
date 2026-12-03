@@ -156,6 +156,7 @@ pub fn run() {
             cmds::caret_box,
             cmds::hit_text,
             cmds::set_page_break,
+            cmds::set_head_col_end,
             cmds::set_toc_entry,
             cmds::set_paragraphs_numbered,
             cmds::set_toc_ornament,

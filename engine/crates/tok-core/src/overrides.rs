@@ -25,6 +25,12 @@ pub struct LayoutLockOverrides {
     #[serde(default)]
     pub keep_lines_together: bool,
 
+    /// A heading (kept with the next paragraph) that may still end a column
+    /// when that is what lets the columns of its page end together. It never
+    /// ends the last column of a page.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_end_column: bool,
+
     /// Force a page break immediately before this paragraph.
     #[serde(default)]
     pub force_page_break_before: bool,

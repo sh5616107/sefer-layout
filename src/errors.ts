@@ -148,6 +148,9 @@ function item(d: Diag): HTMLElement {
       d.fix === "fit_line" && d.status !== "waived"
         ? h("button", { class: "pill small primary", text: "תקן", title: "צמצום או ריווח קל של הפסקה כך שהשורה תיכנס לעמודה", onclick: (e: Event) => void fitLine(d, e.currentTarget as HTMLButtonElement) })
         : null,
+      d.head && d.status !== "waived"
+        ? h("button", { class: "pill small", text: "כותרת בסוף טור", title: "במקרה דחוק: הכותרת תישאר בתחתית הטור הקודם, והטורים יסתיימו יחד בלי מילוי ברווח", onclick: () => void headAtColumnEnd(d) })
+        : null,
       d.fix === "balance" && d.code === "COLUMN_BALANCE_DELTA_EXCEEDED" && d.status !== "waived"
         ? h("button", { class: "pill small", text: "מלא ברווח", title: "חלק את ההפרש בין השורות והפסקאות בעמוד הזה בלבד", onclick: () => void fillPage(d) })
         : null,
@@ -183,6 +186,7 @@ export async function balance(d: Diag, btn?: HTMLButtonElement) {
     });
     if (r.fixed) await mutate(Promise.resolve(r));
     if (r.fixed) toast(r.message, { action: "בטל", onAction: () => emit("undo-request"), ms: 9000 });
+    else if (d.head) toast(r.message, { action: "כותרת בסוף טור", onAction: () => void headAtColumnEnd(d), ms: 9000 });
     else if (d.code === "COLUMN_BALANCE_DELTA_EXCEEDED") toast(r.message, { action: "מלא ברווח", onAction: () => void fillPage(d), ms: 9000 });
     else toast(r.message, { ms: 9000 });
   } finally {
@@ -262,6 +266,13 @@ async function runFixAll(code?: string) {
     fixAll = null;
     if (S.leftPanel === "errors") draw();
   }
+}
+
+/** Lets the heading that opens a column end the column before it, so the columns end together. */
+export async function headAtColumnEnd(d: Diag) {
+  if (!d.head) return;
+  await mutate(call("set_head_col_end", { parId: d.head, on: true }));
+  toast("הכותרת תוכל להישאר בתחתית הטור", { action: "בטל", onAction: () => emit("undo-request") });
 }
 
 export async function fillPage(d: Diag) {

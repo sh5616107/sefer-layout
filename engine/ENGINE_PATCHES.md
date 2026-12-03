@@ -58,6 +58,14 @@
 - `greedy_page_capacity`: טור לא מסתיים בכותרת. הכותרת עוברת לטור הבא עם הטקסט שאחריה.
 - `fallback_fit_split` (כשאין חלוקה שעומדת בכל הכללים): אם אפשר, הגבול בין הטורים זז לפני הכותרת.
 
+### היתר לכותרת בסוף טור, במקרה דחוק
+
+כשכותרת נופלת בתחתית הטור הראשון, היא עוברת לטור הבא, והטור הראשון נשאר קצר. כדי שהטורים יסתיימו יחד בלי מילוי ברווח, אפשר להתיר לכותרת מסוימת להישאר בסוף הטור:
+- `tok-core/src/overrides.rs`: שדה חדש `may_end_column` ב-`LayoutLockOverrides` (ברירת מחדל `false`). לא נכלל במפתח המטמון, כי הוא לא משנה את שבירת השורות.
+- `tok-typeset/src/column_flow.rs`: השדה עובר ל-`ColumnParagraphInput` ול-`ColumnLineItem`. כותרת כזאת יכולה לסיים טור בעונש קטן (`HEADING_AT_COLUMN_END_MPT`, 3 נק׳), כך שחלוקה שווה בלי כותרת בסוף טור עדיין עדיפה. ב-`greedy_page_capacity` וב-`fallback_fit_split` היא לא מועברת לטור הבא, חוץ מהטור האחרון בעמוד: כותרת לעולם לא נשארת בתחתית העמוד.
+- `tok-typeset/src/engine.rs`: הערך נקרא מה-overrides של הפסקה.
+- הבדיקות `heading_allowed_to_end_a_column_keeps_columns_even` ו-`heading_allowed_to_end_a_column_never_ends_the_page`.
+
 ## קו הפרדה של הערות שוליים
 
 `tok-pdf/src/pdf_engine.rs`: ה-PDF כבר לא מצייר קו הפרדה משלו מעל הערות השוליים (באורך קבוע של 33%). הממשק מצייר את הקו כ-`column_rules`, באורך שהמשתמש בוחר. קווי `column_rules` נכתבים בשחור מלא בעובי 0.5, כמו בתצוגה.

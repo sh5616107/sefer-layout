@@ -140,6 +140,8 @@ export interface Diag {
   mark?: [number, number, number, number];
   /** How big the problem is (a too-wide line: by how many points), for sorting. */
   size?: number;
+  /** Uneven columns: the heading that opens a column and may end the one before it instead. */
+  head?: string;
 }
 export interface LayoutInfo {
   ready: boolean; gen: number; current_gen: number; pages: PageInfo[]; headings: HeadingRef[]; diags: Diag[]; stable: boolean; ms: number; note_labels: Record<string, string>;
