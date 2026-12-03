@@ -2990,6 +2990,11 @@ pub async fn fix_columns(page: usize, fill: bool, app: AppHandle, st: State<'_, 
                     meta.end_orn_skip.push(id.clone());
                 }
             }
+            if let Some(id) = &fix.fill {
+                if !meta.page_fill.contains(id) {
+                    meta.page_fill.push(id.clone());
+                }
+            }
             for c in &fix.changes {
                 if c.space {
                     meta.par_space.insert(c.id.clone(), c.level);
@@ -3019,6 +3024,8 @@ pub async fn fix_columns(page: usize, fill: bool, app: AppHandle, st: State<'_, 
             "לא נמצאו בעמודים שלפניו פסקאות שצמצום קל שלהן מכניס את העיטור, ולכן העיטור הושמט בסוף הקטע הזה בלבד.".to_string()
         } else if short {
             format!("בעמודים שלפניו {list}. {}", if orn { "העיטור נכנס לשם, והעמוד שהיה בו רק עיטור נעלם." } else { "השורות נכנסו לשם, והעמוד הכמעט ריק נעלם." })
+        } else if fix.fill.is_some() {
+            format!("{list}, והרווח החסר חולק בין השורות בעמוד, כך שהטורים מסתיימים יחד. העמוד תוקן.")
         } else if fix.remaining <= crate::layout::GAP_TOLERANCE {
             format!("{list}. העמוד תוקן.")
         } else if fix.remaining >= 100.0 {
@@ -3133,25 +3140,32 @@ pub async fn fix_all(code: Option<String>, app: AppHandle, st: State<'_, AppStat
             serde_json::json!({ "page": label, "fixed": res.fixed, "failed": res.failed, "left": left }),
         );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
-        let outcome = tauri::async_runtime::spawn_blocking(move || -> Option<Vec<(String, i8, bool)>> {
+        // The changes, and the page to fill with space (by its first paragraph).
+        type Outcome = (Vec<(String, i8, bool)>, Option<String>);
+        let outcome = tauri::async_runtime::spawn_blocking(move || -> Option<Outcome> {
             if fix == "fit_line" {
                 let id = anchor?;
-                crate::layout::solve_line(&root, &meta, &engine, &lay, &id, deadline).map(|k| vec![(id, k, false)])
+                crate::layout::solve_line(&root, &meta, &engine, &lay, &id, deadline).map(|k| (vec![(id, k, false)], None))
             } else {
                 crate::layout::solve_balance(&root, &meta, &engine, &lay, page, deadline)
                     .filter(|f| f.remaining <= crate::layout::GAP_TOLERANCE || f.remaining < 100.0 && f.remaining < crate::layout::page_gap(&lay, page))
-                    .map(|f| f.changes.into_iter().map(|c| (c.id, c.level, c.space)).collect())
+                    .map(|f| (f.changes.into_iter().map(|c| (c.id, c.level, c.space)).collect(), f.fill))
             }
         })
         .await
         .map_err(|e| e.to_string())?;
         match outcome {
-            Some(changes) => {
+            Some((changes, fill)) => {
                 let applied = with_book(&st, |b| {
                     if b.gen != gen {
                         return Ok(false);
                     }
                     b.edit("תיקון אוטומטי", |_, meta| {
+                        if let Some(id) = &fill {
+                            if !meta.page_fill.contains(id) {
+                                meta.page_fill.push(id.clone());
+                            }
+                        }
                         for (id, k, space) in &changes {
                             let map = if *space { &mut meta.par_space } else { &mut meta.par_tight };
                             if *k == 0 {
