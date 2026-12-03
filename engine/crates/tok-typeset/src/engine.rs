@@ -1084,12 +1084,17 @@ impl TypesettingEngine {
 
         for (idx, span) in spans.into_iter().enumerate() {
             let is_last = idx + 1 == total_lines;
-            // A line that ends at a line break inside the paragraph is set
-            // like a last line: not stretched to the full measure.
+            // A line that ends at a line break inside the paragraph is
+            // stretched to the full measure, as in Word, when it has spaces to
+            // stretch. A single word before the break keeps its start edge
+            // (never centered like the paragraph's own last line).
             let ends_at_break = !is_last
                 && span.end > span.start
                 && matches!(items[span.end - 1], LayoutItem::Penalty { penalty, .. } if penalty <= KnuthPlassBreaker::FORCED_BREAK_PENALTY);
-            let is_last = is_last || ends_at_break;
+            let break_line_unstretched = ends_at_break
+                && !(span.start..span.end).any(|i| matches!(items[i], LayoutItem::Glue { .. }));
+            let center_this_line = center_last_line && !ends_at_break;
+            let is_last = is_last || break_line_unstretched;
             let logical: Vec<(u8, usize)> = (span.start..span.end)
                 .filter(|&i| !matches!(items[i], LayoutItem::Penalty { .. }))
                 .map(|i| (meta[i].level, i))
@@ -1236,7 +1241,7 @@ impl TypesettingEngine {
                             span.x_offset,
                             is_rtl,
                         )
-                    } else if center_last_line {
+                    } else if center_this_line {
                         // In the middle of the whole measure, even on a line
                         // beside the window under the first word (a paragraph
                         // of two lines), but never into the window itself.
@@ -4225,15 +4230,21 @@ mod tests {
         }
     }
 
-    /// A line break inside a paragraph (Shift+Enter) starts a new line, and
-    /// the line before it is not stretched to the measure.
+    /// A line break inside a paragraph (Shift+Enter) starts a new line. In a
+    /// justified paragraph the line before it is stretched to the measure, as
+    /// in Word, unless it is a single word; the paragraph's last line is not.
     #[test]
     fn line_break_inside_paragraph_starts_a_new_line() {
         let lines = engine().typeset_paragraph(&para("אב גד \u{2028} הו זח"), 300.0, 12.0, 16.0);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].text, "אב גד");
         assert_eq!(lines[1].text, "הו זח");
-        assert!(lines[0].width < 150.0, "line before a break was stretched: {}", lines[0].width);
+        assert!((lines[0].width - 300.0).abs() < 1.0, "line before a break was not stretched: {}", lines[0].width);
+        assert!(lines[1].width < 150.0, "last line was stretched: {}", lines[1].width);
+        // A single word before the break keeps its width.
+        let lines = engine().typeset_paragraph(&para("אבגד\u{2028}הו זח"), 300.0, 12.0, 16.0);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].width < 150.0, "single word before a break was stretched: {}", lines[0].width);
         // At the start or the end of the paragraph it adds no line.
         let lines = engine().typeset_paragraph(&para("\u{2028}אב גד\u{2028}"), 300.0, 12.0, 16.0);
         assert_eq!(lines.len(), 1);
