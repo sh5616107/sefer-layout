@@ -122,7 +122,9 @@ export function mountParts() {
       if (S.part === id) goTo(pageOf(id));
     }
   });
-  on("structure", () => (document.getElementById("word-count")!.textContent = wordsOfPart()));
+  const showWords = () => (document.getElementById("word-count")!.textContent = wordsOfPart());
+  on("structure", showWords);
+  on("part", showWords);
   on("goto", syncCurrent);
   on("current", syncCurrent);
   setTab(S.rightTab);
@@ -130,7 +132,7 @@ export function mountParts() {
 
 function wordsOfPart(): string {
   const p = S.st?.parts.find((x) => x.id === S.part);
-  return p ? `${p.words.toLocaleString("he-IL")} מילים` : "";
+  return p ? `${p.name}: ${p.words.toLocaleString("he-IL")} מילים` : "";
 }
 
 export function setTab(t: "parts" | "text") {
