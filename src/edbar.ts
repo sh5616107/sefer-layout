@@ -112,7 +112,6 @@ export function fixGeresh(s: string): string {
 let bar: HTMLElement;
 let styleBtn: HTMLButtonElement;
 let styleName: HTMLElement;
-let words: HTMLElement;
 let zoomLbl: HTMLElement;
 let wholePart = false;
 let zoom = Number(load("ed-zoom", "1")) || 1;
@@ -160,7 +159,6 @@ export function mountEdBar(): HTMLElement {
     styleName,
     icon("chevron", 16),
   );
-  words = h("span", { class: "eb-words", id: "word-count" });
   zoomLbl = h("span", { class: "eb-zoom-lbl" });
 
   const tabs = h(
@@ -259,7 +257,7 @@ export function mountEdBar(): HTMLElement {
     ),
   );
 
-  bar = h("div", { class: "ed-bar", role: "toolbar", "aria-label": "כלי העורך" }, h("div", { class: "eb-in" }, h("div", { class: "eb-head" }, styleBtn, words), h("div", { class: "eb-body" }, tabs, groups)));
+  bar = h("div", { class: "ed-bar", role: "toolbar", "aria-label": "כלי העורך" }, h("div", { class: "eb-in" }, h("div", { class: "eb-head" }, styleBtn), h("div", { class: "eb-body" }, tabs, groups)));
   const saved = load("ed-group", "home") as GroupId;
   setGroup(GROUPS.some(([g]) => g === saved) ? saved : "home");
   applyZoom();

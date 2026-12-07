@@ -170,7 +170,7 @@ body[data-mode="writing"] .parts, body[data-mode="writing"] .design, body[data-m
 body[data-mode="writing"] .writing { position: relative; display: grid; grid-template-columns: var(--wnav-w, 220px) minmax(0, 1fr) var(--wnotes-w, 240px); min-height: 0; background: var(--paper); }
 .w-nav, .w-notes { overflow: auto; border-inline: 1px solid var(--line); padding: 8px 0; }
 .w-center { overflow: auto; padding: 0 12px 80px; display: flex; flex-direction: column; align-items: center; }
-.w-center > .ed-bar { position: sticky; top: 0; z-index: 2; width: min(100%, 1320px); flex-shrink: 0; margin: 10px 0 18px; padding: 6px 8px; outline: 10px solid var(--canvas); }
+.w-center > .ed-bar { position: sticky; top: 0; z-index: 2; width: min(100%, 1320px); flex-shrink: 0; margin: 10px 0 18px; padding: 5px 6px; outline: 10px solid var(--canvas); }
 .w-center .editor { width: min(100%, 65ch); font-size: calc(var(--reading-size) * var(--ed-zoom, 1)); }
 .w-part, .w-head { display: block; width: calc(100% - 12px); margin: 1px 6px; text-align: start; border: 0; background: none; padding: 6px 12px; border-radius: var(--radius-sm); }
 .w-part:hover, .w-head:hover { background: var(--hover); }
@@ -205,73 +205,70 @@ body[data-mode="writing"] .writing { position: relative; display: grid; grid-tem
 /* editor */
 .text-tab { display: flex; flex-direction: column; min-height: 0; }
 .text-tab[hidden] { display: none !important; }
-/* The editor's toolbar: the paragraph's style on top, the tools in groups
-   under tabs; wide enough, all the groups in one ribbon with their names. */
-.ed-bar { container: edbar / inline-size; box-sizing: border-box; margin-bottom: 12px; padding: 8px 8px 6px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); outline: 8px solid var(--paper); }
-.eb-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-.eb-style { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 6px 0 8px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--paper); color: var(--ink); text-align: start; }
+/* The editor's toolbar. Narrow (the parts panel): the paragraph's style,
+   tabs, and the open group in a compact grid of icon-and-name rows. Wide
+   (writing mode): one slim row; below about 1150px the insert and paragraph
+   tools show their icons only, their names in the tooltip. */
+.ed-bar { container: edbar / inline-size; box-sizing: border-box; margin-bottom: 10px; padding: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); outline: 8px solid var(--paper); }
+.eb-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.eb-style { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 6px 0 5px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--paper); color: var(--ink); text-align: start; }
 .eb-style:hover:not(:disabled) { border-color: var(--accent); background: #fff; }
 .eb-style:disabled { opacity: .5; cursor: default; }
 .eb-style .ic-wrap { color: var(--muted); }
 .eb-style-tag { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; flex-shrink: 0; border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent-deep); font-family: "Frank Ruhl Libre", serif; font-size: 14px; font-weight: 700; }
 .eb-style-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "Frank Ruhl Libre", serif; font-size: 15px; font-weight: 700; }
 .eb-style.empty .eb-style-name { font-family: var(--ui-font); font-size: 13px; font-weight: 400; color: var(--muted); }
-.eb-words { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
-.eb-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); }
-.eb-tab { position: relative; flex: 1; border: 0; background: none; padding: 6px 2px 7px; font-size: 12.5px; color: var(--muted); white-space: nowrap; border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+.eb-tabs { display: flex; border-bottom: 1px solid var(--line); }
+.eb-tab { position: relative; flex: 1; border: 0; background: none; padding: 6px 0 7px; font-size: 12px; color: var(--muted); white-space: nowrap; border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
 .eb-tab:hover:not(.on) { color: var(--ink); background: var(--hover); }
 .eb-tab.on { color: var(--accent-deep); font-weight: 600; }
-.eb-tab.on::after { content: ""; position: absolute; inset-inline: 22%; bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
-.eb-groups { padding-top: 8px; }
+.eb-tab.on::after { content: ""; position: absolute; inset-inline: 18%; bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
+.eb-groups { padding-top: 6px; }
 .eb-group { display: none; animation: fade var(--fast) var(--ease); }
 .eb-group.on { display: block; }
-.eb-items { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; }
-.eb-items:has(.eb-tile) { display: grid; grid-template-columns: repeat(auto-fill, minmax(68px, 1fr)); align-items: stretch; }
+.eb-items { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px; }
+.eb-items:has(.eb-tile) { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; }
 .eb-cap { display: none; }
-.eb-div { width: 1px; height: 20px; margin: 0 3px; background: var(--line); }
-.eb-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: var(--radius); background: transparent; color: var(--ink); }
-.eb-btn:has(.g-source) { width: auto; padding: 0 8px; }
+.eb-div { width: 1px; height: 20px; background: var(--line); }
+.eb-btn { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; border: 1px solid transparent; border-radius: var(--radius); background: transparent; color: var(--ink); }
+.eb-btn:has(.g-source) { width: auto; padding: 0 7px; }
 .eb-btn:hover:not(:disabled), .eb-tile:hover:not(:disabled) { background: var(--hover); }
 .eb-btn.on, .eb-tile.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 28%, transparent); color: var(--accent-deep); }
 .eb-btn:disabled, .eb-tile:disabled { opacity: .35; cursor: default; }
-.eb-glyph { font-family: "Frank Ruhl Libre", "David Libre", serif; font-size: 18px; line-height: 1; }
+.eb-glyph { font-family: "Frank Ruhl Libre", "David Libre", serif; font-size: 17px; line-height: 1; }
 .eb-glyph.g-bold { font-weight: 700; }
 .eb-glyph.g-italic { font-style: italic; }
 .eb-glyph.g-under { text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 4px; }
 .eb-glyph.g-source { font-size: 14px; color: var(--accent-deep); }
-.eb-glyph.g-char, .eb-glyph.g-heb { font-size: 20px; }
-.eb-tile { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 4px; min-width: 0; padding: 6px 2px 5px; border: 1px solid transparent; border-radius: var(--radius); background: transparent; color: var(--ink); }
-.eb-tile-ic { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 28px; border-radius: var(--radius-sm); color: var(--accent-deep); }
-.eb-tile:hover:not(:disabled) .eb-tile-ic { background: color-mix(in srgb, var(--surface) 60%, transparent); }
-.eb-tile-lbl { font-size: 11.5px; line-height: 1.2; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-.eb-scope-wrap { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; margin-top: 4px; }
-.eb-zoom { grid-column: 1 / -1; justify-self: start; display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); }
-.eb-zoom .eb-btn { width: 28px; height: 28px; }
-.eb-zoom-lbl { min-width: 46px; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
-.eb-group[data-g="view"] .eb-items { display: flex; gap: 10px; }
-.eb-group[data-g="view"] .eb-tile { min-width: 72px; }
+.eb-glyph.g-char, .eb-glyph.g-heb { font-size: 17px; }
+.eb-tile { display: flex; align-items: center; gap: 6px; min-width: 0; height: 30px; padding: 0 5px; border: 1px solid transparent; border-radius: var(--radius); background: transparent; color: var(--ink); text-align: start; }
+.eb-tile-ic { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; flex-shrink: 0; color: var(--accent-deep); }
+.eb-tile-ic .ic { width: 18px; height: 18px; }
+.eb-tile-lbl { font-size: 12.5px; line-height: 1.2; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.eb-scope-wrap { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; gap: 2px; margin-top: 2px; }
+.eb-zoom { display: inline-flex; align-items: center; gap: 2px; padding: 1px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); }
+.eb-zoom .eb-btn { width: 26px; height: 26px; }
+.eb-zoom-lbl { min-width: 42px; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.eb-group[data-g="view"] .eb-items { display: flex; justify-content: flex-start; gap: 8px; }
 @container edbar (min-width: 700px) {
-  /* Wide (writing mode): one slim row, the style, the tabs and the open group side by side. */
-  .eb-in { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+  .eb-in { display: flex; align-items: center; gap: 12px; }
   .eb-head { margin: 0; flex: none; }
-  .eb-style { flex: none; width: 190px; }
-  .eb-body { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+  .eb-style { width: 180px; }
+  .eb-body { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; }
   .eb-tabs { flex: none; border: 0; gap: 2px; padding: 3px; border-radius: calc(var(--radius) + 2px); background: color-mix(in srgb, var(--line) 70%, var(--paper-2)); }
-  .eb-tab { padding: 4px 12px; border-radius: var(--radius-sm); }
+  .eb-tab { flex: none; padding: 4px 12px; border-radius: var(--radius-sm); }
   .eb-tab.on { background: var(--surface); box-shadow: var(--shadow-sm); }
   .eb-tab.on::after { display: none; }
   .eb-groups { padding-top: 0; flex: 1; min-width: 0; }
-  .eb-group.on { display: block; }
-  .eb-items, .eb-items:has(.eb-tile) { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
-  .eb-tile { flex-direction: row; gap: 3px; height: 34px; padding: 0 7px 0 5px; }
-  .eb-tile-ic { width: 22px; height: 22px; }
-  .eb-tile-ic .ic { width: 18px; height: 18px; }
-  .eb-glyph.g-char, .eb-glyph.g-heb { font-size: 17px; }
-  .eb-tile-lbl { font-size: 12.5px; }
-  .eb-scope-wrap { margin: 0 6px 0 0; }
-  .eb-zoom { grid-column: auto; }
-  .eb-group[data-g="view"] .eb-items { gap: 8px; }
-  .eb-group[data-g="view"] .eb-tile { min-width: 0; }
+  .eb-items, .eb-items:has(.eb-tile) { display: flex; flex-wrap: wrap; justify-content: flex-start; align-items: center; gap: 2px; }
+  .eb-div { margin: 0 4px; }
+  .eb-tile { padding: 0 8px 0 6px; height: 32px; }
+  .eb-btn { width: 32px; height: 32px; }
+  .eb-scope-wrap { margin: 0 8px 0 0; }
+}
+@container edbar (min-width: 700px) and (max-width: 1149px) {
+  .eb-group[data-g="insert"] .eb-tile-lbl, .eb-group[data-g="par"] .eb-tile-lbl { display: none; }
+  .eb-group[data-g="insert"] .eb-tile, .eb-group[data-g="par"] .eb-tile { width: 34px; padding: 0; justify-content: center; }
 }
 .tool { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: 26px; padding: 0 6px; border: 1px solid transparent; background: transparent; border-radius: var(--radius); color: var(--ink); font-size: 12px; }
 .tool:hover { background: var(--card); border-color: var(--line-strong); }
