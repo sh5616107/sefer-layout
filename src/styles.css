@@ -250,25 +250,23 @@ body[data-mode="writing"] .writing { position: relative; display: grid; grid-tem
 .eb-zoom .eb-btn { width: 26px; height: 26px; }
 .eb-zoom-lbl { min-width: 42px; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
 .eb-group[data-g="view"] .eb-items { display: flex; justify-content: flex-start; gap: 8px; }
-@container edbar (min-width: 700px) {
-  .eb-in { display: flex; align-items: center; gap: 12px; }
-  .eb-head { margin: 0; flex: none; }
-  .eb-style { width: 180px; }
-  .eb-body { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; }
-  .eb-tabs { flex: none; border: 0; gap: 2px; padding: 3px; border-radius: calc(var(--radius) + 2px); background: color-mix(in srgb, var(--line) 70%, var(--paper-2)); }
+@container edbar (min-width: 480px) {
+  /* Wide (writing mode): a ribbon. The style and the tabs on top, the open
+     group's tools in one row under them, across the whole width. */
+  .eb-in { display: grid; grid-template-columns: minmax(130px, 200px) minmax(0, 1fr); align-items: center; gap: 0 12px; }
+  .eb-head { margin: 0; }
+  .eb-style { width: 100%; }
+  .eb-body { display: contents; }
+  .eb-tabs { justify-self: start; border: 0; gap: 2px; padding: 3px; border-radius: calc(var(--radius) + 2px); background: color-mix(in srgb, var(--line) 70%, var(--paper-2)); }
   .eb-tab { flex: none; padding: 4px 12px; border-radius: var(--radius-sm); }
   .eb-tab.on { background: var(--surface); box-shadow: var(--shadow-sm); }
   .eb-tab.on::after { display: none; }
-  .eb-groups { padding-top: 0; flex: 1; min-width: 0; }
-  .eb-items, .eb-items:has(.eb-tile) { display: flex; flex-wrap: wrap; justify-content: flex-start; align-items: center; gap: 2px; }
+  .ed-bar .eb-groups { grid-column: 1 / -1; margin-top: 6px; padding: 5px 0 0; border-top: 1px solid var(--line); }
+  .ed-bar .eb-group .eb-items { display: flex; flex-wrap: wrap; justify-content: flex-start; align-items: center; gap: 2px 4px; }
   .eb-div { margin: 0 4px; }
-  .eb-tile { padding: 0 8px 0 6px; height: 32px; }
+  .eb-tile { padding: 0 10px 0 8px; height: 32px; }
   .eb-btn { width: 32px; height: 32px; }
   .eb-scope-wrap { margin: 0 8px 0 0; }
-}
-@container edbar (min-width: 700px) and (max-width: 1149px) {
-  .eb-group[data-g="insert"] .eb-tile-lbl, .eb-group[data-g="par"] .eb-tile-lbl { display: none; }
-  .eb-group[data-g="insert"] .eb-tile, .eb-group[data-g="par"] .eb-tile { width: 34px; padding: 0; justify-content: center; }
 }
 .tool { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: 26px; padding: 0 6px; border: 1px solid transparent; background: transparent; border-radius: var(--radius); color: var(--ink); font-size: 12px; }
 .tool:hover { background: var(--card); border-color: var(--line-strong); }
