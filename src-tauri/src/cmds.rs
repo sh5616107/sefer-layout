@@ -21,12 +21,12 @@ use crate::design::{Design, TEMPLATES};
 use crate::files::{self, Settings};
 use crate::layout::{compute_layout, DiagItem, HeadingRef};
 use crate::meta::{text_hash, Cover, PartMeta, UiMeta, Waiver};
-use crate::{AppState, Inner};
+use crate::{AppState, Inner, LockExt};
 
 type Res<T> = Result<T, String>;
 
 fn with_book<T>(st: &State<'_, AppState>, f: impl FnOnce(&mut Book) -> Res<T>) -> Res<T> {
-    let mut g = st.0.book.lock().map_err(|e| e.to_string())?;
+    let mut g = st.0.book.lk();
     let b = g.as_mut().ok_or("אין ספר פתוח")?;
     f(b)
 }
@@ -35,7 +35,7 @@ fn with_book<T>(st: &State<'_, AppState>, f: impl FnOnce(&mut Book) -> Res<T>) -
 /// put off further.
 fn hold_layout(inner: &Inner, ms: u64) {
     let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
-    let mut q = inner.quiet_until.lock().unwrap();
+    let mut q = inner.quiet_until.lk();
     if q.is_none_or(|t| t < until) {
         *q = Some(until);
     }
@@ -53,7 +53,7 @@ pub fn typing(st: State<'_, AppState>) {
 /// Waits until no one has asked to hold the layout back.
 fn wait_for_quiet(inner: &Inner) {
     loop {
-        let left = inner.quiet_until.lock().unwrap().and_then(|t| t.checked_duration_since(std::time::Instant::now()));
+        let left = inner.quiet_until.lk().and_then(|t| t.checked_duration_since(std::time::Instant::now()));
         match left {
             Some(d) if !d.is_zero() => std::thread::sleep(d),
             _ => return,
@@ -75,7 +75,7 @@ pub fn schedule(app: &AppHandle, inner: &Arc<Inner>) {
         loop {
             wait_for_quiet(&inner);
             let snap = {
-                let g = inner.book.lock().unwrap();
+                let g = inner.book.lk();
                 g.as_ref().map(|b| (b.root.clone(), b.meta.clone(), b.engine.clone(), b.gen))
             };
             let Some((root, meta, engine, gen)) = snap else {
@@ -83,7 +83,7 @@ pub fn schedule(app: &AppHandle, inner: &Arc<Inner>) {
                 return;
             };
             let res = std::panic::catch_unwind(AssertUnwindSafe(|| compute_layout(&root, &meta, &engine, gen)));
-            let mut g = inner.book.lock().unwrap();
+            let mut g = inner.book.lk();
             match (res, g.as_mut()) {
                 (Ok(lay), Some(b)) => {
                     if b.gen == gen {
@@ -133,7 +133,7 @@ pub struct RecentInfo {
 
 #[tauri::command]
 pub fn app_init(st: State<'_, AppState>) -> InitInfo {
-    let s = st.0.settings.lock().unwrap().clone();
+    let s = st.0.settings.lk().clone();
     let recents = s
         .recents
         .iter()
@@ -150,7 +150,7 @@ pub fn app_init(st: State<'_, AppState>) -> InitInfo {
         settings: s,
         recents,
         engine_version: crate::ENGINE_VERSION,
-        fonts_ready: st.0.catalog.lock().unwrap().len(),
+        fonts_ready: st.0.catalog.lk().len(),
     }
 }
 
@@ -158,7 +158,7 @@ pub fn app_init(st: State<'_, AppState>) -> InitInfo {
 pub fn save_settings(settings: Settings, st: State<'_, AppState>) -> Res<()> {
     // The interface owns its preferences; the shelf and the last book are
     // maintained here and must not be overwritten by a stale copy.
-    let mut cur = st.0.settings.lock().unwrap();
+    let mut cur = st.0.settings.lk();
     let recents = cur.recents.clone();
     let last = cur.last_book.clone();
     *cur = settings;
@@ -305,7 +305,7 @@ pub async fn new_book(inp: NewBookIn, app: AppHandle, st: State<'_, AppState>) -
     };
     let imported = if files.is_empty() { None } else { Some(crate::docx::import_many(&files, inp.docx_heads.as_deref())?) };
     let mut fonts = FontManager::default();
-    let catalog = st.0.catalog.lock().unwrap().clone();
+    let catalog = st.0.catalog.lk().clone();
     let mut book = build_new_book(&inp, fonts.clone(), imported);
     let fams = used_families(&book.root, &book.meta);
     let (stamps, _) = crate::fonts::ensure(&mut fonts, &catalog, &fams);
@@ -319,7 +319,7 @@ pub async fn new_book(inp: NewBookIn, app: AppHandle, st: State<'_, AppState>) -
     book.sync_meta();
     let path: PathBuf = if path.extension().is_none() { path.with_extension("tok") } else { path };
     install_book(&app, &st, book, path, true)?;
-    Ok(Some(st.0.settings.lock().unwrap().last_book.clone().unwrap_or_default()))
+    Ok(Some(st.0.settings.lk().last_book.clone().unwrap_or_default()))
 }
 
 fn install_book(app: &AppHandle, st: &State<'_, AppState>, mut book: Book, path: PathBuf, save_now: bool) -> Res<()> {
@@ -335,21 +335,21 @@ fn install_book(app: &AppHandle, st: &State<'_, AppState>, mut book: Book, path:
         book.dirty = false;
     }
     {
-        let mut s = st.0.settings.lock().unwrap();
+        let mut s = st.0.settings.lk();
         files::record_recent(&mut s, &book);
         s.last_book = Some(path.to_string_lossy().to_string());
         files::save_settings(&st.0.data_dir, &s);
     }
-    *st.0.lock.lock().unwrap() = lock;
-    *st.0.book.lock().unwrap() = Some(book);
+    *st.0.lock.lk() = lock;
+    *st.0.book.lk() = Some(book);
     schedule(app, &st.0);
     Ok(())
 }
 
 fn close_current(st: &State<'_, AppState>) {
-    st.0.book.lock().unwrap().take();
+    st.0.book.lk().take();
     // Closing the handle deletes the lock file (it is opened delete-on-close).
-    *st.0.lock.lock().unwrap() = None;
+    *st.0.lock.lk() = None;
 }
 
 #[tauri::command]
@@ -371,16 +371,16 @@ pub async fn open_book(path: Option<String>, app: AppHandle, st: State<'_, AppSt
         return Err("הקובץ לא נמצא. ייתכן שהוזז או נמחק.".into());
     }
     close_current(&st);
-    let catalog = st.0.catalog.lock().unwrap().clone();
+    let catalog = st.0.catalog.lk().clone();
     let opened = files::open_path(&path, &catalog)?;
-    *st.0.lock.lock().unwrap() = opened.lock;
+    *st.0.lock.lk() = opened.lock;
     {
-        let mut s = st.0.settings.lock().unwrap();
+        let mut s = st.0.settings.lk();
         s.last_book = Some(path.to_string_lossy().to_string());
         files::record_recent(&mut s, &opened.book);
         files::save_settings(&st.0.data_dir, &s);
     }
-    *st.0.book.lock().unwrap() = Some(opened.book);
+    *st.0.book.lk() = Some(opened.book);
     schedule(&app, &st.0);
     Ok(Some(path.to_string_lossy().to_string()))
 }
@@ -388,7 +388,7 @@ pub async fn open_book(path: Option<String>, app: AppHandle, st: State<'_, AppSt
 #[tauri::command]
 pub async fn save_book(app: AppHandle, st: State<'_, AppState>) -> Res<()> {
     let r = {
-        let mut g = st.0.book.lock().unwrap();
+        let mut g = st.0.book.lk();
         let Some(b) = g.as_mut() else { return Ok(()) };
         if b.readonly {
             return Err("הספר פתוח לקריאה בלבד.".into());
@@ -401,7 +401,7 @@ pub async fn save_book(app: AppHandle, st: State<'_, AppState>) -> Res<()> {
                     b.dirty = false;
                 }
                 b.save_error = None;
-                let mut s = st.0.settings.lock().unwrap();
+                let mut s = st.0.settings.lk();
                 files::record_recent(&mut s, b);
                 files::save_settings(&st.0.data_dir, &s);
                 Ok(())
@@ -444,7 +444,7 @@ pub async fn save_copy(st: State<'_, AppState>) -> Res<Option<String>> {
 #[tauri::command]
 pub fn close_book(st: State<'_, AppState>) -> Res<()> {
     close_current(&st);
-    let mut s = st.0.settings.lock().unwrap();
+    let mut s = st.0.settings.lk();
     s.last_book = None;
     files::save_settings(&st.0.data_dir, &s);
     Ok(())
@@ -452,7 +452,7 @@ pub fn close_book(st: State<'_, AppState>) -> Res<()> {
 
 #[tauri::command]
 pub fn forget_recent(path: String, st: State<'_, AppState>) {
-    let mut s = st.0.settings.lock().unwrap();
+    let mut s = st.0.settings.lk();
     s.recents.retain(|r| r.path != path);
     if s.last_book.as_deref() == Some(path.as_str()) {
         s.last_book = None;
@@ -889,7 +889,7 @@ pub fn page_svg(index: usize, st: State<'_, AppState>) -> Res<String> {
         Ok((l, b.engine.clone(), assets))
     })?;
     let page = lay.pages.get(index).ok_or("אין עמוד כזה")?;
-    let mut cache = st.0.glyphs.lock().unwrap();
+    let mut cache = st.0.glyphs.lk();
     Ok(crate::svg::page_svg(page, &engine.font_manager, &mut cache, &assets))
 }
 
@@ -1604,7 +1604,7 @@ pub fn page_tpl_preview(tpl: crate::pagetpl::PageTpl, st: State<'_, AppState>) -
     root.sections = vec![sec];
     let lay = compute_layout(&root, &meta, &engine, 0);
     let page = lay.pages.iter().find(|p| !p.is_blank).ok_or("אין עמוד")?;
-    let mut cache = st.0.glyphs.lock().unwrap();
+    let mut cache = st.0.glyphs.lk();
     Ok(crate::svg::page_svg(page, &engine.font_manager, &mut cache, &assets))
 }
 
@@ -1767,7 +1767,7 @@ fn refresh_fonts(b: &mut Book, catalog: &[crate::fonts::FontEntry]) {
 
 #[tauri::command]
 pub fn set_design(design: Design, label: Option<String>, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
-    let catalog = st.0.catalog.lock().unwrap().clone();
+    let catalog = st.0.catalog.lk().clone();
     with_book(&st, |b| {
         // Any font the design names (the text styles' and the contents' too) is loaded.
         let fonts_changed = b.meta.design.families() != design.families();
@@ -1787,7 +1787,7 @@ pub fn set_design(design: Design, label: Option<String>, app: AppHandle, st: Sta
 
 #[tauri::command]
 pub fn apply_template(id: String, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
-    let catalog = st.0.catalog.lock().unwrap().clone();
+    let catalog = st.0.catalog.lk().clone();
     with_book(&st, |b| {
         b.edit("החלפת תבנית", |_, meta| {
             let keep_size = (meta.design.page_w, meta.design.page_h);
@@ -2224,7 +2224,7 @@ pub struct FontInfo {
 pub fn list_fonts(st: State<'_, AppState>) -> Vec<FontInfo> {
     let mut v: Vec<FontInfo> = crate::fonts::builtin_entries()
         .into_iter()
-        .chain(st.0.catalog.lock().unwrap().iter().cloned())
+        .chain(st.0.catalog.lk().iter().cloned())
         .map(|e| FontInfo { family: e.family, hebrew: e.hebrew, niqqud: e.niqqud, taamim: e.taamim, builtin: e.builtin })
         .collect();
     v.sort_by(|a, b| b.builtin.cmp(&a.builtin).then(a.family.cmp(&b.family)));
@@ -2279,7 +2279,7 @@ pub fn template_preview(id: String, pages: usize, st: State<'_, AppState>) -> Re
         s.column_gutter_pt = Some(crate::design::mm_to_pt(meta.design.gutter_mm));
     }
     let pages_out = engine.typeset_document(&prep);
-    let mut cache = st.0.glyphs.lock().unwrap();
+    let mut cache = st.0.glyphs.lk();
     Ok(pages_out
         .iter()
         .take(pages.max(1))
@@ -2345,7 +2345,7 @@ pub fn waive(ids: Vec<String>, reason: String, scope: String, app: AppHandle, st
         Ok(n)
     })?;
     {
-        let mut s = st.0.settings.lock().unwrap();
+        let mut s = st.0.settings.lk();
         s.recent_reasons.retain(|r| r != &reason);
         s.recent_reasons.insert(0, reason);
         s.recent_reasons.truncate(8);
@@ -2606,7 +2606,7 @@ pub async fn wizard_preview(inp: NewBookIn, st: State<'_, AppState>) -> Res<Vec<
     let mut b = build_new_book(&inp, FontManager::default(), None);
     let lay = b.relayout_now();
     let mut out = Vec::new();
-    let mut cache = st.0.glyphs.lock().unwrap();
+    let mut cache = st.0.glyphs.lk();
     let body_page = lay
         .page_part
         .iter()

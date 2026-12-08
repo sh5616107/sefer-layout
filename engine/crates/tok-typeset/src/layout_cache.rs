@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tok_core::id::NodeId;
 use tok_core::model::ParagraphNode;
@@ -76,8 +76,28 @@ pub struct CacheMetricsSnapshot {
 /// with Knuth-Plass during incremental editing cascades.
 #[derive(Debug, Clone)]
 pub struct ParagraphLayoutCache {
-    entries: HashMap<NodeId, (ParagraphCacheKey, CachedParagraphLayout)>,
+    entries: HashMap<NodeId, (ParagraphCacheKey, CachedParagraphLayout, LastUsed)>,
     metrics: Arc<CacheMetrics>,
+    /// Counts the documents laid out (`begin_pass`). Each entry keeps the
+    /// pass that last used it, so entries no pass uses any more go.
+    pass: u64,
+}
+
+/// Passes an entry may go unused before it is dropped. A paragraph the
+/// program makes afresh for each layout (a cover line, a table of contents
+/// entry) has a new id every time, so its old entries are never asked for
+/// again; nor are those of deleted paragraphs. Without dropping them the
+/// cache grew with every edit, by about 1.6 MB a layout in a 300-page book.
+const MAX_IDLE_PASSES: u64 = 8;
+
+/// The pass that last used an entry. Set under the read lock, by `get`.
+#[derive(Debug, Default)]
+struct LastUsed(AtomicU64);
+
+impl Clone for LastUsed {
+    fn clone(&self) -> Self {
+        Self(AtomicU64::new(self.0.load(Ordering::Relaxed)))
+    }
 }
 
 impl Default for ParagraphLayoutCache {
@@ -122,6 +142,7 @@ impl ParagraphLayoutCache {
         Self {
             entries: HashMap::new(),
             metrics: Arc::new(CacheMetrics::default()),
+            pass: 0,
         }
     }
 
@@ -268,6 +289,7 @@ impl ParagraphLayoutCache {
         (s.column_span as u8).hash(&mut hasher);
         s.center_last_line.hash(&mut hasher);
         s.hang_first_word_lines.hash(&mut hasher);
+        s.direction.map(|d| d as u8).hash(&mut hasher);
         if let Some(dc) = &s.drop_cap {
             dc.enabled.hash(&mut hasher);
             dc.lines.hash(&mut hasher);
@@ -313,8 +335,9 @@ impl ParagraphLayoutCache {
 
     /// Looks up cached lines for a paragraph if key matches.
     pub fn get(&self, key: &ParagraphCacheKey) -> Option<&CachedParagraphLayout> {
-        if let Some((k, layout)) = self.entries.get(&key.node_id) {
+        if let Some((k, layout, used)) = self.entries.get(&key.node_id) {
             if k == key {
+                used.0.store(self.pass, Ordering::Relaxed);
                 self.metrics.hits.fetch_add(1, Ordering::Relaxed);
                 return Some(layout);
             }
@@ -332,7 +355,22 @@ impl ParagraphLayoutCache {
             total_height,
             line_count,
         };
-        self.entries.insert(key.node_id, (key, layout));
+        self.entries
+            .insert(key.node_id, (key, layout, LastUsed(AtomicU64::new(self.pass))));
+    }
+
+    /// Starts the layout of a document: drops the entries that the last
+    /// `MAX_IDLE_PASSES` passes did not use.
+    pub fn begin_pass(&mut self) {
+        self.pass += 1;
+        let pass = self.pass;
+        let before = self.entries.len();
+        self.entries
+            .retain(|_, (_, _, used)| pass - used.0.load(Ordering::Relaxed) <= MAX_IDLE_PASSES);
+        let gone = before - self.entries.len();
+        if gone > 0 {
+            self.metrics.evictions.fetch_add(gone, Ordering::Relaxed);
+        }
     }
 
     /// Invalidates a specific paragraph by NodeId.
@@ -371,7 +409,7 @@ impl ParagraphLayoutCache {
         let entry_base =
             std::mem::size_of::<(NodeId, (ParagraphCacheKey, CachedParagraphLayout))>();
         let mut total = self.entries.len() * entry_base;
-        for (_, layout) in self.entries.values() {
+        for (_, layout, _) in self.entries.values() {
             total += layout.lines.len() * std::mem::size_of::<crate::geometry::LineBox>();
             for line in &layout.lines {
                 total += line.text.len();

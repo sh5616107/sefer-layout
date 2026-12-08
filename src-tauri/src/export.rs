@@ -8,7 +8,7 @@ use tauri::State;
 use tok_pdf::{PdfExportOptions, PdfPrePressEngine, PdfXStandard, PreflightEngine, PreflightReport, PreflightStatus};
 
 use crate::design::mm_to_pt;
-use crate::AppState;
+use crate::{AppState, LockExt};
 
 #[derive(Deserialize, Clone)]
 pub struct ExportOpts {
@@ -82,7 +82,7 @@ fn proof_geometry(report: &mut PreflightReport) {
 
 #[tauri::command]
 pub async fn export_preflight(opts: ExportOpts, st: State<'_, AppState>) -> Result<Preflight, String> {
-    let mut g = st.0.book.lock().map_err(|e| e.to_string())?;
+    let mut g = st.0.book.lk();
     let b = g.as_mut().ok_or("אין ספר פתוח")?;
     let lay = b.layout.clone().ok_or("העימוד עדיין לא מוכן")?;
     let mut report = PreflightEngine::evaluate(&b.root, &lay.pages, &b.engine.font_manager, &options(b, &opts, &lay.pages));
@@ -111,7 +111,7 @@ pub async fn pick_save_path(default: String) -> Option<String> {
 #[tauri::command]
 pub async fn export_pdf(opts: ExportOpts, st: State<'_, AppState>) -> Result<String, String> {
     let (bytes, path) = {
-        let g = st.0.book.lock().map_err(|e| e.to_string())?;
+        let g = st.0.book.lk();
         let b = g.as_ref().ok_or("אין ספר פתוח")?;
         let lay = b.layout.clone().ok_or("העימוד עדיין לא מוכן")?;
         if lay.gen != b.gen {

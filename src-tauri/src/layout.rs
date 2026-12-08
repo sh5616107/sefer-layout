@@ -294,11 +294,17 @@ fn collect_headings(doc: &DocumentRoot, meta: &UiMeta) -> Vec<HeadingRef> {
 
 fn first_page_by_par(pages: &[PageLayoutBox]) -> HashMap<String, usize> {
     let mut m = HashMap::new();
+    // Most lines follow a line of the same paragraph: skip those without
+    // making a string for each.
+    let mut last = None;
     for p in pages {
         for f in &p.frames {
             for l in &f.lines {
                 if let Some(id) = l.paragraph_id {
-                    m.entry(id.to_string()).or_insert(p.page_index);
+                    if last != Some(id) {
+                        last = Some(id);
+                        m.entry(id.to_string()).or_insert(p.page_index);
+                    }
                 }
             }
         }
@@ -1354,7 +1360,7 @@ fn prepare_footnotes(
     let body_size = d.body_size;
     let styles = doc.paragraph_styles.clone();
     for sec in doc.sections.iter_mut() {
-        let note_ids: Vec<String> = sec
+        let note_ids: HashSet<String> = sec
             .flows
             .iter()
             .filter(|f| f.flow_type == FlowType::Footnote)
@@ -1436,8 +1442,10 @@ fn prepare_footnotes(
         // The footnote paragraphs, in the order of their references.
         let mut ordered: Vec<tok_core::model::ParagraphNode> = Vec::new();
         if let Some(fl) = sec.flows.iter().find(|f| f.flow_type == FlowType::Footnote) {
+            let by_id: HashMap<String, &tok_core::model::ParagraphNode> =
+                fl.paragraphs.iter().map(|p| (p.id.to_string(), p)).collect();
             for id in &order {
-                if let Some(p) = fl.paragraphs.iter().find(|p| p.id.to_string() == *id) {
+                if let Some(&p) = by_id.get(id) {
                     let mut p = p.clone();
                     let mut m = fn_marker_text(d, numbers[id]);
                     let size = styles.iter().find(|s| s.id == p.style_id).map_or(d.note_size, |s| s.font_size_pt);

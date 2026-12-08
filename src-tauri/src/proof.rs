@@ -9,7 +9,7 @@ use tok_core::normalizer::HebrewNormalizer;
 
 use crate::cmds::schedule;
 use crate::meta::text_hash;
-use crate::AppState;
+use crate::{AppState, LockExt};
 
 #[derive(Serialize, Clone)]
 pub struct ProofItem {
@@ -59,7 +59,7 @@ pub struct ProofOpts {
 
 #[tauri::command]
 pub fn proof_run(opts: ProofOpts, st: State<'_, AppState>) -> Result<ProofReport, String> {
-    let mut g = st.0.book.lock().map_err(|e| e.to_string())?;
+    let mut g = st.0.book.lk();
     let b = g.as_mut().ok_or("אין ספר פתוח")?;
     let ignored: std::collections::HashSet<&String> = b.meta.ignored.iter().collect();
     let mut page_of: HashMap<String, usize> = HashMap::new();
@@ -280,7 +280,7 @@ pub struct FixIn {
 #[tauri::command]
 pub fn proof_fix(fixes: Vec<FixIn>, app: AppHandle, st: State<'_, AppState>) -> Result<usize, String> {
     let n = {
-        let mut g = st.0.book.lock().map_err(|e| e.to_string())?;
+        let mut g = st.0.book.lk();
         let b = g.as_mut().ok_or("אין ספר פתוח")?;
         let mut by: HashMap<String, Vec<&FixIn>> = HashMap::new();
         for f in &fixes {
@@ -315,7 +315,7 @@ pub fn proof_fix(fixes: Vec<FixIn>, app: AppHandle, st: State<'_, AppState>) -> 
 
 #[tauri::command]
 pub fn proof_ignore(ids: Vec<String>, st: State<'_, AppState>) -> Result<(), String> {
-    let mut g = st.0.book.lock().map_err(|e| e.to_string())?;
+    let mut g = st.0.book.lk();
     let b = g.as_mut().ok_or("אין ספר פתוח")?;
     b.meta.ignored.extend(ids);
     b.meta.ignored.sort();
