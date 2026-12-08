@@ -55,6 +55,46 @@ fn patched_spacing(p: &tok_core::model::ParagraphNode, before: f32, after: f32) 
 }
 const LINE_BREAK_TOLERANCE: f32 = 1.0;
 
+/// The base direction of a paragraph, for the bidi algorithm.
+///
+/// Left to itself the algorithm takes the direction of the first strong
+/// letter, so a Hebrew paragraph that opens with a Latin word ("PDF", a book
+/// title) came out left to right: its words in reverse order and its indent
+/// on the wrong side. The direction set on the paragraph or its style wins;
+/// without one, the paragraph goes the way most of its letters go: right to
+/// left when it has at least as many Hebrew (or other right-to-left) letters
+/// as Latin ones. A paragraph with no letters at all is left to the
+/// algorithm, and so is an English sentence with a Hebrew word in it.
+fn paragraph_base_level(
+    text: &str,
+    paragraph: &ParagraphNode,
+    base_style: Option<&tok_core::styles::ParagraphStyle>,
+) -> Option<unicode_bidi::Level> {
+    use tok_core::styles::Progression;
+    use unicode_bidi::{BidiClass, Level};
+    let explicit = paragraph
+        .style_patches
+        .iter()
+        .filter_map(|p| p.direction)
+        .next_back()
+        .or_else(|| base_style.and_then(|s| s.direction));
+    match explicit {
+        Some(Progression::Rtl) => Some(Level::rtl()),
+        Some(Progression::Ltr) => Some(Level::ltr()),
+        None => {
+            let (mut rtl, mut ltr) = (0usize, 0usize);
+            for c in text.chars() {
+                match unicode_bidi::bidi_class(c) {
+                    BidiClass::R | BidiClass::AL => rtl += 1,
+                    BidiClass::L => ltr += 1,
+                    _ => {}
+                }
+            }
+            (rtl > 0 && rtl >= ltr).then(Level::rtl)
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypesettingEngineConfig {
     pub page_width_pt: f32,
@@ -364,7 +404,10 @@ impl TypesettingEngine {
             }) * 1.3
         };
 
-        let bidi = BidiInfo::new(&paragraph.text, None);
+        let bidi = BidiInfo::new(
+            &paragraph.text,
+            paragraph_base_level(&paragraph.text, paragraph, base_style),
+        );
         let is_rtl = bidi.paragraphs.first().is_some_and(|p| p.level.is_rtl());
 
         if let Some(ref dc) = dc_opt {
@@ -667,7 +710,10 @@ impl TypesettingEngine {
         }
 
         // 1. Resolve bidi levels once for the whole paragraph.
-        let bidi = BidiInfo::new(text, None);
+        let bidi = BidiInfo::new(
+            text,
+            paragraph_base_level(text, paragraph, base_style),
+        );
         let is_rtl = bidi.paragraphs.first().is_some_and(|p| p.level.is_rtl());
 
         // First-line indent: the first line is narrower by the indent, on the
@@ -1435,6 +1481,10 @@ impl TypesettingEngine {
     /// Typesets an entire DocumentRoot into multi-page layout boxes,
     /// respecting custom page dimensions and margins if present in document settings.
     pub fn typeset_document(&self, doc: &DocumentRoot) -> Vec<PageLayoutBox> {
+        self.paragraph_cache
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .begin_pass();
         let mut active_config = self.config.clone();
         if let Some(settings) = &doc.metadata.document_settings {
             let mm_to_pt = |val: Option<f64>| val.map(|v| (v * 72.0 / 25.4) as f32);
@@ -5411,6 +5461,35 @@ mod tests {
     }
 
     #[test]
+    fn cache_drops_paragraphs_no_longer_laid_out() {
+        let eng = engine();
+        let keep = ParagraphNode::new(
+            tok_core::id::FractionalIndex::new("a"),
+            "default-body",
+            "פסקה שנשארת בכל עימוד",
+        );
+        let keep_id = keep.id;
+        for i in 0..40 {
+            let mut doc = DocumentRoot::new("מטמון");
+            let flow = doc.sections[0].main_flow_mut().unwrap();
+            flow.add_paragraph(keep.clone());
+            // A paragraph made afresh for each layout gets a new id each time.
+            flow.add_paragraph(ParagraphNode::new(
+                tok_core::id::FractionalIndex::new("b"),
+                "default-body",
+                &format!("שורה שנוצרת מחדש {i}"),
+            ));
+            eng.typeset_document(&doc);
+        }
+        let cache = eng.paragraph_cache.read().unwrap_or_else(|p| p.into_inner());
+        assert!(cache.len() <= 10, "cache kept {} entries", cache.len());
+        let hits = cache.metrics().hit_count();
+        assert!(hits >= 39, "the paragraph laid out every time stays: {hits} hits");
+        drop(cache);
+        assert!(eng.invalidate_paragraph(keep_id));
+    }
+
+    #[test]
     fn test_paragraph_cache_integration_in_engine() {
         let mut doc = DocumentRoot::new("מבחן מטמון פסקאות");
         let flow = doc.sections[0].main_flow_mut().unwrap();
@@ -5968,6 +6047,53 @@ mod tests {
             "RTL column 0 must be on the right"
         );
         assert_eq!(pages[2].column_rules.len(), 1);
+    }
+
+    #[test]
+    fn hebrew_paragraph_opening_with_a_latin_word_stays_right_to_left() {
+        let eng = engine();
+        let profile = MeasureProfile::uniform(300.0);
+        let first_rtl = |text: &str, st: Option<&tok_core::styles::ParagraphStyle>| {
+            let lines = eng.typeset_paragraph_shaped_with_style(
+                &para(text),
+                st,
+                DEFAULT_FONT_FAMILY,
+                &profile,
+                11.0,
+                15.0,
+            );
+            assert!(!lines.is_empty(), "{text}");
+            lines[0].is_rtl
+        };
+        assert!(first_rtl("PDF הוא קובץ להדפסה", None));
+        assert!(first_rtl("ISBN 978 של הספר", None));
+        // A paragraph mostly in English is left to the bidi algorithm.
+        assert!(!first_rtl("A quotation in English", None));
+        assert!(!first_rtl("see שלום now", None));
+        // The direction set on the style wins.
+        let ltr = tok_core::styles::ParagraphStyle {
+            direction: Some(tok_core::styles::Progression::Ltr),
+            ..Default::default()
+        };
+        assert!(!first_rtl("PDF הוא קובץ להדפסה", Some(&ltr)));
+        let rtl = tok_core::styles::ParagraphStyle {
+            direction: Some(tok_core::styles::Progression::Rtl),
+            ..Default::default()
+        };
+        assert!(first_rtl("A quotation in English", Some(&rtl)));
+    }
+
+    #[test]
+    fn style_direction_is_part_of_the_cache_key() {
+        let a = tok_core::styles::ParagraphStyle::default();
+        let b = tok_core::styles::ParagraphStyle {
+            direction: Some(tok_core::styles::Progression::Ltr),
+            ..Default::default()
+        };
+        assert_ne!(
+            crate::layout_cache::ParagraphLayoutCache::compute_style_hash(&a),
+            crate::layout_cache::ParagraphLayoutCache::compute_style_hash(&b)
+        );
     }
 
     #[test]

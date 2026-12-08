@@ -19,9 +19,10 @@ mod proof;
 mod svg;
 mod table;
 
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use book::Book;
 
@@ -42,6 +43,20 @@ pub struct Inner {
 
 pub struct AppState(pub Arc<Inner>);
 
+/// Locks that outlive a panic. A panic while a lock is held (a bug in the
+/// engine, say) poisons the lock, and from then on `lock().unwrap()` fails
+/// for good: the book could no longer be saved until the app restarts. The
+/// data under the lock is still whole enough to save, so take it anyway.
+pub trait LockExt<T> {
+    fn lk(&self) -> MutexGuard<'_, T>;
+}
+
+impl<T> LockExt<T> for Mutex<T> {
+    fn lk(&self) -> MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
 /// Until 0.0.1 the app was called "typeset-ui" and kept its settings, recent
 /// books and font list under another folder. Copy them over once.
 fn migrate_old_data(dir: &std::path::Path) {
@@ -57,6 +72,105 @@ fn migrate_old_data(dir: &std::path::Path) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
+        cmds::app_init,
+        cmds::typing,
+        cmds::save_settings,
+        cmds::new_book,
+        cmds::open_book,
+        cmds::save_book,
+        cmds::save_copy,
+        cmds::close_book,
+        cmds::forget_recent,
+        cmds::structure,
+        cmds::layout_info,
+        cmds::page_svg,
+        cmds::insert_image,
+        cmds::page_tpl_catalog,
+        cmds::page_tpl_new,
+        cmds::set_page_tpl,
+        cmds::page_tpl_preview,
+        cmds::set_image,
+        cmds::set_note_image,
+        cmds::set_note_table,
+        cmds::image_data,
+        cmds::part_paragraphs,
+        cmds::replace_paragraphs,
+        cmds::set_paragraph_style,
+        cmds::add_part,
+        cmds::delete_part,
+        cmds::move_part,
+        cmds::update_part,
+        cmds::get_design,
+        cmds::set_design,
+        cmds::add_head_style,
+        cmds::set_head_level,
+        cmds::remove_head_style,
+        cmds::add_text_style,
+        cmds::remove_text_style,
+        cmds::apply_template,
+        cmds::set_cover,
+        cmds::list_fonts,
+        cmds::undo,
+        cmds::redo,
+        cmds::mark_step,
+        cmds::set_book_info,
+        cmds::waive,
+        cmds::unwaive,
+        cmds::find_text,
+        cmds::replace_text,
+        cmds::template_preview,
+        cmds::dismiss_notice,
+        cmds::reveal,
+        cmds::docx_preview,
+        cmds::pick_file,
+        cmds::pick_files,
+        cmds::insert_docx,
+        cmds::add_part_docx,
+        cmds::move_heading,
+        cmds::wizard_preview,
+        cmds::locate,
+        cmds::fix_line,
+        cmds::fix_all,
+        cmds::stop_fix_all,
+        cmds::caret_box,
+        cmds::hit_text,
+        cmds::set_page_break,
+        cmds::set_head_col_end,
+        cmds::set_toc_entry,
+        cmds::set_paragraphs_numbered,
+        cmds::set_toc_ornament,
+        cmds::set_divider_image,
+        cmds::set_toc_style,
+        library::library_scan,
+        library::library_pick_dir,
+        library::library_use,
+        libpack::libpack_status,
+        libpack::libpack_download,
+        libpack::libpack_import,
+        cmds::set_chapter_end_ornament,
+        cmds::set_chapter_ornament,
+        cmds::set_note_sep_ornament,
+        cmds::set_header_leader_ornament,
+        cmds::delete_empty_paragraphs,
+        cmds::pages_content,
+        cmds::delete_paragraphs,
+        cmds::fit_paragraph,
+        cmds::reset_paragraph_fit,
+        cmds::paragraph_fits,
+        cmds::fix_columns,
+        cmds::part_footnotes,
+        cmds::add_footnote,
+        cmds::set_footnote,
+        export::export_preflight,
+        export::pick_save_path,
+        export::export_pdf,
+        export::open_path,
+        export::open_folder,
+        proof::proof_run,
+        proof::proof_fix,
+        proof::proof_ignore,
+    ];
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -90,110 +204,25 @@ pub fn run() {
                 if let Ok(j) = serde_json::to_string(&list) {
                     let _ = std::fs::write(bg.data_dir.join("fonts.json"), j);
                 }
-                *bg.catalog.lock().unwrap() = list;
+                *bg.catalog.lk() = list;
             });
             app.manage(AppState(inner));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            cmds::app_init,
-            cmds::typing,
-            cmds::save_settings,
-            cmds::new_book,
-            cmds::open_book,
-            cmds::save_book,
-            cmds::save_copy,
-            cmds::close_book,
-            cmds::forget_recent,
-            cmds::structure,
-            cmds::layout_info,
-            cmds::page_svg,
-            cmds::insert_image,
-            cmds::page_tpl_catalog,
-            cmds::page_tpl_new,
-            cmds::set_page_tpl,
-            cmds::page_tpl_preview,
-            cmds::set_image,
-            cmds::set_note_image,
-            cmds::set_note_table,
-            cmds::image_data,
-            cmds::part_paragraphs,
-            cmds::replace_paragraphs,
-            cmds::set_paragraph_style,
-            cmds::add_part,
-            cmds::delete_part,
-            cmds::move_part,
-            cmds::update_part,
-            cmds::get_design,
-            cmds::set_design,
-            cmds::add_head_style,
-            cmds::set_head_level,
-            cmds::remove_head_style,
-            cmds::add_text_style,
-            cmds::remove_text_style,
-            cmds::apply_template,
-            cmds::set_cover,
-            cmds::list_fonts,
-            cmds::undo,
-            cmds::redo,
-            cmds::mark_step,
-            cmds::set_book_info,
-            cmds::waive,
-            cmds::unwaive,
-            cmds::find_text,
-            cmds::replace_text,
-            cmds::template_preview,
-            cmds::dismiss_notice,
-            cmds::reveal,
-            cmds::docx_preview,
-            cmds::pick_file,
-            cmds::pick_files,
-            cmds::insert_docx,
-            cmds::add_part_docx,
-            cmds::move_heading,
-            cmds::wizard_preview,
-            cmds::locate,
-            cmds::fix_line,
-            cmds::fix_all,
-            cmds::stop_fix_all,
-            cmds::caret_box,
-            cmds::hit_text,
-            cmds::set_page_break,
-            cmds::set_head_col_end,
-            cmds::set_toc_entry,
-            cmds::set_paragraphs_numbered,
-            cmds::set_toc_ornament,
-            cmds::set_divider_image,
-            cmds::set_toc_style,
-            library::library_scan,
-            library::library_pick_dir,
-            library::library_use,
-            libpack::libpack_status,
-            libpack::libpack_download,
-            libpack::libpack_import,
-            cmds::set_chapter_end_ornament,
-            cmds::set_chapter_ornament,
-            cmds::set_note_sep_ornament,
-            cmds::set_header_leader_ornament,
-            cmds::delete_empty_paragraphs,
-            cmds::pages_content,
-            cmds::delete_paragraphs,
-            cmds::fit_paragraph,
-            cmds::reset_paragraph_fit,
-            cmds::paragraph_fits,
-            cmds::fix_columns,
-            cmds::part_footnotes,
-            cmds::add_footnote,
-            cmds::set_footnote,
-            export::export_preflight,
-            export::pick_save_path,
-            export::export_pdf,
-            export::open_path,
-            export::open_folder,
-            proof::proof_run,
-            proof::proof_fix,
-            proof::proof_ignore,
-        ])
+        .invoke_handler(move |invoke: tauri::ipc::Invoke| {
+            // A panic in a command (a bug in the engine, say) would take the
+            // whole program down with the user's unsaved work. Catch it, and
+            // answer the call with an error instead, so the interface goes on
+            // and the book can still be saved.
+            let resolver = invoke.resolver.clone();
+            match std::panic::catch_unwind(AssertUnwindSafe(|| handler(invoke))) {
+                Ok(handled) => handled,
+                Err(_) => {
+                    resolver.reject("הפעולה נעצרה בגלל תקלה פנימית. אפשר להמשיך לעבוד ולשמור את הספר.");
+                    true
+                }
+            }
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
@@ -501,4 +530,24 @@ pub fn debug_page_templates(out: &std::path::Path, size: &str) -> Result<usize, 
     }
     let _ = std::fs::write(out.with_extension("html"), html);
     Ok(lay.pages.len())
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::LockExt;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_lock_held_through_a_panic_still_opens() {
+        let m = Arc::new(Mutex::new(5));
+        let m2 = m.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = m2.lock().unwrap();
+            panic!("engine bug");
+        })
+        .join();
+        assert!(m.is_poisoned());
+        *m.lk() += 1;
+        assert_eq!(*m.lk(), 6);
+    }
 }

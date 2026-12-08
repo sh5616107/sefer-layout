@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 
-use crate::AppState;
+use crate::{AppState, LockExt};
 
 type Res<T> = Result<T, String>;
 
@@ -192,7 +192,7 @@ pub struct LibScan {
 pub async fn library_scan(app: AppHandle, st: State<'_, AppState>) -> Res<LibScan> {
     let data = st.0.data_dir.clone();
     let pack = crate::libpack::items(&data);
-    let Some(dir) = st.0.settings.lock().unwrap().ornament_dir.clone() else {
+    let Some(dir) = st.0.settings.lk().ornament_dir.clone() else {
         return Ok(LibScan { dir: None, items: Vec::new(), pack });
     };
     let root = PathBuf::from(&dir);
@@ -256,14 +256,14 @@ pub async fn library_scan(app: AppHandle, st: State<'_, AppState>) -> Res<LibSca
 /// Asks for the library folder and keeps it in the settings.
 #[tauri::command]
 pub async fn library_pick_dir(st: State<'_, AppState>) -> Res<Option<String>> {
-    let cur = st.0.settings.lock().unwrap().ornament_dir.clone();
+    let cur = st.0.settings.lk().ornament_dir.clone();
     let mut d = rfd::FileDialog::new().set_title("תיקיית העיטורים והמסגרות");
     if let Some(c) = cur.as_ref() {
         d = d.set_directory(c);
     }
     let Some(p) = d.pick_folder() else { return Ok(None) };
     let s = p.to_string_lossy().to_string();
-    let mut g = st.0.settings.lock().unwrap();
+    let mut g = st.0.settings.lk();
     g.ornament_dir = Some(s.clone());
     crate::files::save_settings(&st.0.data_dir, &g);
     Ok(Some(s))
@@ -298,7 +298,7 @@ pub struct LibImg {
 #[tauri::command]
 pub fn library_use(path: String, st: State<'_, AppState>) -> Res<LibImg> {
     if let Some(id) = path.strip_prefix(crate::libpack::PREFIX) {
-        let mut g = st.0.book.lock().map_err(|e| e.to_string())?;
+        let mut g = st.0.book.lk();
         let b = g.as_mut().ok_or("אין ספר פתוח")?;
         if b.readonly {
             return Err("הספר פתוח לקריאה בלבד.".into());
@@ -322,7 +322,7 @@ pub fn library_use(path: String, st: State<'_, AppState>) -> Res<LibImg> {
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
     let asset = format!("images/{hash:016x}.{ext}");
-    let mut g = st.0.book.lock().map_err(|e| e.to_string())?;
+    let mut g = st.0.book.lk();
     let b = g.as_mut().ok_or("אין ספר פתוח")?;
     if b.readonly {
         return Err("הספר פתוח לקריאה בלבד.".into());
