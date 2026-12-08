@@ -984,7 +984,7 @@ export class Editor {
       { label: "הדבק", hint: "Ctrl+V", disabled: ro || !text, onClick: () => void this.pasteFromClipboard(text!) },
       { label: "", sep: true, onClick: () => {} },
       ...(text ? [{ label: "סגנון הפסקה…", onClick: () => this.styleMenuAt(id, e.clientX, e.clientY) }] : []),
-      ...(text && !blk.dataset.image ? [{ label: "הוסף למפתח…", disabled: ro || !hasSel, onClick: () => addToIndex(sel!.toString(), id) }] : []),
+      ...(text && !blk.dataset.image ? [{ label: "הוסף למפתח…", hint: "Ctrl+Alt+I", disabled: ro || !hasSel, onClick: () => addToIndex(sel!.toString(), id) }] : []),
       ...(text && !blk.dataset.image
         ? [this.isNumbered(id)
             ? { label: "הסר מספור מהפסקה", disabled: ro, onClick: () => void this.numberPicked(false, [id]) }

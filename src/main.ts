@@ -22,6 +22,7 @@ import { checkOnStartup } from "./update";
 import { browseLibrary } from "./library";
 import { headMenu, startHeadDrag } from "./headdrag";
 import { startTour, tourOnFirstRun } from "./help";
+import { indexSelection } from "./bookindex";
 import { rememberPlace, restoreCaret, restorePlace, wirePlace } from "./resume";
 
 let mounted = false;
@@ -316,6 +317,11 @@ function wireGlobal() {
     if (e.code === "F1") { e.preventDefault(); startTour(); return; }
     if (e.code === "F8") { e.preventDefault(); nextError(e.shiftKey ? -1 : 1); return; }
     if (!mod) return;
+    if (e.altKey && e.code === "KeyI") {
+      e.preventDefault();
+      indexSelection();
+      return;
+    }
     if (e.altKey && (e.code === "KeyF" || e.code === "KeyG")) {
       e.preventDefault();
       void insertFootnote(e.code === "KeyG");

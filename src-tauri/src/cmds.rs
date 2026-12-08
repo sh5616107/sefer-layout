@@ -5265,6 +5265,8 @@ pub struct IndexFound {
     /// The pages, as printed in the index ("" when not found).
     pages: String,
     count: usize,
+    /// The first page it is on (an index into the layout), to turn to.
+    first: Option<usize>,
 }
 
 /// Where each index entry was found in the last layout, and how many places
@@ -5280,7 +5282,7 @@ pub fn index_info(st: State<'_, AppState>) -> Res<(Vec<IndexFound>, usize)> {
             .iter()
             .map(|e| {
                 let pages = l.index_pages.get(&e.id).cloned().unwrap_or_default();
-                IndexFound { id: e.id.clone(), pages: crate::bookindex::page_list(&pages, &l.labels), count: pages.len() }
+                IndexFound { id: e.id.clone(), pages: crate::bookindex::page_list(&pages, &l.labels), count: pages.len(), first: pages.first().copied() }
             })
             .collect();
         Ok((found, l.index_lost))
