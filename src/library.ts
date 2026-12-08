@@ -298,7 +298,7 @@ function useMenu(anchor: HTMLElement, it: LibItem, close: () => void) {
   if (!st) return;
   if (st.readonly) return void toast("הספר פתוח לקריאה בלבד", { error: true });
   const part = st.parts.find((p) => p.id === S.part);
-  const textPart = !!part && !part.page && !["cover", "toc", "copyright"].includes(part.kind);
+  const textPart = !!part && !part.page && !(["cover", "toc", "copyright"].includes(part.kind) || !!part.auto);
   const run = (f: (img: LibImg) => Promise<unknown>, done: string) => async () => {
     const img = await take(it.path);
     if (!img) return;

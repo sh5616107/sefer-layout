@@ -10,6 +10,7 @@ import { selectPart, setTab } from "./parts";
 import { setView } from "./pages";
 import { emit, goTo, mutate, S } from "./state";
 import { debounce, h, toast } from "./ui";
+import { buildSourcesIndex, checkSources } from "./sources";
 import { startTour } from "./help";
 
 /** The command palette (spec 1.1): plain Hebrew phrases are matched to
@@ -67,6 +68,8 @@ function commands(): Cmd[] {
     { label: "גופן הטקסט", words: "גופן", hint: "הגדרה", run: () => openField("גופן הטקסט") },
     { label: "חיפוש והחלפה", words: "חפש החלף", hint: "Ctrl+H", run: () => findDialog() },
     { label: "הגהה", words: "הגהה בדיקה איות", hint: "F7", run: () => openProof() },
+    { label: "בדוק מקורות מול אוצריא", words: "מקורות מראי מקומות ציטוטים אוצריא בדיקה", run: () => void checkSources() },
+    { label: "בנה מפתח מקורות", words: "מפתח מקורות פסוקים מראי מקומות", run: () => void buildSourcesIndex() },
     { label: "הוסף תוכן מקובץ Word", words: "וורד word ייבוא יבוא קובץ קבצים docx חבורה הוסף תוכן", run: () => void editor.insertWord() },
     { label: "ספריית עיטורים ומסגרות", words: "ספרייה עיטור עיטורים מסגרת מסגרות קישוט תמונה", run: () => browseLibrary() },
     { label: "מחשבון עובי שדרה", words: "שדרה עובי כריכה גב נייר עמודים מחשבון כריכה רכה קשה", run: () => openSpineCalc() },

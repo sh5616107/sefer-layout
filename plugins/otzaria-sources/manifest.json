@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "com.keterhasefer.sources",
+  "name": "מקורות לכתר",
+  "version": "0.1.0",
+  "description": "בודק את מראי המקומות והציטוטים של ספר שמעומד בכתר הספר מול הספרים שבאוצריא.",
+  "author": "כתר הספר",
+  "entrypoint": "index.html",
+  "icon": "icon/icon.png",
+  "minAppVersion": "0.9.98.1",
+  "sdkVersion": "1.x",
+  "permissions": ["library.books.read", "library.content.read", "network.localhost"],
+  "network": { "enabled": true, "allowlist": ["http://127.0.0.1:36917"] },
+  "contributes": {
+    "toolTab": { "title": "מקורות לכתר", "order": 300, "defaultPinned": true }
+  }
+}

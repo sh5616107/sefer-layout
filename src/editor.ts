@@ -6,6 +6,8 @@ import { dedicationForm, offerTemplates } from "./dedication";
 import { libSlot, type LibImg } from "./library";
 import { tip } from "./help";
 import { notes } from "./notes";
+import { addToIndex, indexPartView } from "./bookindex";
+import { sourcesPartView } from "./sources";
 
 /** Text of the book in editable blocks. Each paragraph is its own editable
  * block so a structural change is always an explicit command to the engine. */
@@ -982,6 +984,7 @@ export class Editor {
       { label: "הדבק", hint: "Ctrl+V", disabled: ro || !text, onClick: () => void this.pasteFromClipboard(text!) },
       { label: "", sep: true, onClick: () => {} },
       ...(text ? [{ label: "סגנון הפסקה…", onClick: () => this.styleMenuAt(id, e.clientX, e.clientY) }] : []),
+      ...(text && !blk.dataset.image ? [{ label: "הוסף למפתח…", disabled: ro || !hasSel, onClick: () => addToIndex(sel!.toString(), id) }] : []),
       ...(text && !blk.dataset.image
         ? [this.isNumbered(id)
             ? { label: "הסר מספור מהפסקה", disabled: ro, onClick: () => void this.numberPicked(false, [id]) }
@@ -1170,6 +1173,7 @@ export class Editor {
       return;
     }
     if (part.kind === "toc") return this.renderToc(part);
+    if (part.kind === "index" && part.auto) return part.index_list === "sources" ? sourcesPartView(this.el) : indexPartView(this.el);
     if (part.page) {
       this.el.replaceChildren(dedicationForm(partId, part.page, () => void this.load(partId)));
       return;
@@ -1320,7 +1324,7 @@ export class Editor {
     const note = notes.current();
     if (note) return void notes.addImage(note, file);
     const part = S.st?.parts.find((p) => p.id === this.partId);
-    if (!part || ["cover", "toc", "copyright"].includes(part.kind)) return void toast("בחר חלק עם טקסט כדי להוסיף בו תמונה");
+    if (!part || (["cover", "toc", "copyright"].includes(part.kind) || !!part.auto)) return void toast("בחר חלק עם טקסט כדי להוסיף בו תמונה");
     if (part.page) return void toast("בדף מוכן אין מקום לתמונה. עבור לטקסט חופשי כדי להוסיף תמונה.");
     await this.flushAll();
     const path = file ?? (await call<string | null>("pick_file", { title: "בחירת תמונה", exts: ["png", "jpg", "jpeg"] }));
@@ -1346,7 +1350,7 @@ export class Editor {
   async insertDivider() {
     if (S.st?.readonly) return void toast("הספר פתוח לקריאה בלבד", { error: true });
     const part = S.st?.parts.find((p) => p.id === this.partId);
-    if (!part || ["cover", "toc", "copyright", "blank"].includes(part.kind) || part.page) return void toast("בחר חלק עם טקסט (למשל גוף הספר) כדי להוסיף בו חוצץ");
+    if (!part || (["cover", "toc", "copyright", "blank"].includes(part.kind) || !!part.auto) || part.page) return void toast("בחר חלק עם טקסט (למשל גוף הספר) כדי להוסיף בו חוצץ");
     await this.flushAll();
     const cur = this.currentBlock();
     const after = cur && this.el.contains(cur) ? cur.dataset.id ?? null : null;
@@ -1375,7 +1379,7 @@ export class Editor {
     if (S.st?.readonly) return void toast("הספר פתוח לקריאה בלבד", { error: true });
     const partId = this.partId || S.part;
     const part = S.st?.parts.find((p) => p.id === partId);
-    if (!part || ["cover", "toc", "copyright", "blank"].includes(part.kind) || part.page)
+    if (!part || (["cover", "toc", "copyright", "blank"].includes(part.kind) || !!part.auto) || part.page)
       return void toast("בחר חלק עם טקסט (למשל גוף הספר) כדי להוסיף אליו תוכן מקובץ Word");
     await this.flushAll();
     const paths = files ?? (await call<string[] | null>("pick_files", { title: "הוספה מקובץ Word (אפשר כמה קבצים יחד)", exts: ["docx", "txt"] }));
@@ -1730,7 +1734,7 @@ export class Editor {
     const note = notes.current();
     if (note) return void notes.addTable(note);
     const part = S.st?.parts.find((p) => p.id === this.partId);
-    if (!part || ["cover", "toc", "copyright", "blank"].includes(part.kind) || part.page) return void toast("בחר חלק עם טקסט (למשל גוף הספר) כדי להוסיף בו טבלה");
+    if (!part || (["cover", "toc", "copyright", "blank"].includes(part.kind) || !!part.auto) || part.page) return void toast("בחר חלק עם טקסט (למשל גוף הספר) כדי להוסיף בו טבלה");
     await this.flushAll();
     const cur = this.currentBlock();
     const here = cur && this.el.contains(cur) ? cur : null;

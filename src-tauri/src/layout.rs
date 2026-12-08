@@ -96,14 +96,32 @@ pub struct Layout {
     /// done again until the two are the same).
     pub table_heads: HashSet<tok_core::id::NodeId>,
     pub table_heads_found: HashSet<tok_core::id::NodeId>,
+    /// The pages each index entry was found on, by entry id, and the places
+    /// marked by hand whose paragraph is gone (see `bookindex`).
+    pub index_pages: HashMap<String, Vec<usize>>,
+    pub index_lost: usize,
 }
 
 pub fn gematria_label(n: usize) -> String {
     GematriaEngine::to_hebrew_numeral(n)
 }
 
-fn is_generated(kind: &str) -> bool {
-    kind == "cover" || kind == "toc"
+fn is_generated(pm: &PartMeta) -> bool {
+    pm.kind == "cover" || pm.kind == "toc" || is_auto_index(pm)
+}
+
+/// An index part built from the book's index entries.
+pub fn is_auto_index(pm: &PartMeta) -> bool {
+    pm.kind == "index" && pm.auto
+}
+
+/// The parts whose pages the index does not look in: the generated ones.
+fn generated_parts(doc: &DocumentRoot, meta: &UiMeta) -> HashSet<String> {
+    doc.sections
+        .iter()
+        .map(|s| s.id.to_string())
+        .filter(|id| meta.parts.get(id).is_some_and(is_generated))
+        .collect()
 }
 
 fn new_par(style: &str, text: &str, idx: &mut Option<FractionalIndex>) -> ParagraphNode {
@@ -141,18 +159,21 @@ fn fill_generated(
     meta: &UiMeta,
     headings: &[HeadingRef],
     labels_by_par: &HashMap<String, String>,
+    index_lines: &HashMap<String, Vec<(&'static str, String)>>,
     engine: &TypesettingEngine,
     content_w: f32,
 ) {
     let d = &meta.design;
     for sec in doc.sections.iter_mut() {
         let pm = meta.parts.get(&sec.id.to_string()).cloned().unwrap_or_default();
-        if !is_generated(&pm.kind) {
+        if !is_generated(&pm) {
             continue;
         }
         let mut idx = None;
         let mut pars: Vec<ParagraphNode> = Vec::new();
-        if pm.kind == "cover" && meta.cover.image.is_some() {
+        if is_auto_index(&pm) {
+            pars = index_lines.get(&pm.index_list).map(|v| v.iter().map(|(st, t)| new_par(st, t, &mut idx)).collect()).unwrap_or_default();
+        } else if pm.kind == "cover" && meta.cover.image.is_some() {
             pars.push(cover_picture(meta, engine, &mut idx));
         } else if pm.kind == "cover" && !meta.cover.rows.is_empty() {
             pars = crate::pagetpl::cover_row_pars(meta).into_iter().map(|(p, _)| p).collect();
@@ -246,7 +267,7 @@ fn collect_headings(doc: &DocumentRoot, meta: &UiMeta) -> Vec<HeadingRef> {
     let d = &meta.design;
     for sec in &doc.sections {
         let pm = meta.parts.get(&sec.id.to_string()).cloned().unwrap_or_default();
-        if !pm.in_toc || is_generated(&pm.kind) {
+        if !pm.in_toc || is_generated(&pm) {
             continue;
         }
         let Some(flow) = sec.main_flow() else { continue };
@@ -1050,6 +1071,17 @@ fn layout_once(
         .sections
         .iter()
         .any(|s| meta.parts.get(&s.id.to_string()).is_some_and(|p| p.kind == "toc"));
+    // The lists printed by the automatic index parts (subjects, sources).
+    let index_lists: HashSet<String> = doc
+        .sections
+        .iter()
+        .filter_map(|s| meta.parts.get(&s.id.to_string()).filter(|p| is_auto_index(p)).map(|p| p.index_list.clone()))
+        .collect();
+    let has_index = !index_lists.is_empty();
+    let all_lines = |found: &HashMap<String, Vec<usize>>, labels: &[String]| -> HashMap<String, Vec<(&'static str, String)>> {
+        index_lists.iter().map(|l| (l.clone(), crate::bookindex::lines(&meta.index, l, found, labels))).collect()
+    };
+    let skip_parts = generated_parts(&doc, meta);
 
     let mut headings = collect_headings(&doc, meta);
     // A trial starts from the page numbers of the layout it is tried on.
@@ -1061,7 +1093,16 @@ fn layout_once(
             .collect(),
         None => HashMap::new(),
     };
-    fill_generated(&mut doc, meta, &headings, &labels_by_par, engine, content.width);
+    // The index the same: a trial keeps the pages it started from.
+    let (mut index_pages, mut index_lost) = match base {
+        Some(b) => (b.index_pages.clone(), b.index_lost),
+        None => (HashMap::new(), 0),
+    };
+    let mut index_lines = match base {
+        Some(b) => all_lines(&index_pages, &b.labels),
+        None => all_lines(&HashMap::new(), &[]),
+    };
+    fill_generated(&mut doc, meta, &headings, &labels_by_par, &index_lines, engine, content.width);
     crate::pagetpl::frame_cover(&mut doc, meta, engine);
 
     let mut pages = engine.typeset_document(&doc);
@@ -1074,11 +1115,19 @@ fn layout_once(
     // it started from.
     if let Some(b) = base {
         stable = b.stable;
-    } else if has_toc {
+    } else if has_toc || has_index {
         stable = false;
         for _ in 0..5 {
             let firsts = first_page_by_par(&pages);
             let mut changed = false;
+            if has_index {
+                (index_pages, index_lost) = crate::bookindex::find_pages(&meta.index, &pages, &page_part, &skip_parts);
+                let next = all_lines(&index_pages, &labels);
+                if next != index_lines {
+                    index_lines = next;
+                    changed = true;
+                }
+            }
             for h in headings.iter_mut() {
                 let page = firsts.get(&h.id).copied().unwrap_or(0);
                 h.page = page;
@@ -1091,7 +1140,7 @@ fn layout_once(
                 stable = true;
                 break;
             }
-            fill_generated(&mut doc, meta, &headings, &labels_by_par, engine, content.width);
+            fill_generated(&mut doc, meta, &headings, &labels_by_par, &index_lines, engine, content.width);
             crate::pagetpl::frame_cover(&mut doc, meta, engine);
             pages = engine.typeset_document(&doc);
             part_of_par = par_to_section(&doc);
@@ -1136,7 +1185,7 @@ fn layout_once(
             severity: "error".into(),
             page: 0,
             title: "מספרי העמודים לא התייצבו".into(),
-            message: "מספרי העמודים בתוכן העניינים משתנים בכל חישוב, כי התוכן עצמו משנה את מספר העמודים.".into(),
+            message: "מספרי העמודים בתוכן העניינים או במפתח משתנים בכל חישוב, כי הם עצמם משנים את מספר העמודים.".into(),
             suggestion: "קבע ידנית את מספר העמודים של תוכן העניינים, או קצר אותו.".into(),
             anchor: None,
             anchor_hash: None,
@@ -1167,6 +1216,8 @@ fn layout_once(
         fn_numbers,
         table_heads: table_heads.clone(),
         table_heads_found,
+        index_pages,
+        index_lost,
     }
 }
 
