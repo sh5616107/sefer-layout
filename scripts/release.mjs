@@ -21,6 +21,8 @@ const REPO = "sh5616107/keter-hasefer";
 /** The installer's file name on the release page (ASCII, so GitHub keeps it as is). */
 const ASSET = (v) => `Keter-HaSefer_${v}_x64-setup.exe`;
 const KEY = join(homedir(), ".tauri", "sefer-layout.key");
+/** The public source repository (TOK-NCCL 1.2, section 4.2: every installer links to its full source). */
+const SOURCE_REPO = "sh5616107/sefer-layout";
 
 const root = join(import.meta.dirname, "..");
 const conf = JSON.parse(readFileSync(join(root, "src-tauri", "tauri.conf.json"), "utf8"));
@@ -88,7 +90,9 @@ writeFileSync(
     2,
   ),
 );
-writeFileSync(join(out, "notes.md"), notes || `גרסה ${version}`);
+const commit = execSync("git rev-parse HEAD", { cwd: root, encoding: "utf8" }).trim();
+const sourceLine = `קוד המקור המלא של גרסה זו: https://github.com/${SOURCE_REPO}/tree/${commit}`;
+writeFileSync(join(out, "notes.md"), `${notes || `גרסה ${version}`}\n\n${sourceLine}\n`);
 
 console.log(`Publishing v${version} to ${REPO}…`);
 run(`gh release create v${version} --repo ${REPO} --title "${version}" --notes-file "${join(out, "notes.md")}" "${join(out, asset)}" "${join(out, "latest.json")}"`);

@@ -59,7 +59,8 @@ export function openAbout() {
     h("p", { class: "muted small" }, "גרסה ", ver, ` · גרסת המנוע: ${S.init?.engine_version ?? ""}`),
     h("div", { class: "row" }, h("button", { class: "pill", text: "בדוק עדכונים", onclick: () => checkNow() })),
     h("p", { class: "para small", text: "הממשק מופץ תחת הרישיון TOK-NCCL 1.2, עם קוד המקור המלא. הזכויות במנוע שייכות ל-TypesetOK ולבעלי הזכויות בו." }),
-    h("p", { class: "para small" }, "קוד המקור של המנוע: ", h("a", { href: "https://github.com/TypesetOK/typesetok", target: "_blank", text: "github.com/TypesetOK/typesetok" })),
+    h("p", { class: "para small" }, "קוד המקור של כתר הספר: ", h("a", { href: "https://github.com/sh5616107/sefer-layout", target: "_blank", text: "github.com/sh5616107/sefer-layout" })),
+    h("p", { class: "para small" }, "המנוע המקורי: ", h("a", { href: "https://github.com/TypesetOK/typesetok", target: "_blank", text: "github.com/TypesetOK/typesetok" })),
     h("p", { class: "para small", text: "גופנים מובנים: Frank Ruhl Libre, David Libre, Noto Serif Hebrew, Noto Rashi Hebrew, תחת רישיון SIL OFL." }),
     h("p", { class: "muted small", text: "אין בתוכנה טלמטריה, חשבונות או שירותי ענן. התוכנה פונה לרשת רק כדי לבדוק אם יש גרסה חדשה." }),
   );
