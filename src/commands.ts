@@ -3,6 +3,7 @@ import { findDialog } from "./find";
 import { openExport } from "./export";
 import { openProof } from "./proof";
 import { browseLibrary } from "./library";
+import { openSpineCalc } from "./spine";
 import { openSettings, openAbout } from "./settings";
 import { editor } from "./editor";
 import { selectPart, setTab } from "./parts";
@@ -68,6 +69,7 @@ function commands(): Cmd[] {
     { label: "הגהה", words: "הגהה בדיקה איות", hint: "F7", run: () => openProof() },
     { label: "הוסף תוכן מקובץ Word", words: "וורד word ייבוא יבוא קובץ קבצים docx חבורה הוסף תוכן", run: () => void editor.insertWord() },
     { label: "ספריית עיטורים ומסגרות", words: "ספרייה עיטור עיטורים מסגרת מסגרות קישוט תמונה", run: () => browseLibrary() },
+    { label: "מחשבון עובי שדרה", words: "שדרה עובי כריכה גב נייר עמודים מחשבון כריכה רכה קשה", run: () => openSpineCalc() },
     { label: "ייצוא", words: "ייצוא pdf דפוס הגהה", hint: "Ctrl+E", run: () => openExport() },
     { label: "שגיאות", words: "שגיאות התראות", hint: "F8", run: () => { S.leftPanel = "errors"; emit("panel"); } },
     { label: "תצוגת פריסה כפולה", words: "פריסה כפולה שני עמודים", run: () => setView("spread") },

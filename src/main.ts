@@ -5,6 +5,7 @@ import { mountDesign } from "./design";
 import { editor } from "./editor";
 import { counts, mountErrors, nextError } from "./errors";
 import { openExport } from "./export";
+import { openSpineCalc } from "./spine";
 import { findDialog } from "./find";
 import { mountPages, setView } from "./pages";
 import { insertFootnote, mountNotes } from "./notes";
@@ -264,6 +265,7 @@ function fileMenu(anchor: HTMLElement) {
     { label: "חיפוש והחלפה", hint: "Ctrl+H", onClick: () => findDialog() },
     { label: "פלטת פקודות", hint: "Ctrl+K", onClick: () => runCommandPalette() },
     { label: "ספריית עיטורים ומסגרות…", onClick: () => browseLibrary() },
+    { label: "מחשבון עובי שדרה…", onClick: () => openSpineCalc() },
     { label: "", sep: true, onClick: () => {} },
     { label: "הגדרות", onClick: () => openSettings() },
     { label: "סיור מודרך", hint: "F1", onClick: () => startTour() },
