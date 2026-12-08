@@ -369,6 +369,9 @@ fn parse_styles(xml: &str) -> Styles {
 /// as lines of text, its cells side by side.
 #[derive(Clone, Debug, Default)]
 pub struct ImpNote {
+    /// An endnote: it becomes a note of the second stream (sources), set
+    /// at the foot of the page like the footnotes.
+    pub end: bool,
     pub text: String,
     pub spans: Vec<(usize, usize, bool, bool, bool)>,
     pub image: Option<ImpImage>,
@@ -470,6 +473,25 @@ fn note_of(raws: &[RawPara]) -> ImpNote {
 /// The footnotes of a Word file (`word/footnotes.xml`) by their ids, each
 /// read as the body is (its runs, tables and pictures).
 fn parse_footnotes(xml: &str) -> HashMap<String, ImpNote> {
+    parse_notes(xml, b"w:footnote", false)
+}
+
+/// The key of endnote `id` among the notes: apart from the footnotes', which
+/// Word numbers from the same ids.
+fn endnote_key(id: &str) -> String {
+    format!("e{id}")
+}
+
+/// The endnotes of a Word file (`word/endnotes.xml`), by `endnote_key`.
+fn parse_endnotes(xml: &str) -> HashMap<String, ImpNote> {
+    parse_notes(xml, b"w:endnote", true)
+        .into_iter()
+        .map(|(id, n)| (endnote_key(&id), n))
+        .collect()
+}
+
+/// The notes (elements `tag`) of a Word notes part, by their ids.
+fn parse_notes(xml: &str, tag: &[u8], end: bool) -> HashMap<String, ImpNote> {
     let mut m = HashMap::new();
     let mut r = Reader::from_str(xml);
     // The note being read: its id and where its content starts in `xml`.
@@ -477,16 +499,16 @@ fn parse_footnotes(xml: &str) -> HashMap<String, ImpNote> {
     loop {
         let before = r.buffer_position() as usize;
         match r.read_event() {
-            Ok(Event::Start(e)) if e.name().as_ref() == b"w:footnote" => {
+            Ok(Event::Start(e)) if e.name().as_ref() == tag => {
                 // Separators and the like are not notes.
                 let sep = attr(&e, b"w:type").is_some_and(|t| t != "normal");
                 open = if sep { None } else { attr(&e, b"w:id").map(|id| (id, r.buffer_position() as usize)) };
             }
-            Ok(Event::End(e)) if e.name().as_ref() == b"w:footnote" => {
+            Ok(Event::End(e)) if e.name().as_ref() == tag => {
                 if let Some((id, from)) = open.take() {
                     let inner = &xml[from.min(before)..before];
                     let (raws, _) = parse_document(inner, &HashMap::new(), &mut Vec::new());
-                    m.insert(id, note_of(&raws));
+                    m.insert(id, ImpNote { end, ..note_of(&raws) });
                 }
             }
             Ok(Event::Eof) | Err(_) => break,
@@ -552,7 +574,9 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
     let styles = read_entry(&mut z, "word/styles.xml")
         .map(|x| parse_styles(&x))
         .unwrap_or(Styles { defs: HashMap::new(), default_id: None, default_size: None });
-    let notes_map = read_entry(&mut z, "word/footnotes.xml").map(|x| parse_footnotes(&x)).unwrap_or_default();
+    let mut notes_map = read_entry(&mut z, "word/footnotes.xml").map(|x| parse_footnotes(&x)).unwrap_or_default();
+    // Endnotes come to the foot of the page too, as the second stream.
+    notes_map.extend(read_entry(&mut z, "word/endnotes.xml").map(|x| parse_endnotes(&x)).unwrap_or_default());
 
     let mut report = Vec::new();
     let (raws, extras) = parse_document(&doc_xml, &notes_map, &mut report);
@@ -564,6 +588,7 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
     let mut paras: Vec<(ImpPara, bool)> = Vec::new();
     let mut looks: Vec<Option<Look>> = Vec::new();
     let mut footnotes = 0usize;
+    let mut endnotes = 0usize;
     // Pictures and tables in the footnotes: those after the first in a
     // note are not kept as such; the first tables are.
     let (mut note_pics, mut note_tables, mut kept_tables) = (0usize, 0usize, 0usize);
@@ -623,6 +648,7 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
                 s.1 = s.1.min(keep);
             }
             footnotes += rp.notes.len();
+            endnotes += rp.notes.iter().filter(|(_, n)| n.end).count();
             for (_, n) in &rp.notes {
                 note_pics += n.more_pics;
                 note_tables += n.more_tables;
@@ -732,8 +758,11 @@ pub fn import(path: &Path, choices: Option<&[ImpHead]>) -> Result<Imported, Stri
     let words: usize = chapters.iter().flat_map(|c| c.paras.iter()).map(|p| p.text.split_whitespace().count()).sum();
     let n_heads = chapters.iter().flat_map(|c| c.paras.iter()).filter(|p| p.role.starts_with('h')).count();
     report.insert(0, ReportLine { kind: "kept".into(), text: format!("{n_heads} כותרות נשמרו ככותרות") });
-    if footnotes > 0 {
-        report.insert(1, ReportLine { kind: "kept".into(), text: format!("{footnotes} הערות שוליים נקראו מהקובץ") });
+    if footnotes > endnotes {
+        report.insert(1, ReportLine { kind: "kept".into(), text: format!("{} הערות שוליים נקראו מהקובץ", footnotes - endnotes) });
+    }
+    if endnotes > 0 {
+        report.insert(1, ReportLine { kind: "kept".into(), text: format!("{endnotes} הערות סיום נקראו מהקובץ, והן יוצאות בתחתית העמוד כזרם הערות שני, מתחת להערות השוליים") });
     }
     if heads.iter().any(|h| !h.auto) {
         report.push(ReportLine {
@@ -1360,8 +1389,9 @@ fn parse_document(xml: &str, notes: &HashMap<String, ImpNote>, report: &mut Vec<
                         Some("column") => run.text.push(' '),
                         _ => run.text.push(tok_typeset::engine::LINE_BREAK),
                     },
-                    b"w:footnoteReference" => {
-                        if let Some(id) = attr(e, b"w:id") {
+                    b"w:footnoteReference" | b"w:endnoteReference" => {
+                        let end = e.name().as_ref() == b"w:endnoteReference";
+                        if let Some(id) = attr(e, b"w:id").map(|id| if end { endnote_key(&id) } else { id }) {
                             let pos = at(&cur, &run);
                             if let (Some(c), Some(t)) = (cur.as_mut(), notes.get(&id)) {
                                 c.notes.push((pos, t.clone()));
@@ -1675,7 +1705,8 @@ fn make_para(
                 let nidx = next_index(notes_prev.as_ref(), None);
                 *notes_prev = Some(nidx.clone());
                 let note = &notes[next_note].1;
-                let mut np = ParagraphNode::new(nidx, "note", &note.text);
+                let style = if note.end { crate::design::NOTE2 } else { "note" };
+                let mut np = ParagraphNode::new(nidx, style, &note.text);
                 np.spans = text_spans(&note.spans, np.text.chars().count());
                 np.image = note.image.as_ref().map(|img| picture_of(img, content_w));
                 if let Some(t) = &note.table {
@@ -2861,6 +2892,48 @@ mod tests {
         z.write_all(format!(r#"<?xml version="1.0" encoding="UTF-8"?><w:footnotes xmlns:w="{ns}"><w:footnote w:type="separator" w:id="0"/>{notes}</w:footnotes>"#).as_bytes()).unwrap();
         z.finish().unwrap();
         path
+    }
+
+    /// A Word file with footnotes and endnotes: the endnotes come as the
+    /// second stream (sources), at the foot of the page of their reference,
+    /// under the footnotes.
+    #[test]
+    fn endnotes_come_from_word_as_sources_at_the_foot_of_the_page() {
+        use std::io::Write;
+        let ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let body = r#"<w:p><w:r><w:t>פתיחה של הספר</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:t xml:space="preserve"> ועוד מילים </w:t></w:r><w:r><w:endnoteReference w:id="1"/></w:r><w:r><w:t xml:space="preserve"> וסוף</w:t></w:r></w:p>"#;
+        let dir = std::env::temp_dir().join(format!("keter-docx-end-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("end.docx");
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        z.start_file("word/document.xml", o).unwrap();
+        z.write_all(format!(r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="{ns}"><w:body>{body}</w:body></w:document>"#).as_bytes()).unwrap();
+        z.start_file("word/footnotes.xml", o).unwrap();
+        z.write_all(format!(r#"<?xml version="1.0" encoding="UTF-8"?><w:footnotes xmlns:w="{ns}"><w:footnote w:type="separator" w:id="0"/><w:footnote w:id="1"><w:p><w:r><w:t>הרחבה על הפתיחה</w:t></w:r></w:p></w:footnote></w:footnotes>"#).as_bytes()).unwrap();
+        z.start_file("word/endnotes.xml", o).unwrap();
+        z.write_all(format!(r#"<?xml version="1.0" encoding="UTF-8"?><w:endnotes xmlns:w="{ns}"><w:endnote w:type="separator" w:id="0"/><w:endnote w:id="1"><w:p><w:r><w:t>מקור: שבת כא ע״א</w:t></w:r></w:p></w:endnote></w:endnotes>"#).as_bytes()).unwrap();
+        z.finish().unwrap();
+        let imp = import(&path, None).unwrap();
+        assert_eq!(imp.footnotes, 2);
+        assert!(imp.report.iter().any(|r| r.text.contains("הערות סיום")), "the report tells of the endnotes");
+        let mut b = new_book_from(Some(imp));
+        let notes: Vec<(String, String)> = b
+            .root
+            .sections
+            .iter()
+            .flat_map(|s| s.flows.iter())
+            .filter(|f| f.flow_type == tok_core::model::FlowType::Footnote)
+            .flat_map(|f| f.paragraphs.iter())
+            .map(|p| (p.style_id.clone(), p.text.clone()))
+            .collect();
+        assert!(notes.contains(&("note".into(), "הרחבה על הפתיחה".into())));
+        assert!(notes.contains(&(crate::design::NOTE2.into(), "מקור: שבת כא ע״א".into())));
+        let lay = b.relayout_now();
+        let page = lay.pages.iter().find(|p| p.frames.iter().any(|f| f.flow_id == "notes2")).expect("the endnote at the foot of a page");
+        let a = page.frames.iter().find(|f| f.flow_id == "notes").expect("with the footnote");
+        let e = page.frames.iter().find(|f| f.flow_id == "notes2").unwrap();
+        assert!(a.rect.y < e.rect.y, "the endnote under the footnote");
     }
 
     /// A book of text around a table of `rows` rows of three cells (Word

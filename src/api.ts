@@ -91,6 +91,8 @@ export interface Design {
   extra_heads: HeadStyle[];
   /** The quote, and the text styles of the user's own and Word's; the font of the notes ("": the body's). */
   quote: TextStyle; text_styles: TextStyle[]; note_font: string;
+  /** The second stream of footnotes (sources), in its own band under the footnotes. */
+  note2: Note2;
   /** The text of tables: font ("" the body's) and size (0: a little under the body). */
   table_font: string; table_size: number;
   /** The divider (חוצץ) page: the section's name alone ("name") or all the book's sections with this one in full ink ("list"),
@@ -123,6 +125,8 @@ export interface Structure {
   chapter_end_orn: import("./library").LibImg | null; chapter_end_level: number; chapter_end_size: number;
   /** Library ornaments on the notes' separator: in its middle, and at its two ends. */
   note_sep_orn: import("./library").LibImg | null; note_sep_side_orn: import("./library").LibImg | null; header_leader_orn: import("./library").LibImg | null;
+  /** The same, on the separator of the second stream (sources). */
+  note2_sep_orn: import("./library").LibImg | null; note2_sep_side_orn: import("./library").LibImg | null;
   /** The ornament under the title of the table of contents, and its width in percent (0: by its shape). */
   toc_orn: import("./library").LibImg | null; toc_orn_size: number;
   /** The divider page's frame and the ornament between the names on it, from the library. */
@@ -212,6 +216,11 @@ export async function call<T = void>(cmd: string, args: Record<string, unknown> 
   }
 }
 
+/** The separator above a band of footnotes (as `design::NoteSep`). */
+export interface NoteSep { line: string; pos: string; ratio: number; weight: number; mid: string; text: string; ends: string; orn_size: number }
+/** The second stream of footnotes (sources): its letters, numbers and separator. */
+export interface Note2 { size: number; leading: number; font: string; marker: string; restart: string; marker_inline: boolean; sep: NoteSep }
+
 export interface FootnoteInfo {
   id: string;
   text: string;
@@ -221,6 +230,8 @@ export interface FootnoteInfo {
   image?: { asset: string; frac: number; align: string } | null;
   /** The table under the note's text: each row's cells side by side, a tab between them. */
   table?: NoteTable | null;
+  /** A note of the second stream (sources). */
+  stream2?: boolean;
 }
 export interface NoteRow { text: string; spans: Span[] }
 export interface NoteTable { rows: NoteRow[]; table: TableMeta }

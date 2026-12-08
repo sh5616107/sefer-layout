@@ -316,9 +316,9 @@ function wireGlobal() {
     if (e.code === "F1") { e.preventDefault(); startTour(); return; }
     if (e.code === "F8") { e.preventDefault(); nextError(e.shiftKey ? -1 : 1); return; }
     if (!mod) return;
-    if (e.altKey && e.code === "KeyF") {
+    if (e.altKey && (e.code === "KeyF" || e.code === "KeyG")) {
       e.preventDefault();
-      void insertFootnote();
+      void insertFootnote(e.code === "KeyG");
       return;
     }
     switch (e.code) {

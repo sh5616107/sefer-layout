@@ -668,6 +668,8 @@ pub struct Structure {
     chapter_end_size: f32,
     note_sep_orn: Option<crate::library::LibImg>,
     note_sep_side_orn: Option<crate::library::LibImg>,
+    note2_sep_orn: Option<crate::library::LibImg>,
+    note2_sep_side_orn: Option<crate::library::LibImg>,
     header_leader_orn: Option<crate::library::LibImg>,
     toc_orn: Option<crate::library::LibImg>,
     toc_orn_size: f32,
@@ -678,7 +680,7 @@ pub struct Structure {
     toc_styles: Vec<crate::design::TocStyle>,
 }
 
-const BASE_STYLES: &[&str] = &["body", "opening", "h1", "h2", "h3", "h4", "quote", "note"];
+const BASE_STYLES: &[&str] = &["body", "opening", "h1", "h2", "h3", "h4", "quote", "note", "note2"];
 
 #[tauri::command]
 pub fn structure(st: State<'_, AppState>) -> Res<Structure> {
@@ -779,6 +781,8 @@ fn structure_of(b: &Book) -> Structure {
         chapter_end_size: b.meta.chapter_end_size,
         note_sep_orn: b.meta.note_sep_orn.clone(),
         note_sep_side_orn: b.meta.note_sep_side_orn.clone(),
+        note2_sep_orn: b.meta.note2_sep_orn.clone(),
+        note2_sep_side_orn: b.meta.note2_sep_side_orn.clone(),
         header_leader_orn: b.meta.header_leader_orn.clone(),
         toc_orn: b.meta.toc_orn.clone(),
         toc_orn_size: b.meta.toc_orn_size,
@@ -830,6 +834,7 @@ pub fn layout_info(st: State<'_, AppState>) -> Res<LayoutInfo> {
                 note_labels: HashMap::new(),
             });
         };
+        let two = crate::layout::stream2_notes(&b.root);
         let pages = l
             .pages
             .iter()
@@ -865,7 +870,7 @@ pub fn layout_info(st: State<'_, AppState>) -> Res<LayoutInfo> {
             note_labels: l
                 .fn_numbers
                 .iter()
-                .map(|(id, n)| (id.clone(), crate::layout::fn_marker_label(&b.meta.design, *n)))
+                .map(|(id, n)| (id.clone(), crate::layout::fn_marker_label(&b.meta.design, two.contains(id), *n)))
                 .collect(),
         })
     })
@@ -1901,26 +1906,35 @@ pub fn set_header_leader_ornament(img: Option<crate::library::LibImg>, app: AppH
 }
 
 /// An ornament from the library on the notes' separator (None takes it
-/// away): `side` false for its middle, true for its two ends. Choosing one
-/// also puts it there.
+/// away): `side` false for its middle, true for its two ends; `stream2`
+/// for the separator of the second stream (sources). Choosing one also puts
+/// it there.
 #[tauri::command]
-pub fn set_note_sep_ornament(img: Option<crate::library::LibImg>, side: bool, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+pub fn set_note_sep_ornament(img: Option<crate::library::LibImg>, side: bool, stream2: Option<bool>, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    let two = stream2.unwrap_or(false);
     with_book(&st, |b| {
         b.edit("עיטור בקו ההערות", |_, meta| {
-            let d = &mut meta.design;
+            let mut sep = if two { meta.design.note2.sep.clone() } else { meta.design.note_sep() };
             if side {
                 // A half ornament stays one ("orn1"); taking it away leaves a plain end.
-                let had = d.note_sep_ends == "orn" || d.note_sep_ends == "orn1";
-                d.note_sep_ends = match (img.is_some(), d.note_sep_ends == "orn1") {
+                let had = sep.ends == "orn" || sep.ends == "orn1";
+                sep.ends = match (img.is_some(), sep.ends == "orn1") {
                     (true, true) => "orn1".into(),
                     (true, false) => "orn".into(),
                     (false, _) if had => "none".into(),
-                    _ => d.note_sep_ends.clone(),
+                    _ => sep.ends.clone(),
                 };
-                meta.note_sep_side_orn = img;
+                if two { meta.note2_sep_side_orn = img } else { meta.note_sep_side_orn = img }
             } else {
-                d.note_sep_mid = if img.is_some() { "orn".into() } else if d.note_sep_mid == "orn" { "none".into() } else { d.note_sep_mid.clone() };
-                meta.note_sep_orn = img;
+                sep.mid = if img.is_some() { "orn".into() } else if sep.mid == "orn" { "none".into() } else { sep.mid.clone() };
+                if two { meta.note2_sep_orn = img } else { meta.note_sep_orn = img }
+            }
+            let d = &mut meta.design;
+            if two {
+                d.note2.sep = sep;
+            } else {
+                d.note_sep_ends = sep.ends;
+                d.note_sep_mid = sep.mid;
             }
         });
         Ok(())
@@ -2775,6 +2789,8 @@ pub struct FootnoteInfo {
     image: Option<NoteImageIo>,
     /// The note's table, under its text (and its picture).
     table: Option<NoteTableIo>,
+    /// A note of the second stream (sources).
+    stream2: bool,
 }
 
 #[derive(Serialize)]
@@ -2851,7 +2867,8 @@ pub fn part_footnotes(part_id: String, st: State<'_, AppState>) -> Res<Vec<Footn
                     if let Some(n) = notes.iter().find(|n| n.id.to_string() == id) {
                         if !out.iter().any(|o: &FootnoteInfo| o.id == id) {
                             let (image, table) = note_extras(n, &b.meta, cw);
-                            out.push(FootnoteInfo { id: id.to_string(), text: n.text.clone(), spans: spans_out(n), par_id: p.id.to_string(), image, table });
+                            let stream2 = n.style_id == crate::design::NOTE2;
+                            out.push(FootnoteInfo { id: id.to_string(), text: n.text.clone(), spans: spans_out(n), par_id: p.id.to_string(), image, table, stream2 });
                         }
                     }
                 }
@@ -2861,9 +2878,11 @@ pub fn part_footnotes(part_id: String, st: State<'_, AppState>) -> Res<Vec<Footn
     })
 }
 
-/// Creates an empty footnote; the caller puts its reference in the text.
+/// Creates an empty footnote, of the second stream (sources) with
+/// `stream2`; the caller puts its reference in the text.
 #[tauri::command]
-pub fn add_footnote(part_id: String, app: AppHandle, st: State<'_, AppState>) -> Res<String> {
+pub fn add_footnote(part_id: String, stream2: Option<bool>, app: AppHandle, st: State<'_, AppState>) -> Res<String> {
+    let style = if stream2.unwrap_or(false) { crate::design::NOTE2 } else { "note" };
     let id = with_book(&st, |b| {
         if b.readonly {
             return Err("הספר פתוח לקריאה בלבד.".into());
@@ -2880,7 +2899,7 @@ pub fn add_footnote(part_id: String, app: AppHandle, st: State<'_, AppState>) ->
             }
             let flow = sec.flows.iter_mut().find(|f| f.flow_type == tok_core::model::FlowType::Footnote).unwrap();
             let prev = flow.paragraphs.last().map(|p| p.index.clone());
-            let node = ParagraphNode::new(next_index(prev.as_ref(), None), "note", "");
+            let node = ParagraphNode::new(next_index(prev.as_ref(), None), style, "");
             let id = node.id.to_string();
             flow.paragraphs.push(node);
             Ok::<_, String>(id)
@@ -2993,6 +3012,25 @@ pub fn set_note_table(part_id: String, id: String, rows: Option<Vec<NoteRowIo>>,
                     meta.note_tables.remove(&id);
                 }
             }
+            Ok::<_, String>(())
+        })
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+/// Moves a footnote to the second stream (sources, `stream2`) or back to
+/// the first.
+#[tauri::command]
+pub fn set_footnote_stream(part_id: String, id: String, stream2: bool, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        if b.readonly {
+            return Err("הספר פתוח לקריאה בלבד.".into());
+        }
+        let label = if stream2 { "העברה להערות המקורות" } else { "העברה להערות השוליים" };
+        b.edit(label, |root, _| {
+            let note = footnote_mut(root, &part_id, &id).ok_or("אין הערה כזו")?;
+            note.style_id = if stream2 { crate::design::NOTE2.into() } else { "note".into() };
             Ok::<_, String>(())
         })
     })?;
@@ -3966,6 +4004,57 @@ mod library_page_tests {
     /// The id of the note of `book_with_note`.
     fn note_id(b: &Book) -> String {
         b.root.sections.iter().flat_map(|s| s.flows.iter()).find(|f| f.flow_type == tok_core::model::FlowType::Footnote).unwrap().paragraphs[0].id.to_string()
+    }
+
+    /// Footnotes and sources on the same page: each in its own band, the
+    /// sources under the footnotes, each with its own numbers and its own
+    /// separator.
+    #[test]
+    fn sources_are_a_second_stream_of_notes() {
+        let mut b = book_with_note("שורה ראשונה של הספר עם הערה ועוד מילים אחדות");
+        b.meta.design.note2.sep = crate::design::NoteSep { line: "double".into(), pos: "center".into(), ratio: 0.5, ..Default::default() };
+        let body = b.meta.parts.iter().find(|(_, m)| m.kind == "body").map(|(k, _)| k.clone()).unwrap();
+        let sec = b.root.sections.iter_mut().find(|s| s.id.to_string() == body).unwrap();
+        // Two sources, after the second and third words.
+        let mut ids = Vec::new();
+        for k in 0..2 {
+            let fl = sec.flows.iter_mut().find(|f| f.flow_type == tok_core::model::FlowType::Footnote).unwrap();
+            let prev = fl.paragraphs.last().map(|p| p.index.clone());
+            let n = ParagraphNode::new(next_index(prev.as_ref(), None), crate::design::NOTE2, &format!("מקור {k}: שבת דף כא ע״א."));
+            ids.push(n.id.to_string());
+            fl.paragraphs.push(n);
+            let main = sec.flows.iter_mut().find(|f| f.flow_type != tok_core::model::FlowType::Footnote).unwrap();
+            let p = main.paragraphs.first_mut().unwrap();
+            let at = p.text.chars().enumerate().filter(|(_, c)| *c == ' ').nth(2 + k).map(|(i, _)| i).unwrap();
+            let byte = p.text.char_indices().nth(at).unwrap().0;
+            p.text.insert(byte, crate::layout::FN_MARK);
+            for sp in p.spans.iter_mut() {
+                if sp.start >= at {
+                    sp.start += 1;
+                    sp.end += 1;
+                }
+            }
+            p.spans.push(tok_core::spans::TextSpan::new(at, at + 1, tok_core::styles::CharacterFormat { character_style_id: Some(format!("fn:{}", ids[k])), ..Default::default() }));
+        }
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let page = lay.pages.iter().find(|p| p.frames.iter().any(|f| f.flow_id == "notes2")).expect("a page with sources");
+        let a = page.frames.iter().find(|f| f.flow_id == "notes").expect("the footnote on the same page");
+        let s2 = page.frames.iter().find(|f| f.flow_id == "notes2").unwrap();
+        assert!(a.rect.y + a.rect.height < s2.rect.y, "the sources under the footnotes");
+        // Their own numbers: the footnote is 1, the sources א and ב.
+        assert_eq!(lay.fn_numbers.get(&note_id(&b)).copied(), Some(1));
+        assert_eq!((lay.fn_numbers.get(&ids[0]).copied(), lay.fn_numbers.get(&ids[1]).copied()), (Some(1), Some(2)));
+        assert!(s2.lines[0].text.starts_with("א."), "a source starts with its letter: {}", s2.lines[0].text);
+        // A separator above each band: the plain rule over the footnotes,
+        // the double line over the sources.
+        assert!(page.column_rules.iter().any(|r| (r.1 - (a.rect.y - 3.0)).abs() < 0.5), "the footnotes' rule");
+        assert!(page.ornaments.iter().any(|o| o.ornament_id == "notesep" && o.rect.y < s2.rect.y && o.rect.y > a.rect.y + a.rect.height), "the sources' separator between the bands");
+        let body_bottom = page.frames.iter().filter(|f| !crate::layout::is_note_frame(f) && f.flow_id != "header").flat_map(|f| f.lines.iter().map(move |l| f.rect.y + l.baseline_y)).fold(0.0, f32::max);
+        assert!(body_bottom < a.rect.y, "the text above the notes");
+        // Moving a source to the footnotes.
+        let two = crate::layout::stream2_notes(&b.root);
+        assert!(two.contains(&ids[0]) && !two.contains(&note_id(&b)));
     }
 
     /// A footnote's picture is set under its text, inside the notes.

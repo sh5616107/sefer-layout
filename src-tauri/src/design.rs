@@ -205,10 +205,117 @@ pub struct Design {
     pub text_styles_v: u8,
     /// The font of the notes ("": the body font).
     pub note_font: String,
+    /// The second stream of footnotes (sources), set in its own band under
+    /// the first: notes with the paragraph style `NOTE2`.
+    pub note2: Note2,
     /// The text of tables: its font ("": the body's) and size in points (0:
     /// a little smaller than the body).
     pub table_font: String,
     pub table_size: f32,
+}
+
+/// The paragraph style of a note of the second stream (sources); a note of
+/// the first stream has "note".
+pub const NOTE2: &str = "note2";
+
+/// The separator above a band of footnotes (see `layout::add_note_rules`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct NoteSep {
+    /// "single" | "double" | "thickthin" | "thinthick" | "dotted" | "none".
+    pub line: String,
+    /// "right" | "center" | "left".
+    pub pos: String,
+    /// Its length, as a part of the text block's width.
+    pub ratio: f32,
+    /// Line thickness in points.
+    pub weight: f32,
+    /// "none" | "diamond" | "diamond_open" | "dot" | "three" | "text" | "orn".
+    pub mid: String,
+    /// The words in the middle, for "text".
+    pub text: String,
+    /// "none" | "diamond" | "dot" | "orn" | "orn1".
+    pub ends: String,
+    /// Height of the ornaments on it, in points.
+    pub orn_size: f32,
+}
+
+impl Default for NoteSep {
+    fn default() -> Self {
+        Self {
+            line: "single".into(),
+            pos: "right".into(),
+            ratio: 0.25,
+            weight: 0.5,
+            mid: "none".into(),
+            text: String::new(),
+            ends: "none".into(),
+            orn_size: 10.0,
+        }
+    }
+}
+
+impl NoteSep {
+    /// The plain short rule (drawn as a page rule).
+    pub fn plain(&self) -> bool {
+        self.line == "single" && self.mid == "none" && self.ends == "none"
+    }
+
+    /// Height of the band it takes beyond a plain rule, in points: the room
+    /// its middle and its ends need. `text_size`: the notes' size, for words.
+    pub fn band(&self, text_size: f32) -> f32 {
+        let w = self.weight.clamp(0.1, 4.0);
+        let mut h: f32 = match self.line.as_str() {
+            "double" | "thickthin" | "thinthick" => w * 5.0,
+            "none" => 0.0,
+            _ => w,
+        };
+        let shape = 4.0 + w * 2.0;
+        let orn = self.orn_size.clamp(3.0, 60.0);
+        h = h.max(match self.mid.as_str() {
+            "diamond" | "diamond_open" | "dot" | "three" => shape,
+            "text" if !self.text.trim().is_empty() => text_size * 1.15,
+            "orn" => orn,
+            _ => 0.0,
+        });
+        h = h.max(match self.ends.as_str() {
+            "diamond" | "dot" => shape * 0.8,
+            "orn" | "orn1" => orn,
+            _ => 0.0,
+        });
+        if self.plain() { 0.0 } else { h }
+    }
+}
+
+/// The second stream of footnotes: its own numbers, letters and separator.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Note2 {
+    pub size: f32,
+    pub leading: f32,
+    /// "": the first stream's font.
+    pub font: String,
+    /// "digits" | "hebrew"
+    pub marker: String,
+    /// "book" | "chapter" | "page"
+    pub restart: String,
+    /// The number at the start of the note bold, full size, with a dot.
+    pub marker_inline: bool,
+    pub sep: NoteSep,
+}
+
+impl Default for Note2 {
+    fn default() -> Self {
+        Self {
+            size: 8.5,
+            leading: 10.9,
+            font: String::new(),
+            marker: "hebrew".into(),
+            restart: "page".into(),
+            marker_inline: true,
+            sep: NoteSep::default(),
+        }
+    }
 }
 
 /// A style the design makes for the pages it builds (title page, table of
@@ -441,7 +548,27 @@ impl Design {
     /// Whether the notes' separator is the plain short rule (drawn as a page
     /// rule, as before there were other kinds).
     pub fn note_sep_plain(&self) -> bool {
-        self.note_sep_line == "single" && self.note_sep_mid == "none" && self.note_sep_ends == "none"
+        self.note_sep().plain()
+    }
+
+    /// The separator above the first stream of footnotes.
+    pub fn note_sep(&self) -> NoteSep {
+        NoteSep {
+            line: self.note_sep_line.clone(),
+            pos: self.note_sep_pos.clone(),
+            ratio: self.note_rule_ratio,
+            weight: self.note_sep_weight,
+            mid: self.note_sep_mid.clone(),
+            text: self.note_sep_text.clone(),
+            ends: self.note_sep_ends.clone(),
+            orn_size: self.note_sep_orn_size,
+        }
+    }
+
+    /// Space between the two bands of footnotes, in points: like the one
+    /// above the first band, with the second band's separator.
+    pub fn note2_gap(&self) -> f32 {
+        self.note_gap.max(0.0) + 3.0 + self.note2.sep.band(self.note2.size)
     }
 
     /// Height of the band the notes' separator takes beyond a plain rule, in
@@ -452,26 +579,7 @@ impl Design {
     }
 
     pub fn note_sep_band(&self) -> f32 {
-        let w = self.note_sep_weight.clamp(0.1, 4.0);
-        let mut h: f32 = match self.note_sep_line.as_str() {
-            "double" | "thickthin" | "thinthick" => w * 5.0,
-            "none" => 0.0,
-            _ => w,
-        };
-        let shape = 4.0 + w * 2.0;
-        let orn = self.note_sep_orn_size.clamp(3.0, 60.0);
-        h = h.max(match self.note_sep_mid.as_str() {
-            "diamond" | "diamond_open" | "dot" | "three" => shape,
-            "text" if !self.note_sep_text.trim().is_empty() => self.note_size * 1.15,
-            "orn" => orn,
-            _ => 0.0,
-        });
-        h = h.max(match self.note_sep_ends.as_str() {
-            "diamond" | "dot" => shape * 0.8,
-            "orn" | "orn1" => orn,
-            _ => 0.0,
-        });
-        if self.note_sep_plain() { 0.0 } else { h }
+        self.note_sep().band(self.note_size)
     }
 
     pub fn preset(id: &str) -> Self {
@@ -575,6 +683,7 @@ impl Design {
             text_styles: Vec::new(),
             text_styles_v: 1,
             note_font: String::new(),
+            note2: Note2::default(),
             table_font: String::new(),
             table_size: 0.0,
         };
@@ -788,6 +897,18 @@ impl Design {
             font_family: if self.note_font.is_empty() { self.body_font.clone() } else { self.note_font.clone() },
             font_size_pt: self.note_size,
             line_height_pt: self.note_leading,
+            space_after_pt: 1.0,
+            alignment: Self::align(&self.align),
+            orphan_control: 1,
+            widow_control: 1,
+            ..Default::default()
+        });
+        styles.push(ParagraphStyle {
+            id: NOTE2.into(),
+            name: "הערת מקור".into(),
+            font_family: [&self.note2.font, &self.note_font, &self.body_font].into_iter().find(|f| !f.is_empty()).cloned().unwrap_or_default(),
+            font_size_pt: self.note2.size,
+            line_height_pt: self.note2.leading,
             space_after_pt: 1.0,
             alignment: Self::align(&self.align),
             orphan_control: 1,
@@ -1014,7 +1135,7 @@ impl Design {
         let mut v = vec![self.body_font.clone(), self.head_font.clone()];
         v.extend(self.head_fonts.iter().cloned());
         v.extend(self.extra_heads.iter().map(|e| e.font.clone()));
-        v.extend([self.header_font.clone(), self.note_font.clone(), self.table_font.clone(), self.quote.font.clone(), self.toc_font.clone(), self.toc_title_font.clone()]);
+        v.extend([self.header_font.clone(), self.note_font.clone(), self.note2.font.clone(), self.table_font.clone(), self.quote.font.clone(), self.toc_font.clone(), self.toc_title_font.clone()]);
         v.extend(self.text_styles.iter().map(|t| t.font.clone()));
         v.retain(|f| !f.is_empty());
         v.sort();

@@ -593,6 +593,11 @@ body.readonly .float-top { display: none; }
 .fn-ref::before { content: attr(data-n); font-size: 11px; font-weight: 700; vertical-align: super; line-height: 0; color: var(--accent-deep); background: var(--accent-soft); border-radius: 3px; padding: 0 2px; margin: 0 1px; }
 .fn-panel { border-top: 1px solid var(--line-strong); margin-top: 14px; padding-top: 8px; }
 .fn-head { margin-bottom: 6px; }
+/* A source (the second stream of notes): an outlined number instead of a filled one. */
+.fn-ref.fn-src::before { background: transparent; border: 1px solid var(--accent); }
+.fn-item.fn-src .fn-num { background: var(--card); }
+.fn-tag { color: var(--muted); }
+.fn-move { align-self: flex-start; }
 .fn-item { display: flex; gap: 8px; align-items: flex-start; padding: 4px 0; border-bottom: 1px dashed var(--line); }
 .fn-num { flex: 0 0 auto; min-width: 22px; border: 1px solid var(--line-strong); background: var(--accent-soft); color: var(--accent-deep); border-radius: 4px; font-weight: 700; padding: 0 4px; }
 .fn-text { flex: 1; min-width: 0; outline: none; font-family: "Frank Ruhl Libre", "David Libre", serif; font-size: .9em; line-height: 1.55; padding: 2px 4px; border-radius: 4px; }

@@ -738,7 +738,8 @@ function textItems(spot: Spot, x: number, y: number, ro: boolean): Item[] {
   const out: Item[] = [];
   if (!info.image) {
     out.push(
-      { label: "הערת שוליים כאן", hint: "Ctrl+Alt+F", disabled: ro, onClick: at(insertFootnote) },
+      { label: "הערת שוליים כאן", hint: "Ctrl+Alt+F", disabled: ro, onClick: at(() => insertFootnote()) },
+      { label: "הערת מקור כאן", hint: "Ctrl+Alt+G", disabled: ro, onClick: at(() => insertFootnote(true)) },
       { label: "סגנון הפסקה…", disabled: ro, onClick: at(() => editor.styleMenuAt(id, x, y)) },
       { label: "תו, ניקוד וטעמים…", disabled: ro, onClick: at(openCharPicker) },
     );

@@ -218,6 +218,9 @@ pub struct ColumnFlowConfig {
     pub footnote_anchors: std::collections::HashMap<NodeId, (NodeId, u32)>,
     /// Height kept for the body text on a page with footnotes, in points.
     pub footnote_min_body_pt: f32,
+    /// Space between two footnote streams' bands, in points (None: the
+    /// footnote config's `separator_gap_pt`).
+    pub footnote_stream_gap_pt: Option<f32>,
 }
 
 impl Default for ColumnFlowConfig {
@@ -236,6 +239,7 @@ impl Default for ColumnFlowConfig {
             footnote_config: FootnotePaginatorConfig::default(),
             footnote_anchors: Default::default(),
             footnote_min_body_pt: 0.0,
+            footnote_stream_gap_pt: None,
         }
     }
 }
@@ -1802,7 +1806,7 @@ impl ContinuousColumnPaginator {
             notes.push((start, footnote_lines.len(), a));
         }
         let footnote_lines = &footnote_lines[..];
-        let band_gap = config.footnote_config.separator_gap_pt.max(0.0);
+        let band_gap = config.footnote_stream_gap_pt.unwrap_or(config.footnote_config.separator_gap_pt).max(0.0);
         let mut pages: Vec<PageLayoutBox> = Vec::new();
         let mut cursor = 0usize;
         // Footnotes begun on an earlier page and not finished (next line,

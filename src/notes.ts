@@ -57,11 +57,24 @@ class NotesPanel {
   }
 
   label(id: string, index: number): string {
-    return S.lay?.note_labels?.[id] ?? this.hebrewOrDigits(index + 1);
+    const n = this.items.find((x) => x.id === id);
+    // Before the layout has numbers: each stream counts on its own.
+    const k = n ? this.items.filter((x) => !!x.stream2 === !!n.stream2).indexOf(n) : index;
+    return S.lay?.note_labels?.[id] ?? this.hebrewOrDigits(k + 1, !!n?.stream2);
   }
 
-  private hebrewOrDigits(n: number): string {
-    return S.st?.design.note_marker === "hebrew" ? hebrew(n) : String(n);
+  private hebrewOrDigits(n: number, stream2 = false): string {
+    const marker = stream2 ? S.st?.design.note2?.marker : S.st?.design.note_marker;
+    return marker === "hebrew" ? hebrew(n) : String(n);
+  }
+
+  /** Moves note `id` to the other stream: footnotes or sources. */
+  private async moveStream(id: string, stream2: boolean) {
+    if (S.st?.readonly) return;
+    await mutate(call("set_footnote_stream", { partId: this.partId, id, stream2 }));
+    await this.reload();
+    this.numberMarkers();
+    toast(stream2 ? "ההערה עברה להערות המקורות." : "ההערה עברה להערות השוליים.", { action: "בטל", onAction: () => emit("undo-request") });
   }
 
   async load(partId: string) {
@@ -95,6 +108,7 @@ class NotesPanel {
     refs.forEach((r, i) => {
       const id = r.dataset.cs?.slice(3) ?? "";
       r.dataset.n = this.label(id, i);
+      r.classList.toggle("fn-src", !!this.items.find((x) => x.id === id)?.stream2);
     });
   }
 
@@ -133,12 +147,20 @@ class NotesPanel {
         const t = (e.clipboardData?.getData("text/plain") ?? "").replace(/\s+/g, " ");
         document.execCommand("insertText", false, t);
       });
+      const move = S.st?.readonly
+        ? null
+        : h("button", {
+            class: "link small fn-move",
+            text: n.stream2 ? "העבר להערות" : "העבר למקורות",
+            title: n.stream2 ? "ההערה תצא עם הערות השוליים" : "ההערה תצא ברצועת המקורות, מתחת להערות השוליים",
+            onclick: () => void this.moveStream(n.id, !n.stream2),
+          });
       this.list.append(
         h(
           "div",
-          { class: "fn-item", dataset: { id: n.id } },
+          { class: "fn-item" + (n.stream2 ? " fn-src" : ""), dataset: { id: n.id } },
           h("button", { class: "fn-num", title: "עבור למקום ההפניה בטקסט", text: this.label(n.id, i), onclick: () => this.backToText(n.id) }),
-          h("div", { class: "fn-body" }, text, n.image ? this.pictureOf(n) : null, n.table?.rows.length ? this.tableOf(n, n.table) : null),
+          h("div", { class: "fn-body" }, n.stream2 ? h("div", { class: "fn-tag small", text: "מקור" }) : null, text, n.image ? this.pictureOf(n) : null, n.table?.rows.length ? this.tableOf(n, n.table) : null, move),
         ),
       );
     });
@@ -397,7 +419,8 @@ class NotesPanel {
 
 export const notes = new NotesPanel();
 
-export async function insertFootnote() {
+/** A footnote at the caret, or a note of the second stream (sources) with `stream2`. */
+export async function insertFootnote(stream2 = false) {
   if (S.st?.readonly) return;
   const sel = getSelection();
   const inEditor = sel && sel.rangeCount && editor.el.contains(sel.anchorNode);
@@ -409,7 +432,7 @@ export async function insertFootnote() {
   const range = sel!.getRangeAt(0);
   range.collapse(false);
   await editor.flushAll();
-  const id = await mutate(call<string>("add_footnote", { partId: editor.partId }));
+  const id = await mutate(call<string>("add_footnote", { partId: editor.partId, stream2 }));
   const ref = h("span", { class: "fn-ref", dataset: { cs: `fn:${id}` }, contentEditable: "false" }, FN_MARK);
   range.insertNode(ref);
   const after = document.createRange();

@@ -197,6 +197,7 @@ export function mountEdBar(): HTMLElement {
       "insert",
       "הוספה",
       tile({ icon: "footnote", label: "הערה", title: "הערת שוליים במקום הסמן (Ctrl+Alt+F)", onClick: () => void insertFootnote() }),
+      tile({ icon: "footnote", label: "הערת מקור", title: "הערת מקור במקום הסמן: יוצאת ברצועה משלה מתחת להערות השוליים (Ctrl+Alt+G)", onClick: () => void insertFootnote(true) }),
       tile({ icon: "image", label: "תמונה", title: "תמונה (PNG או JPEG) אחרי הפסקה שבה הסמן", onClick: () => void editor.insertImage() }),
       tile({ icon: "table", label: "טבלה", title: "טבלה חדשה אחרי הפסקה שבה הסמן", onClick: () => void editor.insertTable() }),
       tile({ glyph: "אֹ", glyphClass: "g-char", label: "תו מיוחד", title: "ניקוד, טעמים ופיסוק עברי", onClick: () => openCharPicker() }),
