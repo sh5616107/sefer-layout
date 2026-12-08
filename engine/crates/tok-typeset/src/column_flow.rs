@@ -1616,8 +1616,15 @@ impl ContinuousColumnPaginator {
     /// rest of the new ones. A footnote cut here leaves at least
     /// `widow_control` lines for the next page; one that stops leaves the
     /// ones after it waiting, so the order is kept.
+    ///
+    /// `stream_of` gives the stream (band) of every line of `fl`. Each
+    /// stream is set as its own band, one under the other, `band_gap` apart;
+    /// the space between footnotes counts only within a band.
+    #[allow(clippy::too_many_arguments)]
     fn plan_notes(
         fl: &[LineBox],
+        stream_of: &[usize],
+        band_gap: f32,
         notes: &[(usize, usize, usize)],
         open: &[(usize, usize)],
         next_note: usize,
@@ -1632,16 +1639,37 @@ impl ContinuousColumnPaginator {
         let mut open_take = vec![0usize; open.len()];
         let mut new_take = vec![0usize; eligible];
         let mut h = 0.0f32;
-        let mut parts = 0usize;
+        let streams = stream_of.iter().copied().max().map_or(1, |m| m + 1);
+        // Footnotes (parts) on the page so far, per stream.
+        let mut parts = vec![0usize; streams];
         // Height of `fl[from..from + n]` added to a footnote with `taken`
-        // lines already on the page.
-        let cost = |from: usize, n: usize, taken: usize, parts: usize| {
+        // lines already on the page: the space after the footnote before it
+        // in its band, or, as the first in its band, the space between bands.
+        let cost = |from: usize, n: usize, taken: usize, parts: &[usize]| {
             let lines: f32 = fl[from..from + n].iter().map(|l| l.height).sum();
-            lines + if taken == 0 && n > 0 && parts > 0 { gap } else { 0.0 }
+            let extra = if taken == 0 && n > 0 {
+                let st = stream_of.get(from).copied().unwrap_or(0);
+                if parts.get(st).copied().unwrap_or(0) > 0 {
+                    gap
+                } else if parts.iter().any(|p| *p > 0) {
+                    band_gap
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            lines + extra
+        };
+        let bump = |parts: &mut [usize], from: usize| {
+            let st = stream_of.get(from).copied().unwrap_or(0);
+            if let Some(p) = parts.get_mut(st) {
+                *p += 1;
+            }
         };
         // The most lines of `fl[from..end]` that fit in `room`, leaving the
         // next page `widow` lines or none.
-        let fit = |from: usize, end: usize, taken: usize, parts: usize, room: f32| {
+        let fit = |from: usize, end: usize, taken: usize, parts: &[usize], room: f32| {
             let rem = end - from;
             let mut n = 0;
             while n < rem && cost(from, n + 1, taken, parts) <= room + 0.01 {
@@ -1658,21 +1686,21 @@ impl ContinuousColumnPaginator {
             let (s, e, _) = notes[next_note + k];
             let len = e - s;
             let want = if len < need + widow { len } else { need };
-            let c = cost(s, want, 0, parts);
+            let c = cost(s, want, 0, &parts);
             if h + c > band + 0.01 {
                 starts_ok = false;
                 break;
             }
             h += c;
-            parts += 1;
+            bump(&mut parts, s);
             new_take[k] = want;
         }
         let mut all_done = true;
         for (i, &(cur, end)) in open.iter().enumerate() {
-            let n = fit(cur, end, 0, parts, band - h);
+            let n = fit(cur, end, 0, &parts, band - h);
             if n > 0 {
-                h += cost(cur, n, 0, parts);
-                parts += 1;
+                h += cost(cur, n, 0, &parts);
+                bump(&mut parts, cur);
             }
             open_take[i] = n;
             if cur + n < end {
@@ -1687,8 +1715,8 @@ impl ContinuousColumnPaginator {
                     break;
                 }
                 let (s, e, _) = notes[next_note + k];
-                let n = fit(s + t, e, t, parts, band - h);
-                h += cost(s + t, n, t, parts);
+                let n = fit(s + t, e, t, &parts, band - h);
+                h += cost(s + t, n, t, &parts);
                 new_take[k] = t + n;
                 if t + n < e - s {
                     break;
@@ -1716,21 +1744,65 @@ impl ContinuousColumnPaginator {
         config: &ColumnFlowConfig,
         content_rect_for_side: impl Fn(SpreadSide) -> PhysicalRect,
     ) -> Vec<PageLayoutBox> {
+        Self::paginate_section_streams(
+            paragraphs,
+            &[(config.footnote_flow_id.as_str(), footnote_lines)],
+            config,
+            content_rect_for_side,
+        )
+    }
+
+    /// Like [`Self::paginate_section`], with several footnote streams (for
+    /// example expansions and sources). Each stream is its own band at the
+    /// foot of the page, in the given order from the top down, with its own
+    /// frame (flow id = the stream's id). Every footnote of every stream
+    /// starts on the page of its reference.
+    pub fn paginate_section_streams(
+        paragraphs: &[ColumnParagraphInput],
+        streams: &[(&str, &[LineBox])],
+        config: &ColumnFlowConfig,
+        content_rect_for_side: impl Fn(SpreadSide) -> PhysicalRect,
+    ) -> Vec<PageLayoutBox> {
         let items = Self::flatten_paragraphs(paragraphs);
-        let fn_anchor_item = Self::footnote_anchor_items(&items, footnote_lines, &config.footnote_anchors);
-        // Each footnote: its lines in `footnote_lines` and the body item of
-        // its reference.
-        let mut notes: Vec<(usize, usize, usize)> = Vec::new();
-        let mut i = 0;
-        while i < footnote_lines.len() {
-            let pid = footnote_lines[i].paragraph_id;
-            let mut j = i + 1;
-            while pid.is_some() && j < footnote_lines.len() && footnote_lines[j].paragraph_id == pid {
-                j += 1;
+        // Each stream's footnotes: (start, end) of its lines and the body
+        // item of its reference.
+        let mut per_stream: Vec<Vec<(usize, usize, usize)>> = Vec::new();
+        for (_, lines) in streams {
+            let anchor = Self::footnote_anchor_items(&items, lines, &config.footnote_anchors);
+            let mut v = Vec::new();
+            let mut i = 0;
+            while i < lines.len() {
+                let pid = lines[i].paragraph_id;
+                let mut j = i + 1;
+                while pid.is_some() && j < lines.len() && lines[j].paragraph_id == pid {
+                    j += 1;
+                }
+                v.push((i, j, anchor[i]));
+                i = j;
             }
-            notes.push((i, j, fn_anchor_item[i]));
-            i = j;
+            per_stream.push(v);
         }
+        // All footnotes in one sequence, by the place of their reference;
+        // each stream keeps its own order. `footnote_lines` holds their
+        // lines in that sequence, `stream_of` the stream of every line.
+        let mut footnote_lines: Vec<LineBox> = Vec::new();
+        let mut stream_of: Vec<usize> = Vec::new();
+        let mut notes: Vec<(usize, usize, usize)> = Vec::new();
+        let mut heads = vec![0usize; per_stream.len()];
+        loop {
+            let pick = (0..per_stream.len())
+                .filter(|&k| heads[k] < per_stream[k].len())
+                .min_by_key(|&k| (per_stream[k][heads[k]].2, k));
+            let Some(k) = pick else { break };
+            let (s, e, a) = per_stream[k][heads[k]];
+            heads[k] += 1;
+            let start = footnote_lines.len();
+            footnote_lines.extend_from_slice(&streams[k].1[s..e]);
+            stream_of.extend(std::iter::repeat_n(k, e - s));
+            notes.push((start, footnote_lines.len(), a));
+        }
+        let footnote_lines = &footnote_lines[..];
+        let band_gap = config.footnote_config.separator_gap_pt.max(0.0);
         let mut pages: Vec<PageLayoutBox> = Vec::new();
         let mut cursor = 0usize;
         // Footnotes begun on an earlier page and not finished (next line,
@@ -1785,7 +1857,7 @@ impl ContinuousColumnPaginator {
                 by_ratio.min(area.height - config.footnote_min_body_pt.max(0.0) - sep).max(0.0)
             };
             let plan_for = |body_end: usize, band: f32| {
-                Self::plan_notes(footnote_lines, &notes, &open, next_note, body_end.max(cursor + 1), band, &config.footnote_config)
+                Self::plan_notes(footnote_lines, &stream_of, band_gap, &notes, &open, next_note, body_end.max(cursor + 1), band, &config.footnote_config)
             };
             let mut guess = 0.0f32;
             let mut build: Option<BodyBuild> = None;
@@ -1899,6 +1971,16 @@ impl ContinuousColumnPaginator {
                     waiver: None,
                 });
             }
+            // `plan.lines` holds the carried over first, then the new ones:
+            // the place of each in `footnote_lines`, for its stream.
+            let mut origin: Vec<usize> = Vec::new();
+            for (&(cur, _), &n) in open.iter().zip(plan.open_take.iter()) {
+                origin.extend(cur..cur + n);
+            }
+            for (k, &n) in plan.new_take.iter().enumerate() {
+                let s = notes[next_note + k].0;
+                origin.extend(s..s + n);
+            }
             for (o, t) in open.iter_mut().zip(plan.open_take.iter()) {
                 o.0 += t;
             }
@@ -1908,26 +1990,47 @@ impl ContinuousColumnPaginator {
             }
             open.retain(|o| o.0 < o.1);
             next_note += started;
-            let used_fn_h = plan.height;
-            let fn_frame_opt = (!plan.lines.is_empty()).then(|| {
-                let sl = DynamicFootnotePaginator::slice_for_allocated_band(&plan.lines, f32::MAX, &config.footnote_config);
-                let fn_y = area.y + area.height - used_fn_h;
-                TextFrameBox {
-                    frame_id: format!("frame_{}_footnote_{}", current_page_num, config.footnote_flow_id),
-                    flow_id: config.footnote_flow_id.clone(),
-                    rect: PhysicalRect::new(area.x, fn_y, area.width, used_fn_h),
-                    lines: sl.placed_lines,
+            // One frame per stream that has lines here, from the top down,
+            // ending at the foot of the page.
+            let mut fn_frames: Vec<TextFrameBox> = Vec::new();
+            if !plan.lines.is_empty() {
+                let mut by_stream: Vec<Vec<LineBox>> = vec![Vec::new(); streams.len().max(1)];
+                for (idx, line) in plan.lines.iter().enumerate() {
+                    let st = origin.get(idx).and_then(|o| stream_of.get(*o)).copied().unwrap_or(0);
+                    let last = by_stream.len() - 1;
+                    by_stream[st.min(last)].push(line.clone());
                 }
-            });
+                let gap = config.footnote_config.para_gap_pt.max(0.0);
+                let heights: Vec<f32> = by_stream
+                    .iter()
+                    .map(|ls| DynamicFootnotePaginator::stacked_height(ls, gap))
+                    .collect();
+                let filled = heights.iter().filter(|h| **h > 0.0).count();
+                let total: f32 = heights.iter().sum::<f32>() + band_gap * filled.saturating_sub(1) as f32;
+                let mut y = area.y + area.height - total;
+                for (st, ls) in by_stream.into_iter().enumerate() {
+                    if ls.is_empty() {
+                        continue;
+                    }
+                    let h = heights[st];
+                    let id = streams.get(st).map_or(config.footnote_flow_id.as_str(), |s| s.0);
+                    let sl = DynamicFootnotePaginator::slice_for_allocated_band(&ls, f32::MAX, &config.footnote_config);
+                    fn_frames.push(TextFrameBox {
+                        frame_id: format!("frame_{}_footnote_{}", current_page_num, id),
+                        flow_id: id.to_string(),
+                        rect: PhysicalRect::new(area.x, y, area.width, h),
+                        lines: sl.placed_lines,
+                    });
+                    y += h + band_gap;
+                }
+            }
             cursor = body.end;
             let mut page_frames = body.frames;
             let page_rules = body.rules;
             let page_images = body.images;
             let page_ornaments = body.ornaments;
 
-            if let Some(fn_frame) = fn_frame_opt {
-                page_frames.push(fn_frame);
-            }
+            page_frames.extend(fn_frames);
 
             let mut page = PageLayoutBox::new(
                 page_idx,
@@ -2354,6 +2457,77 @@ mod tests {
             }
             let body_total: usize = pages.iter().flat_map(|p| &p.frames).filter(|f| f.flow_id != "notes").map(|f| f.lines.len()).sum();
             assert_eq!(body_total, 60);
+        }
+    }
+
+    #[test]
+    fn two_footnote_streams_each_start_on_the_page_of_their_reference() {
+        // Expansions and sources: each footnote of each stream starts on the
+        // page of its reference, the expansions band sits above the sources
+        // band, every line is set once in order, nothing overlaps, and the
+        // body columns stay even.
+        let area = PhysicalRect::new(40.0, 40.0, 300.0, 300.0);
+        for (cols, a_len, b_len, a_refs, b_refs) in [
+            (1u8, 6usize, 3usize, [2usize, 20, 41], [2usize, 21, 60]),
+            (2, 14, 4, [5, 30, 31], [6, 30, 90]),
+            (2, 40, 25, [3, 50, 51], [4, 52, 100]),
+        ] {
+            let paras: Vec<ColumnParagraphInput> = (0..120).map(|i| make_para(i, 1, 10.0)).collect();
+            let mut cfg = ColumnFlowConfig { column_count: cols, ..Default::default() };
+            cfg.footnote_config.separator_gap_pt = 6.0;
+            cfg.footnote_config.para_gap_pt = 2.0;
+            let mut streams_lines: Vec<(Vec<LineBox>, Vec<NodeId>)> = Vec::new();
+            for (refs, len) in [(a_refs, a_len), (b_refs, b_len)] {
+                let mut lines = Vec::new();
+                let mut ids = Vec::new();
+                for r in refs {
+                    let fid = NodeId::new();
+                    cfg.footnote_anchors.insert(fid, (paras[r].paragraph_id.unwrap(), 0));
+                    ids.push(fid);
+                    lines.extend((0..len).map(|i| make_line(i, fid, 10.0, &format!("{i}"))));
+                }
+                streams_lines.push((lines, ids));
+            }
+            let streams: Vec<(&str, &[LineBox])> = vec![("notes", &streams_lines[0].0[..]), ("sources", &streams_lines[1].0[..])];
+            let pages = ContinuousColumnPaginator::paginate_section_streams(&paras, &streams, &cfg, |_| area);
+            let is_note = |id: &str| id == "notes" || id == "sources";
+            let page_of = |pid: NodeId, flow: Option<&str>| {
+                pages.iter().position(|p| {
+                    p.frames.iter().any(|f| match flow {
+                        Some(fl) => f.flow_id == fl,
+                        None => !is_note(&f.flow_id),
+                    } && f.lines.iter().any(|l| l.paragraph_id == Some(pid)))
+                })
+            };
+            for (si, (flow, refs, len)) in [("notes", a_refs, a_len), ("sources", b_refs, b_len)].into_iter().enumerate() {
+                for (k, r) in refs.iter().enumerate() {
+                    let fid = streams_lines[si].1[k];
+                    assert_eq!(page_of(fid, Some(flow)), page_of(paras[*r].paragraph_id.unwrap(), None), "cols {cols}: {flow} {k} starts on the page of its reference");
+                    let texts: Vec<String> = pages.iter().flat_map(|p| &p.frames).filter(|f| f.flow_id == flow).flat_map(|f| &f.lines).filter(|l| l.paragraph_id == Some(fid)).map(|l| l.text.clone()).collect();
+                    assert_eq!(texts, (0..len).map(|i| format!("{i}")).collect::<Vec<_>>(), "cols {cols}: {flow} {k} every line once, in order");
+                }
+            }
+            for p in &pages {
+                let a = p.frames.iter().find(|f| f.flow_id == "notes");
+                let b = p.frames.iter().find(|f| f.flow_id == "sources");
+                let body_bottom = p.frames.iter().filter(|f| !is_note(&f.flow_id)).map(|f| f.rect.y + f.lines.len() as f32 * 10.0).fold(area.y, f32::max);
+                let top = [a, b].iter().flatten().map(|f| f.rect.y).fold(f32::MAX, f32::min);
+                assert!(body_bottom <= top + 0.01, "cols {cols}: body above the notes on page {}", p.page_index);
+                if let (Some(a), Some(b)) = (a, b) {
+                    assert!(a.rect.y + a.rect.height + 6.0 <= b.rect.y + 0.01, "cols {cols}: expansions above sources, apart");
+                }
+                if let Some(last) = [a, b].iter().flatten().map(|f| f.rect.y + f.rect.height).reduce(f32::max) {
+                    assert!((last - (area.y + area.height)).abs() < 0.01, "cols {cols}: the notes end at the foot of the page");
+                }
+                if cols == 2 && p.page_index + 1 < pages.len() {
+                    let body: Vec<usize> = p.frames.iter().filter(|f| !is_note(&f.flow_id)).map(|f| f.lines.len()).collect();
+                    if body.len() == 2 {
+                        assert!(body[0].abs_diff(body[1]) <= 1, "cols {cols}: even columns on page {}: {body:?}", p.page_index);
+                    }
+                }
+            }
+            let body_total: usize = pages.iter().flat_map(|p| &p.frames).filter(|f| !is_note(&f.flow_id)).map(|f| f.lines.len()).sum();
+            assert_eq!(body_total, 120);
         }
     }
 
