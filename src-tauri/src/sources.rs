@@ -4,8 +4,11 @@
 //! A source is a reference in brackets that starts with the name of a book
 //! this module knows: a book of the Bible ("(בראשית א, ג)"), a tractate of
 //! the Babylonian Talmud ("(שבת כא ע״א)", "(שבת כא.)"), the Mishnah or the
-//! Jerusalem Talmud ("(משנה ברכות א, ב)"), or the Shulchan Aruch ("(או״ח
-//! סי׳ רנג סעי׳ ב)"). "(שם ה)" is the book of the reference before it.
+//! Jerusalem Talmud ("(משנה ברכות א, ב)"), the Rambam ("(הל׳ ברכות פ״ה
+//! ה״ב)"), or the Shulchan Aruch ("(או״ח סי׳ רנג סעי׳ ב)"). "(שם ה)" is the
+//! book of the reference before it; "(דף לה ע״א)" is of the tractate named
+//! just before it or referred to last, and "(סעי׳ ב)" of the last siman. A
+//! source this module does not read is added by hand (`BookIndex::manual`).
 //!
 //! The check runs in Otzaria: Keter offers the list of references on a small
 //! server that listens on this computer only (`serve`), and opens the Otzaria
@@ -21,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use tok_core::model::{DocumentRoot, FlowType};
 
-use crate::bookindex::{norm_word, words, IndexEntry, IndexPlace, SOURCES};
+use crate::bookindex::{norm_word, words, BookIndex, IndexEntry, IndexPlace, ManualSource, SOURCES};
 
 /// The kind of a book, for how its places are read and its order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -30,7 +33,11 @@ pub enum Kind {
     Mishnah,
     Bavli,
     Yerushalmi,
+    Rambam,
     ShulchanAruch,
+    /// A book this module does not know, added by hand: its place is kept as
+    /// written (`SourceRef::free`).
+    Other,
 }
 
 /// The books of the Bible in their order, each with other names it goes by.
@@ -126,8 +133,110 @@ const SA_PARTS: &[(&str, &[&str])] = &[
     ("חושן משפט", &["חו\"מ", "חו\"ה"]),
 ];
 
+/// The books (הלכות) of the Rambam's Mishneh Torah, each with other names.
+const RAMBAM: &[(&str, &[&str])] = &[
+    ("יסודי התורה", &["יסוה\"ת"]),
+    ("דעות", &[]),
+    ("תלמוד תורה", &["ת\"ת"]),
+    ("עבודה זרה", &["ע\"ז", "עבודת כוכבים", "עכו\"ם"]),
+    ("תשובה", &[]),
+    ("קריאת שמע", &["ק\"ש"]),
+    ("תפילה", &["תפלה", "תפילה וברכת כהנים"]),
+    ("תפילין ומזוזה וספר תורה", &["תפילין", "תפלין", "מזוזה", "ספר תורה", "ס\"ת"]),
+    ("ציצית", &[]),
+    ("ברכות", &[]),
+    ("מילה", &[]),
+    ("שבת", &[]),
+    ("עירובין", &["ערובין"]),
+    ("שביתת עשור", &[]),
+    ("שביתת יום טוב", &["יום טוב", "יו\"ט", "שביתת יו\"ט"]),
+    ("חמץ ומצה", &["חמץ"]),
+    ("שופר וסוכה ולולב", &["שופר", "סוכה", "לולב"]),
+    ("שקלים", &[]),
+    ("קידוש החודש", &["קידוה\"ח"]),
+    ("תעניות", &["תענית"]),
+    ("מגילה וחנוכה", &["מגילה", "חנוכה", "מגלה"]),
+    ("אישות", &[]),
+    ("גירושין", &["גרושין"]),
+    ("יבום וחליצה", &["יבום"]),
+    ("נערה בתולה", &[]),
+    ("סוטה", &[]),
+    ("איסורי ביאה", &["א\"ב"]),
+    ("מאכלות אסורות", &["מאכ\"א"]),
+    ("שחיטה", &[]),
+    ("שבועות", &[]),
+    ("נדרים", &[]),
+    ("נזירות", &[]),
+    ("ערכין וחרמין", &["ערכין"]),
+    ("כלאים", &[]),
+    ("מתנות עניים", &["מתנ\"ע"]),
+    ("תרומות", &["תרומה"]),
+    ("מעשרות", &[]),
+    ("מעשר שני ונטע רבעי", &["מעשר שני", "מע\"ש"]),
+    ("ביכורים", &["בכורים"]),
+    ("שמיטה ויובל", &["שמיטה", "שמיטין ויובלות"]),
+    ("בית הבחירה", &[]),
+    ("כלי המקדש", &[]),
+    ("ביאת המקדש", &["ביאת מקדש"]),
+    ("איסורי המזבח", &["איסורי מזבח"]),
+    ("מעשה הקרבנות", &[]),
+    ("תמידין ומוספין", &["תמידין"]),
+    ("פסולי המוקדשין", &[]),
+    ("עבודת יום הכיפורים", &["עבודת יוה\"כ"]),
+    ("מעילה", &[]),
+    ("קרבן פסח", &[]),
+    ("חגיגה", &[]),
+    ("בכורות", &[]),
+    ("שגגות", &[]),
+    ("מחוסרי כפרה", &[]),
+    ("תמורה", &[]),
+    ("טומאת מת", &[]),
+    ("פרה אדומה", &[]),
+    ("טומאת צרעת", &[]),
+    ("מטמאי משכב ומושב", &[]),
+    ("שאר אבות הטומאות", &[]),
+    ("טומאת אוכלין", &[]),
+    ("כלים", &[]),
+    ("מקוואות", &["מקואות"]),
+    ("נזקי ממון", &[]),
+    ("גניבה", &[]),
+    ("גזילה ואבידה", &["גזילה", "גזלה", "אבידה"]),
+    ("חובל ומזיק", &[]),
+    ("רוצח ושמירת נפש", &["רוצח"]),
+    ("מכירה", &[]),
+    ("זכייה ומתנה", &["זכיה ומתנה", "זכיה"]),
+    ("שכנים", &[]),
+    ("שלוחין ושותפין", &["שלוחין"]),
+    ("עבדים", &[]),
+    ("שכירות", &[]),
+    ("שאלה ופיקדון", &["שאלה ופקדון"]),
+    ("מלווה ולווה", &["מלוה ולוה"]),
+    ("טוען ונטען", &[]),
+    ("נחלות", &[]),
+    ("סנהדרין", &[]),
+    ("עדות", &[]),
+    ("ממרים", &[]),
+    ("אבל", &["אבלות"]),
+    ("מלכים ומלחמותיהם", &["מלכים"]),
+];
+
 /// Words in a reference that only say what the number after them is.
-const FILLERS: &[&str] = &["פרק", "פסוק", "פס", "דף", "סימן", "סי", "סעיף", "סעי", "הלכה", "הל", "משנה", "עמוד"];
+const FILLERS: &[&str] = &["פרק", "פסוק", "פס", "דף", "בדף", "סימן", "סי", "סעיף", "סעי", "הלכה", "הל", "הלכ", "משנה", "עמוד"];
+
+/// Words after which a reference says no more of its place: a comment's
+/// opening words (ד״ה), a sub-paragraph of a commentary (ס״ק), a heading.
+const STOPS: &[&str] = &["דה", "בדה", "ובדה", "סק", "בסק", "אות", "ענפ", "הגה", "בהגה", "מדהר", "כלל", "ריש", "סופ", "בסופ"];
+
+/// Words before the book that only lead to it ("ועיין", "לעיל").
+const LEADS: &[&str] = &[
+    "עיינ", "ועיינ", "ע", "וע", "עי", "ועי", "עיי", "ועיי", "ראה", "וראה", "עוד", "ועוד", "כמו", "כמש", "לעיל", "להלנ", "וכנ", "גמ", "בגמ", "גמרא", "בגמרא", "במשנה",
+    "וכמבואר", "כמבואר", "מקורו", "ומקורו",
+];
+
+/// Numbers written as words, after "פרק".
+const ORDINALS: &[(&str, u32)] =
+    &[("ראשונ", 1), ("שני", 2), ("שלישי", 3), ("רביעי", 4), ("חמישי", 5), ("שישי", 6), ("ששי", 6), ("שביעי", 7), ("שמיני", 8), ("תשיעי", 9), ("עשירי", 10)];
+
 
 /// A source found in the text.
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -151,6 +260,12 @@ pub struct SourceRef {
     pub amud: u8,
     /// The words quoted before it in quotation marks, if any.
     pub quote: String,
+    /// The place as written, for a book of `Kind::Other`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub free: String,
+    /// Added by hand (`BookIndex::manual`): its place in that list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manual: Option<usize>,
 }
 
 impl SourceRef {
@@ -171,12 +286,27 @@ impl SourceRef {
                 [s, k, ..] => format!("סי׳ {s}, {k}"),
                 _ => String::new(),
             },
+            Kind::Other => self.free.clone(),
             _ => n.join(", "),
+        }
+    }
+
+    /// The book as the index prints it.
+    pub fn book_title(&self) -> String {
+        match self.kind {
+            Kind::Mishnah => format!("משנה {}", self.book),
+            Kind::Yerushalmi => format!("ירושלמי {}", self.book),
+            Kind::ShulchanAruch => format!("שולחן ערוך {}", self.book),
+            Kind::Rambam => format!("רמב״ם הלכות {}", self.book),
+            _ => self.book.clone(),
         }
     }
 
     /// The order of the place within its book.
     fn place_key(&self) -> String {
+        if self.kind == Kind::Other {
+            return self.free.clone();
+        }
         let mut k: String = self.nums.iter().map(|n| format!("{n:05}")).collect::<Vec<_>>().join(".");
         k.push_str(&format!(".{}", self.amud));
         k
@@ -201,6 +331,8 @@ impl SourceRef {
             Kind::Mishnah => vec![format!("משנה {} {}", self.book, n.join(" "))],
             Kind::Yerushalmi => vec![format!("ירושלמי {} {}", self.book, n.join(" "))],
             Kind::ShulchanAruch => vec![format!("שולחן ערוך {} {}", self.book, n.join(" "))],
+            Kind::Rambam => vec![format!("רמב\"ם הלכות {} {}", self.book, n.join(" ")), format!("משנה תורה, הלכות {} {}", self.book, n.join(" "))],
+            Kind::Other => vec![format!("{} {}", self.book, self.free)],
         };
         q.push(self.text.clone());
         q.dedup();
@@ -218,8 +350,7 @@ pub fn parse_num(w: &str) -> Option<u32> {
     if !w.is_empty() && w.chars().all(|c| c.is_ascii_digit()) {
         return w.parse().ok();
     }
-    let mut sum = 0u32;
-    let mut n = 0;
+    let mut vals: Vec<u32> = Vec::new();
     for c in w.chars() {
         let v = match c {
             'א' => 1,
@@ -246,10 +377,13 @@ pub fn parse_num(w: &str) -> Option<u32> {
             'ת' => 400,
             _ => return None,
         };
-        sum += v;
-        n += 1;
+        vals.push(v);
     }
-    (n > 0 && n <= 4).then_some(sum)
+    // The letters of a number go from the largest down (טו and טז aside):
+    // a word whose letters do not ("שבת", "סק") is not a number.
+    let n = vals.len();
+    let ordered = vals.windows(2).enumerate().all(|(i, p)| p[0] >= p[1] || (p[0] == 9 && matches!(p[1], 6 | 7) && i + 2 == n));
+    (n > 0 && n <= 4 && ordered).then(|| vals.iter().sum())
 }
 
 /// Every name of every book this module knows, as compared words, with the
@@ -273,6 +407,11 @@ fn names() -> &'static Vec<(Vec<String>, Kind, &'static str, usize)> {
                 v.push((words(n), Kind::ShulchanAruch, *name, i));
             }
         }
+        for (i, (name, other)) in RAMBAM.iter().enumerate() {
+            for n in std::iter::once(name).chain(other.iter()) {
+                v.push((words(n), Kind::Rambam, *name, i));
+            }
+        }
         v.sort_by_key(|(w, ..)| std::cmp::Reverse(w.len()));
         v
     })
@@ -281,7 +420,12 @@ fn names() -> &'static Vec<(Vec<String>, Kind, &'static str, usize)> {
 /// The book a reference's words start with: its kind, name, order, and how
 /// many words its name took.
 fn book_at(ws: &[String]) -> Option<(Kind, &'static str, usize, usize)> {
-    names().iter().find(|(n, ..)| ws.len() >= n.len() && ws[..n.len()] == n[..]).map(|(n, k, name, i)| (*k, *name, *i, n.len()))
+    book_of(ws, |k| k != Kind::Rambam)
+}
+
+/// The first book of a kind `want` takes that `ws` start with.
+fn book_of(ws: &[String], want: impl Fn(Kind) -> bool) -> Option<(Kind, &'static str, usize, usize)> {
+    names().iter().find(|(n, k, ..)| want(*k) && ws.len() >= n.len() && ws[..n.len()] == n[..]).map(|(n, k, name, i)| (*k, *name, *i, n.len()))
 }
 
 /// The order of a kind of book among the others in the index of sources.
@@ -291,89 +435,247 @@ fn kind_order(k: Kind) -> usize {
         Kind::Mishnah => 1,
         Kind::Bavli => 2,
         Kind::Yerushalmi => 3,
-        Kind::ShulchanAruch => 4,
+        Kind::Rambam => 4,
+        Kind::ShulchanAruch => 5,
+        Kind::Other => 6,
     }
 }
 
-/// Reads one reference ("בראשית א, ג", "שבת כא.", "שם ה"). `last` is the
-/// reference before it, for "שם".
-fn parse_ref(raw: &str, last: Option<&SourceRef>) -> Option<SourceRef> {
-    let raw = raw.trim();
-    // Words such as "ועיין", "ראה" before the book.
-    let mut tokens: Vec<&str> = raw.split(|c: char| c.is_whitespace() || c == ',').filter(|t| !t.is_empty()).collect();
-    while let Some(t) = tokens.first() {
-        let w = norm_word(t);
-        if matches!(w.as_str(), "עיינ" | "ועיינ" | "ע" | "וע" | "עי" | "ועי" | "ראה" | "וראה" | "עוד" | "ועוד" | "כמו" | "כמש" | "עיי" | "ועיי") {
-            tokens.remove(0);
-        } else {
-            break;
+/// A first word as written and without the letters that join it in front
+/// ("בברכות", "ובסי׳"), each a way to read it.
+fn unprefixed(w: &str) -> Vec<String> {
+    let cs: Vec<char> = w.chars().collect();
+    let mut v = vec![w.to_string()];
+    for k in 1..=2 {
+        if cs.len() > k + 1 && cs[..k].iter().all(|c| "ובלמה".contains(*c)) {
+            v.push(cs[k..].iter().collect());
         }
     }
-    let ws: Vec<String> = tokens.iter().map(|t| norm_word(t.trim_end_matches(['.', ':', ';']))).collect();
-    let first = ws.first()?;
-    let (mut kind, book, order, used) = if first == "שמ" {
-        let l = last?;
-        (l.kind, leak(&l.book), l.book_order, 1)
-    } else if first == "משנה" || first == "ירושלמי" || first == "ירוש" {
-        let (k, name, i, n) = book_at(&ws[1..])?;
-        if k != Kind::Bavli {
-            return None;
-        }
-        (if first == "משנה" { Kind::Mishnah } else { Kind::Yerushalmi }, name, i, n + 1)
-    } else if matches!(first.as_str(), "שוע" | "שולחנ" | "שלחנ") {
-        let skip = if first == "שוע" { 1 } else { 2 };
-        let (k, name, i, n) = book_at(ws.get(skip..)?)?;
-        if k != Kind::ShulchanAruch {
-            return None;
-        }
-        (k, name, i, n + skip)
-    } else {
-        book_at(&ws)?
+    v
+}
+
+/// What a reference's numbers say so far.
+#[derive(Default)]
+struct Nums {
+    nums: Vec<u32>,
+    amud: u8,
+    /// The first number is a chapter ("פרק", "פ״א"), not a folio.
+    perek: bool,
+    /// "דף" was written.
+    daf: bool,
+    /// The words after the book were no number ("שם אות ג", "שם א״א").
+    halted: bool,
+}
+
+/// A number written after the letter of what it numbers ("פ״א", "מ״ב",
+/// "הט״ו"): the number alone, where the kind of book writes it so.
+fn lettered(t: &str, w: &str, kind: Kind, st: &mut Nums, side: bool) -> String {
+    let gersh = |c: char| matches!(c, '"' | '\u{05F4}' | '\'' | '\u{05F3}' | '\u{201D}');
+    let mut cs: Vec<char> = t.chars().collect();
+    if kind == Kind::Rambam && cs.len() > 3 && cs[0] == 'ב' && cs[1] == 'פ' {
+        cs.remove(0);
+    }
+    if cs.len() < 3 {
+        return w.to_string();
+    }
+    let first = cs[0];
+    let quoted = gersh(cs[1]);
+    let ok = match kind {
+        Kind::Rambam => matches!(first, 'פ' | 'ה') && cs[2..].iter().any(|c| gersh(*c)) || quoted && matches!(first, 'פ' | 'ה'),
+        Kind::Mishnah | Kind::Yerushalmi => quoted && matches!(first, 'פ' | 'מ' | 'ה'),
+        Kind::Bavli => quoted && ((first == 'פ' && st.nums.is_empty() && !st.daf && !side) || (matches!(first, 'מ' | 'ה') && st.perek && !st.nums.is_empty())),
+        Kind::ShulchanAruch => quoted && first == 'ס' && st.nums.len() == 1,
+        _ => false,
     };
-    let mut nums = Vec::new();
-    let mut amud = 0u8;
-    for (t, w) in tokens.iter().zip(ws.iter()).skip(used) {
-        if w.is_empty() || FILLERS.iter().any(|f| norm_word(f) == *w) {
+    if !ok {
+        return w.to_string();
+    }
+    if first == 'פ' {
+        st.perek = true;
+    }
+    norm_word(&cs[1..].iter().collect::<String>())
+}
+
+/// Reads the numbers of a place from `tokens` (as written) and `ws` (the
+/// same, compared form). False when the words say it is no source of a book
+/// this module reads (a page of a printed edition, "עמ׳").
+fn read_nums(tokens: &[&str], ws: &[String], kind: Kind, st: &mut Nums) -> bool {
+    let side = ws.iter().any(|w| w == "עא" || w == "עב") || tokens.iter().any(|t| t.ends_with('.') || t.ends_with(':'));
+    let mut after_perek = false;
+    for (t, w) in tokens.iter().zip(ws.iter()) {
+        if w.is_empty() {
+            continue;
+        }
+        if w == "עמ" {
+            return false;
+        }
+        if STOPS.contains(&w.as_str()) || kind == Kind::Bavli && st.amud != 0 {
+            st.halted |= st.nums.is_empty();
+            break;
+        }
+        if FILLERS.iter().any(|f| norm_word(f) == *w) {
+            if w == "פרק" && st.nums.is_empty() {
+                st.perek = true;
+                after_perek = true;
+            }
+            if w == "דפ" {
+                st.daf = true;
+            }
             continue;
         }
         if w == "עא" {
-            amud = 1;
+            st.amud = 1;
             continue;
         }
         if w == "עב" {
-            amud = 2;
+            st.amud = 2;
             continue;
         }
-        // "פ״א", "מ״ב", "ס״ג", "ה״ד": a chapter, mishnah, se'if or halacha
-        // by its first letter and the number.
-        let mut cs = t.chars();
-        let w = match (cs.next(), cs.next()) {
-            (Some('פ' | 'מ' | 'ס' | 'ה' | 'ד'), Some('"' | '\u{05F4}')) if t.chars().count() > 2 => norm_word(&t.chars().skip(2).collect::<String>()),
-            _ => w.clone(),
+        if after_perek {
+            after_perek = false;
+            if let Some((_, n)) = ORDINALS.iter().find(|(o, _)| o == w) {
+                st.nums.push(*n);
+                continue;
+            }
+        }
+        let w = lettered(t, w, kind, st, side);
+        let Some(n) = parse_num(w.trim_end_matches(['.', ':'])) else {
+            st.halted |= st.nums.is_empty();
+            break;
         };
-        let Some(n) = parse_num(w.trim_end_matches(['.', ':'])) else { break };
-        nums.push(n);
-        if t.ends_with('.') && kind == Kind::Bavli {
-            amud = 1;
-        } else if t.ends_with(':') && kind == Kind::Bavli {
-            amud = 2;
+        st.nums.push(n);
+        if kind == Kind::Bavli {
+            if t.ends_with('.') {
+                st.amud = 1;
+            } else if t.ends_with(':') {
+                st.amud = 2;
+            }
+        }
+    }
+    true
+}
+
+/// Where the words name a book of the Rambam ("הל׳ ברכות", "מהל׳ שבת"): the
+/// word "הלכות", the book, its order and how many words its name took.
+fn rambam_at(ws: &[String]) -> Option<(usize, &'static str, usize, usize)> {
+    (0..ws.len().min(4)).find_map(|m| {
+        if !unprefixed(&ws[m]).iter().any(|c| matches!(c.as_str(), "הל" | "הלכ" | "הלכות")) {
+            return None;
+        }
+        book_of(&ws[m + 1..], |k| k == Kind::Rambam).map(|(_, name, i, n)| (m, name, i, n))
+    })
+}
+
+/// Reads one reference ("בראשית א, ג", "שבת כא.", "שם ה", "דף כא ע״א",
+/// "הל׳ ברכות פ״ה ה״ב"). `before` are the references before it in the same
+/// part: "שם" is the book of the last, and a folio, a siman or a se'if given
+/// without a book are of the last tractate or part of the Shulchan Aruch.
+fn parse_ref(raw: &str, before: &[SourceRef]) -> Option<SourceRef> {
+    let raw = raw.trim();
+    let mut tokens: Vec<&str> = raw.split(|c: char| c.is_whitespace() || c == ',').filter(|t| !t.is_empty()).collect();
+    // "לעיל סי׳ ה", "להלן סעי׳ ב": a place in this very book.
+    let mut within = false;
+    while let Some(t) = tokens.first() {
+        let w = norm_word(t);
+        if !LEADS.contains(&w.as_str()) {
+            break;
+        }
+        within |= matches!(w.as_str(), "לעיל" | "להלנ");
+        tokens.remove(0);
+    }
+    let mut ws: Vec<String> = tokens.iter().map(|t| norm_word(t.trim_end_matches(['.', ':', ';']))).collect();
+    // "מדה״ר": a folio of the Rif, not of the Gemara.
+    if ws.iter().any(|w| w == "מדהר" || w == "בדפי" || w == "מדפי") {
+        return None;
+    }
+    let first = ws.first()?.clone();
+    let last = before.last();
+    let last_of = |ks: &[Kind]| before.iter().rev().find(|r| ks.contains(&r.kind));
+    let mut st = Nums::default();
+    let (mut kind, book, order);
+    if let Some((m, name, i, n)) = rambam_at(&ws) {
+        // The numbers may come before the book too ("פ״א מהל׳ עירובין ה״ט").
+        kind = Kind::Rambam;
+        book = name.to_string();
+        order = i;
+        let pre: Vec<usize> = (0..m).filter(|k| !matches!(ws[*k].as_str(), "רמבמ" | "ברמבמ" | "ורמבמ")).collect();
+        let pt: Vec<&str> = pre.iter().map(|k| tokens[*k]).collect();
+        let pw: Vec<String> = pre.iter().map(|k| ws[*k].clone()).collect();
+        if !read_nums(&pt, &pw, kind, &mut st) {
+            return None;
+        }
+        let from = m + 1 + n;
+        if !read_nums(&tokens[from..], &ws[from..], kind, &mut st) {
+            return None;
+        }
+    } else {
+        let mut head: Option<(Kind, String, usize, usize)> = None;
+        if first == "שמ" {
+            let l = last.filter(|l| l.kind != Kind::Other)?;
+            head = Some((l.kind, l.book.clone(), l.book_order, 1));
+        } else {
+            for c in unprefixed(&first) {
+                let mut w2 = ws.clone();
+                w2[0] = c.clone();
+                head = match c.as_str() {
+                    "דפ" => last_of(&[Kind::Bavli, Kind::Mishnah]).map(|l| (Kind::Bavli, l.book.clone(), l.book_order, 0)),
+                    "סי" | "סימנ" | "סעי" | "סעיפ" if !within => last_of(&[Kind::ShulchanAruch]).map(|l| {
+                        if c.starts_with("סע") {
+                            st.nums.extend(l.nums.first());
+                        }
+                        (Kind::ShulchanAruch, l.book.clone(), l.book_order, 0)
+                    }),
+                    "משנה" | "ירושלמי" | "ירוש" => book_at(&w2[1..])
+                        .filter(|b| b.0 == Kind::Bavli)
+                        .map(|(_, name, i, n)| (if c == "משנה" { Kind::Mishnah } else { Kind::Yerushalmi }, name.to_string(), i, n + 1)),
+                    "שוע" | "שולחנ" | "שלחנ" => {
+                        let skip = if c == "שוע" { 1 } else { 2 };
+                        w2.get(skip..).and_then(book_at).filter(|b| b.0 == Kind::ShulchanAruch).map(|(k, name, i, n)| (k, name.to_string(), i, n + skip))
+                    }
+                    _ => book_at(&w2).map(|(k, name, i, n)| (k, name.to_string(), i, n)),
+                };
+                if head.is_some() {
+                    ws = w2;
+                    break;
+                }
+            }
+        }
+        let (k, b, i, used) = head?;
+        kind = k;
+        book = b;
+        order = i;
+        let bare = used == 0 || first == "שמ";
+        // "ברכות שם": the place of the last reference to that book.
+        if used > 0 && ws.get(used).is_some_and(|w| w == "שמ") {
+            let l = before.iter().rev().find(|r| r.book == book && r.kind == kind)?;
+            st.nums = l.nums.clone();
+            st.amud = l.amud;
+        } else if !read_nums(&tokens[used..], &ws[used..], kind, &mut st) {
+            return None;
+        }
+        // "שם אות ג", "שם א״א ס״ק ב", "דף ... בהגה": of a commentary on it.
+        if bare && st.halted {
+            return None;
         }
     }
     // "(שם)" alone: the same place.
-    if nums.is_empty() && first == "שמ" {
+    if st.nums.is_empty() && first == "שמ" {
         let l = last?;
-        nums = l.nums.clone();
-        amud = l.amud;
+        st.nums = l.nums.clone();
+        st.amud = l.amud;
     }
-    // A tractate read as of the Mishnah when it has a chapter and a mishnah
-    // and no folio side ("ברכות א, ב" is rare for the Gemara).
-    if kind == Kind::Bavli && nums.len() == 2 && amud == 0 {
+    // A tractate is of the Mishnah when its first number is a chapter, or
+    // when it has a chapter and a mishnah and no folio side ("ברכות א, ב").
+    if kind == Kind::Bavli && st.amud == 0 && !st.daf && (st.perek || st.nums.len() == 2) {
         kind = Kind::Mishnah;
     }
+    if kind != Kind::Bavli {
+        st.nums.truncate(2);
+    }
     let ok = match kind {
-        Kind::Bible | Kind::Mishnah | Kind::Yerushalmi => !nums.is_empty() && nums.len() <= 2,
-        Kind::Bavli => nums.len() == 1 && nums[0] >= 2,
-        Kind::ShulchanAruch => !nums.is_empty() && nums.len() <= 2,
+        Kind::Bavli => st.nums.len() == 1 && (2..=180).contains(&st.nums[0]),
+        Kind::Other => false,
+        _ => !st.nums.is_empty(),
     };
     ok.then(|| SourceRef {
         id: String::new(),
@@ -382,17 +684,39 @@ fn parse_ref(raw: &str, last: Option<&SourceRef>) -> Option<SourceRef> {
         note: false,
         text: raw.to_string(),
         kind,
-        book: book.to_string(),
+        book,
         book_order: order,
-        nums,
-        amud,
+        nums: st.nums,
+        amud: st.amud,
         quote: String::new(),
+        free: String::new(),
+        manual: None,
     })
 }
 
-/// A book's name for "שם": the names are all `'static` already, found again.
-fn leak(name: &str) -> &'static str {
-    names().iter().find(|(.., n, _)| *n == name).map(|(.., n, _)| *n).unwrap_or("")
+/// One reference of the brackets at `at` of `chars`. A folio without its
+/// tractate takes the tractate named just before the brackets ("בגמ׳ ברכות
+/// (דף לה ע״א)"), and only then the last tractate referred to.
+fn read_at(part: &str, chars: &[char], at: usize, before: &[SourceRef]) -> Option<SourceRef> {
+    let rest: Vec<&str> = part.split_whitespace().skip_while(|t| LEADS.contains(&norm_word(t).as_str())).collect();
+    if rest.first().is_some_and(|t| matches!(norm_word(t).as_str(), "דפ" | "בדפ")) {
+        let prev: String = chars[at.saturating_sub(60)..at].iter().collect();
+        let pw = words(&prev);
+        let named = (0..pw.len()).rev().find_map(|s| {
+            unprefixed(&pw[s]).into_iter().find_map(|c| {
+                let mut w2 = pw[s..].to_vec();
+                w2[0] = c;
+                book_at(&w2).filter(|b| b.0 == Kind::Bavli)
+            })
+        });
+        if let Some((_, name, ..)) = named {
+            if let Some(mut r) = parse_ref(&format!("{name} {}", rest.join(" ")), before) {
+                r.text = part.trim().to_string();
+                return Some(r);
+            }
+        }
+    }
+    parse_ref(part, before)
 }
 
 /// The words in quotation marks just before position `at` (a char index) of
@@ -448,7 +772,7 @@ pub fn find(doc: &DocumentRoot) -> Vec<SourceRef> {
                     let inner: String = chars[i + 1..i + 1 + len].iter().collect();
                     let quote = quote_before(&chars, i);
                     for (k, part) in inner.split(';').enumerate() {
-                        if let Some(mut r) = parse_ref(part, out.last()) {
+                        if let Some(mut r) = read_at(part, &chars, i, &out) {
                             r.id = format!("{}:{i}:{k}", p.id);
                             r.par = p.id.to_string();
                             r.part = sec.id.to_string();
@@ -467,25 +791,90 @@ pub fn find(doc: &DocumentRoot) -> Vec<SourceRef> {
     out
 }
 
+/// A source added by hand, read as a book this module knows when it can be
+/// ("ברכות" and "לה ע״א"), or else kept as written. None when its paragraph
+/// is no longer in the book.
+pub fn manual_ref(m: &ManualSource, i: usize, doc: &DocumentRoot) -> Option<SourceRef> {
+    let (sec, f, p) = doc.sections.iter().find_map(|s| s.flows.iter().find_map(|f| f.paragraphs.iter().find(|p| p.id.to_string() == m.par).map(|p| (s, f, p))))?;
+    let book = crate::layout::one_line(&m.book).trim().to_string();
+    let place = crate::layout::one_line(&m.place).trim().to_string();
+    let mut r = parse_ref(&format!("{book} {place}"), &[]).unwrap_or_else(|| SourceRef {
+        id: String::new(),
+        par: String::new(),
+        part: String::new(),
+        note: false,
+        text: String::new(),
+        kind: Kind::Other,
+        book: book.clone(),
+        book_order: 0,
+        nums: Vec::new(),
+        amud: 0,
+        quote: String::new(),
+        free: place.clone(),
+        manual: None,
+    });
+    r.id = format!("m{i}");
+    r.par = m.par.clone();
+    r.part = sec.id.to_string();
+    r.note = f.flow_type == FlowType::Footnote;
+    r.text = if m.text.trim().is_empty() { format!("{book} {place}") } else { m.text.trim().to_string() };
+    r.manual = Some(i);
+    if let Some(at) = p.text.find(m.text.trim()).filter(|_| !m.text.trim().is_empty()) {
+        let chars: Vec<char> = p.text.chars().collect();
+        let mut at = p.text[..at].chars().count();
+        // The words marked may be inside the brackets.
+        if at > 0 && matches!(chars[at - 1], '(' | '[') {
+            at -= 1;
+        }
+        r.quote = quote_before(&chars, at);
+    }
+    Some(r)
+}
+
+/// Every source of the book: those found in the text and those added by hand.
+pub fn all(doc: &DocumentRoot, index: &BookIndex) -> Vec<SourceRef> {
+    let mut v = find(doc);
+    v.extend(index.manual.iter().enumerate().filter_map(|(i, m)| manual_ref(m, i, doc)));
+    v
+}
+
+/// The book and the place a marked reference is read as, offered when it is
+/// added by hand ("" and the words, when they are not read).
+pub fn guess(text: &str, doc: &DocumentRoot) -> (String, String) {
+    let before = find(doc);
+    let t = crate::layout::one_line(text);
+    let t = t.trim().trim_matches(|c| matches!(c, '(' | ')' | '[' | ']')).trim();
+    match parse_ref(t, &before) {
+        Some(r) => (r.book_title(), r.place()),
+        None => (String::new(), t.to_string()),
+    }
+}
+
+/// Every book this module knows, by the name the index prints, in order.
+pub fn known_books() -> Vec<String> {
+    let mut v: Vec<String> = BIBLE.iter().map(|(n, _)| n.to_string()).collect();
+    v.extend(TRACTATES.iter().map(|(n, _)| n.to_string()));
+    v.extend(TRACTATES.iter().map(|(n, _)| format!("משנה {n}")));
+    v.extend(TRACTATES.iter().map(|(n, _)| format!("ירושלמי {n}")));
+    v.extend(RAMBAM.iter().map(|(n, _)| format!("רמב״ם הלכות {n}")));
+    v.extend(SA_PARTS.iter().map(|(n, _)| format!("שולחן ערוך {n}")));
+    v
+}
+
 /// The entries of the index of sources for `refs`: a main entry for each
 /// book, and under it one for each place, marked at the reference itself.
 pub fn index_entries(refs: &[SourceRef]) -> Vec<IndexEntry> {
     let mut books: Vec<IndexEntry> = Vec::new();
     let mut places: HashMap<(String, String), IndexEntry> = HashMap::new();
     for r in refs {
-        let book_name = match r.kind {
-            Kind::Mishnah => format!("משנה {}", r.book),
-            Kind::Yerushalmi => format!("ירושלמי {}", r.book),
-            Kind::ShulchanAruch => format!("שולחן ערוך {}", r.book),
-            _ => r.book.clone(),
-        };
+        let book_name = r.book_title();
         let book_id = format!("src:{book_name}");
         if !books.iter().any(|b| b.id == book_id) {
             books.push(IndexEntry {
                 id: book_id.clone(),
                 term: book_name.clone(),
                 list: SOURCES.into(),
-                sort: format!("{}.{:03}", kind_order(r.kind), r.book_order),
+                sort: if r.kind == Kind::Other { format!("{}.{}", kind_order(r.kind), r.book) } else { format!("{}.{:03}", kind_order(r.kind), r.book_order) },
                 ..Default::default()
             });
         }
@@ -816,7 +1205,7 @@ mod tests {
     static TURN: Mutex<()> = Mutex::new(());
 
     fn r(s: &str) -> SourceRef {
-        parse_ref(s, None).unwrap_or_else(|| panic!("not read: {s}"))
+        parse_ref(s, &[]).unwrap_or_else(|| panic!("not read: {s}"))
     }
 
     #[test]
@@ -825,7 +1214,10 @@ mod tests {
         assert_eq!(parse_num("רנג"), Some(253));
         assert_eq!(parse_num("תשפז"), Some(787));
         assert_eq!(parse_num("12"), Some(12));
-        assert_eq!(parse_num("שבת"), Some(702));
+        assert_eq!(parse_num("שבת"), None);
+        assert_eq!(parse_num("שני"), Some(360));
+        assert_eq!(parse_num("סק"), None);
+        assert_eq!(parse_num("טז"), Some(16));
         assert_eq!(parse_num("abc"), None);
     }
 
@@ -852,11 +1244,84 @@ mod tests {
         let i = r("ועיין דברים ו, ה");
         assert_eq!(i.book, "דברים");
         // Not a source.
-        assert!(parse_ref("כמובא לעיל", None).is_none());
-        assert!(parse_ref("שבת", None).is_none());
+        assert!(parse_ref("כמובא לעיל", &[]).is_none());
+        assert!(parse_ref("שבת", &[]).is_none());
         // "שם": the book before.
-        let j = parse_ref("שם ה", Some(&a)).unwrap();
+        let j = parse_ref("שם ה", std::slice::from_ref(&a)).unwrap();
         assert_eq!((j.book.as_str(), j.nums.clone()), ("בראשית", vec![5]));
+    }
+
+    /// The ways the books write their references, as found in a real book.
+    #[test]
+    fn references_as_books_write_them() {
+        // A number with the letter מ, ס or ה is a number in the Gemara.
+        let a = r("ברכות מ\"ט ע\"א");
+        assert_eq!((a.kind, a.nums.clone(), a.amud), (Kind::Bavli, vec![49], 1));
+        assert_eq!(r("סוטה דף מ\"ג ע\"א").nums, vec![43]);
+        // A chapter of the Mishnah, in letters or in words.
+        let b = r("ברכות פרק שישי");
+        assert_eq!((b.kind, b.nums.clone()), (Kind::Mishnah, vec![6]));
+        assert_eq!(r("משנה ברכות פ\"א מ\"ב").nums, vec![1, 2]);
+        // A page of a printed edition, a folio of the Rif, a comment: no source.
+        assert!(parse_ref("ברכות עמ' שע\"ח", &[]).is_none());
+        assert!(parse_ref("ברכות דף כ\"ה ע\"א מדה\"ר", &[]).is_none());
+        // "דף" and "סעי׳" alone: the last tractate, the last siman.
+        let prev = vec![r("ברכות לה ע\"א"), r("או\"ח סימן ר\"ב סעי' ג'")];
+        let c = parse_ref("דף ל\"ו ע\"ב", &prev).unwrap();
+        assert_eq!((c.book.as_str(), c.nums.clone(), c.amud), ("ברכות", vec![36], 2));
+        let d = parse_ref("בסעי' ז'", &prev).unwrap();
+        assert_eq!((d.kind, d.nums.clone()), (Kind::ShulchanAruch, vec![202, 7]));
+        let e = parse_ref("סי' ר\"ו סעי' ה'", &prev).unwrap();
+        assert_eq!(e.nums, vec![206, 5]);
+        // "לעיל סי׳": a place in this book.
+        assert!(parse_ref("לעיל סי' כ\"ז ענף ג'", &prev).is_none());
+        // "שם" of a commentary is not the book before.
+        assert!(parse_ref("שם אות צ\"א", &prev).is_none());
+        let f = parse_ref("ברכות שם", &prev).unwrap();
+        assert_eq!(f.nums, vec![35]);
+        // More numbers than a place has: the first ones.
+        assert_eq!(r("או\"ח סימן ר\"ב סעי' ג' ה'").nums, vec![202, 3]);
+        // The Rambam, its numbers before or after the book.
+        let g = r("הל' ברכות פ\"ה הט\"ו");
+        assert_eq!((g.kind, g.book.as_str(), g.nums.clone()), (Kind::Rambam, "ברכות", vec![5, 15]));
+        assert_eq!(g.book_title(), "רמב״ם הלכות ברכות");
+        let h = r("פ\"א מהל' עירובין ה\"ט");
+        assert_eq!((h.book.as_str(), h.nums.clone()), ("עירובין", vec![1, 9]));
+        assert_eq!(r("בפי\"א מהל' תרומות").nums, vec![11]);
+    }
+
+    #[test]
+    fn a_folio_takes_the_tractate_named_before_it() {
+        let t: Vec<char> = "ובגמ' ברכות (דף ל\"ה ע\"א) מבואר".chars().collect();
+        let at = t.iter().position(|c| *c == '(').unwrap();
+        let r = read_at("דף ל\"ה ע\"א", &t, at, &[]).unwrap();
+        assert_eq!((r.book.as_str(), r.nums.clone(), r.text.as_str()), ("ברכות", vec![35], "דף ל\"ה ע\"א"));
+    }
+
+    #[test]
+    fn a_source_added_by_hand() {
+        let mut doc = DocumentRoot::new("t");
+        let mut sec = tok_core::model::SectionNode::new("גוף", "body");
+        let p = tok_core::model::ParagraphNode::new(crate::book::next_index(None, None), "body", "כמ״ש \"ונשמרתם מאד\" (אג\"מ או\"ח ח\"א סי' ה)");
+        let par = p.id.to_string();
+        sec.main_flow_mut().unwrap().paragraphs.push(p);
+        doc.sections.push(sec);
+        let m = |book: &str, place: &str| ManualSource { par: par.clone(), text: "אג\"מ או\"ח ח\"א סי' ה".into(), book: book.into(), place: place.into() };
+        let a = manual_ref(&m("אגרות משה", "או״ח ח״א סי׳ ה"), 0, &doc).unwrap();
+        assert_eq!((a.kind, a.place(), a.book_title(), a.quote.as_str()), (Kind::Other, "או״ח ח״א סי׳ ה".to_string(), "אגרות משה".to_string(), "ונשמרתם מאד"));
+        assert_eq!(a.queries()[0], "אגרות משה או״ח ח״א סי׳ ה");
+        // A book the index knows is read as one.
+        let b = manual_ref(&m("ברכות", "לה ע״א"), 1, &doc).unwrap();
+        assert_eq!((b.kind, b.nums.clone(), b.amud, b.manual), (Kind::Bavli, vec![35], 1, Some(1)));
+        let c = manual_ref(&m("שולחן ערוך אורח חיים", "סי׳ רב, א"), 2, &doc).unwrap();
+        assert_eq!((c.kind, c.nums.clone()), (Kind::ShulchanAruch, vec![202, 1]));
+        // Its paragraph gone: no source.
+        let mut gone = m("ברכות", "ב");
+        gone.par = "x".into();
+        assert!(manual_ref(&gone, 3, &doc).is_none());
+        let idx = index_entries(&[a]);
+        assert_eq!(idx[0].term, "אגרות משה");
+        assert_eq!(idx[1].term, "או״ח ח״א סי׳ ה");
     }
 
     #[test]

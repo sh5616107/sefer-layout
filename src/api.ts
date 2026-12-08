@@ -147,7 +147,9 @@ export interface IndexEntry {
   /** The index it is printed in ("": subjects, "sources"), and its order when not by the alphabet. */
   list?: string; sort?: string;
 }
-export interface BookIndex { entries: IndexEntry[]; title: string; letters: boolean; prefixes: boolean; sources_title?: string }
+/** A source added to the index of sources by hand. */
+export interface ManualSource { par: string; text: string; book: string; place: string }
+export interface BookIndex { entries: IndexEntry[]; title: string; letters: boolean; prefixes: boolean; sources_title?: string; manual?: ManualSource[] }
 
 export interface PageInfo { index: number; label: string; part_id: string; width: number; height: number; blank: boolean; errors: number; warnings: number }
 /** `style`: its paragraph style; `toc`: listed in the table of contents. */

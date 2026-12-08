@@ -5294,7 +5294,86 @@ pub fn index_info(st: State<'_, AppState>) -> Res<(Vec<IndexFound>, usize)> {
 /// The sources quoted in the book (see `sources`).
 #[tauri::command]
 pub fn find_sources(st: State<'_, AppState>) -> Res<Vec<crate::sources::SourceRef>> {
-    with_book(&st, |b| Ok(crate::sources::find(&b.root)))
+    with_book(&st, |b| Ok(crate::sources::all(&b.root, &b.meta.index)))
+}
+
+/// Writes the index of sources again from `refs`, and adds its part at the
+/// end of the book when there is none.
+fn write_sources(root: &mut DocumentRoot, meta: &mut crate::meta::UiMeta, refs: &[crate::sources::SourceRef]) {
+    let entries = crate::sources::index_entries(refs);
+    meta.index.entries.retain(|e| e.list != crate::bookindex::SOURCES);
+    meta.index.entries.extend(entries);
+    let has = root
+        .sections
+        .iter()
+        .any(|s| meta.parts.get(&s.id.to_string()).is_some_and(|p| crate::layout::is_auto_index(p) && p.index_list == crate::bookindex::SOURCES));
+    if !has {
+        let mut sec = SectionNode::new("מפתח מקורות", "page");
+        let mut pm = PartMeta::for_kind("index");
+        pm.auto = true;
+        pm.index_list = crate::bookindex::SOURCES.into();
+        meta.parts.insert(sec.id.to_string(), pm);
+        if let Some(flow) = sec.main_flow_mut() {
+            flow.paragraphs.clear();
+            flow.paragraphs.push(ParagraphNode::new(next_index(None, None), "body", ""));
+        }
+        root.sections.push(sec);
+    }
+}
+
+/// The book and the place that marked words are read as, offered when a
+/// source is added by hand, and every book the index knows by name.
+#[tauri::command]
+pub fn guess_source(text: String, st: State<'_, AppState>) -> Res<(String, String, Vec<String>)> {
+    with_book(&st, |b| {
+        let (book, place) = crate::sources::guess(&text, &b.root);
+        let mut books = crate::sources::known_books();
+        for m in &b.meta.index.manual {
+            if !books.contains(&m.book) {
+                books.push(m.book.clone());
+            }
+        }
+        Ok((book, place, books))
+    })
+}
+
+/// Adds a source by hand (the words marked in paragraph `par`, and the book
+/// and place they refer to) and writes the index of sources again.
+#[tauri::command]
+pub fn add_source(par: String, text: String, book: String, place: String, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    let book = crate::layout::one_line(&book).trim().to_string();
+    let place = crate::layout::one_line(&place).trim().to_string();
+    if book.is_empty() {
+        return Err("כתוב את שם הספר.".into());
+    }
+    with_book(&st, |b| {
+        b.edit("הוספה למפתח המקורות", |root, meta| {
+            meta.index.manual.push(crate::bookindex::ManualSource { par, text: crate::layout::one_line(&text), book, place });
+            let refs = crate::sources::all(root, &meta.index);
+            write_sources(root, meta, &refs);
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+/// Takes a source added by hand out of the index of sources.
+#[tauri::command]
+pub fn remove_source(at: usize, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        if at >= b.meta.index.manual.len() {
+            return Err("המקור כבר הוסר.".into());
+        }
+        b.edit("הסרה ממפתח המקורות", |root, meta| {
+            meta.index.manual.remove(at);
+            let refs = crate::sources::all(root, &meta.index);
+            write_sources(root, meta, &refs);
+        });
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
 }
 
 /// Builds the index of sources again from the sources in the book, and adds
@@ -5303,30 +5382,12 @@ pub fn find_sources(st: State<'_, AppState>) -> Res<Vec<crate::sources::SourceRe
 #[tauri::command]
 pub fn build_sources_index(app: AppHandle, st: State<'_, AppState>) -> Res<usize> {
     let n = with_book(&st, |b| {
-        let refs = crate::sources::find(&b.root);
+        let refs = crate::sources::all(&b.root, &b.meta.index);
         if refs.is_empty() {
             return Err("לא נמצאו בספר מראי מקומות בסוגריים, כמו (בראשית א, ג) או (שבת כא ע״א).".into());
         }
-        let entries = crate::sources::index_entries(&refs);
         Ok(b.edit("מפתח מקורות", |root, meta| {
-            meta.index.entries.retain(|e| e.list != crate::bookindex::SOURCES);
-            meta.index.entries.extend(entries);
-            let has = root
-                .sections
-                .iter()
-                .any(|s| meta.parts.get(&s.id.to_string()).is_some_and(|p| crate::layout::is_auto_index(p) && p.index_list == crate::bookindex::SOURCES));
-            if !has {
-                let mut sec = SectionNode::new("מפתח מקורות", "page");
-                let mut pm = PartMeta::for_kind("index");
-                pm.auto = true;
-                pm.index_list = crate::bookindex::SOURCES.into();
-                meta.parts.insert(sec.id.to_string(), pm);
-                if let Some(flow) = sec.main_flow_mut() {
-                    flow.paragraphs.clear();
-                    flow.paragraphs.push(ParagraphNode::new(next_index(None, None), "body", ""));
-                }
-                root.sections.push(sec);
-            }
+            write_sources(root, meta, &refs);
             refs.len()
         }))
     })?;
@@ -5338,7 +5399,7 @@ pub fn build_sources_index(app: AppHandle, st: State<'_, AppState>) -> Res<usize
 /// computer for the Otzaria plugin, which is opened. Returns how many.
 #[tauri::command]
 pub fn check_sources(app: AppHandle, st: State<'_, AppState>) -> Res<usize> {
-    let refs = with_book(&st, |b| Ok(crate::sources::find(&b.root)))?;
+    let refs = with_book(&st, |b| Ok(crate::sources::all(&b.root, &b.meta.index)))?;
     if refs.is_empty() {
         return Err("לא נמצאו בספר מראי מקומות בסוגריים, כמו (בראשית א, ג) או (שבת כא ע״א).".into());
     }

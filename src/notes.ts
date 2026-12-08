@@ -3,6 +3,7 @@ import { caretOffsetIn, editor, imageUrl, readText, renderText, reveal, setCaret
 import { emit, mutate, on, S } from "./state";
 import { confirmBox, debounce, h, menuAt, toast } from "./ui";
 import { addToIndex } from "./bookindex";
+import { addSource } from "./sources";
 
 /** Footnotes of the part being edited (spec 3.1a): a reference in the text is
  * one character; its note is edited here, in the side or under the text. */
@@ -133,6 +134,7 @@ class NotesPanel {
           { label: "העתק", hint: "Ctrl+C", onClick: () => document.execCommand("copy") },
           { label: "", sep: true, onClick: () => {} },
           { label: "הוסף למפתח…", hint: "Ctrl+Alt+I", disabled: ro, onClick: () => addToIndex(sel.toString(), n.id) },
+          { label: "הוסף למפתח מקורות…", disabled: ro, onClick: () => void addSource(sel.toString(), n.id) },
         ]);
       });
       renderText(text, n.text, n.spans);
