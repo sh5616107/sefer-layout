@@ -21,7 +21,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## ארכיטקטורה
 
-**המנוע** (`engine/`): עותק מקומי של TypesetOK 0.36.1 (crates: `tok-core` מודל ומסמך, `tok-typeset` עימוד ושבירת שורות, `tok-pdf`, `tok-storage` קובץ `.tok`). `src-tauri/Cargo.toml` מצביע על המאגר המקורי, אבל `[patch]` שם מחליף אותו בעותק המקומי, כך שכל שינוי ב-`engine/` נכנס לבנייה. כל שינוי במנוע מתועד ב-`engine/ENGINE_PATCHES.md` (בעברית: הבעיה, השינוי, הקבצים). שדה חדש ב-`ParagraphStyle` צריך להיכנס גם למפתח המטמון ב-`layout_cache.rs`.
+**המנוע** (`engine/`): עותק מקומי של TypesetOK 0.36.1 (crates: `tok-core` מודל ומסמך, `tok-typeset` עימוד ושבירת שורות, `tok-pdf`, `tok-storage` קובץ `.tok`). `src-tauri/Cargo.toml` מצביע על המאגר המקורי, אבל `[patch]` שם מחליף אותו בעותק המקומי, כך שכל שינוי ב-`engine/` נכנס לבנייה. כל שינוי במנוע מתועד ב-`engine/ENGINE_PATCHES.md` (בעברית: הבעיה, השינוי, הקבצים). בראש כל קובץ במנוע ששונה יש הודעת `NOTICE` (סעיף 4.5 ברישיון): כשמשנים קובץ מוסיפים את התאריך לשורה `Changed on`, וקובץ שמשתנה בפעם הראשונה מקבל הודעה חדשה. שדה חדש ב-`ParagraphStyle` צריך להיכנס גם למפתח המטמון ב-`layout_cache.rs`.
 
 **השכבה ב-Rust** (`src-tauri/src`): המנוע מקושר כספרייה, בלי שרת. `lib.rs` מחזיק את `AppState` (ספר פתוח, נעילה, הגדרות, קטלוג גופנים) ורושם את כל הפקודות ב-`generate_handler!`. כל פקודה לממשק נמצאת ב-`cmds.rs`, וכל פקודה חדשה צריכה גם רישום שם.
 - `book.rs`: הספר הפתוח (`DocumentRoot` של המנוע), ביטול ושחזור בתמונות מצב, והעימוד האחרון.

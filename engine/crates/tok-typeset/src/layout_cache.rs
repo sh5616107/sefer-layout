@@ -1,3 +1,6 @@
+// NOTICE (TOK-NCCL 1.2, section 4.5): this file was changed by the Keter HaSefer project from TypesetOK 0.36.1 (commit 7f00164).
+// The changes are described in engine/ENGINE_PATCHES.md. Changed on: 2026-11-29, 2026-12-03, 2026-12-08.
+
 use crate::geometry::LineBox;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
