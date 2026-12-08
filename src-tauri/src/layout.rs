@@ -987,7 +987,7 @@ pub fn compute_layout(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEn
 /// page keep changing.
 fn layout_notes(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine, gen: u64, heads: &HashSet<tok_core::id::NodeId>) -> Layout {
     let mut lay = layout_once(root, meta, engine, gen, None, None, heads);
-    if meta.design.note_restart == "page" && !lay.fn_numbers.is_empty() {
+    if notes_restart_by_page(&meta.design) && !lay.fn_numbers.is_empty() {
         for _ in 0..3 {
             let pages_of_notes = note_pages_of(&lay);
             let next = layout_once(root, meta, engine, gen, Some(&pages_of_notes), None, heads);
@@ -1017,7 +1017,7 @@ fn note_pages_of(lay: &Layout) -> HashMap<String, usize> {
 /// the real layout after the change is applied puts it right.
 pub fn trial_layout(root: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine, base: &Layout) -> Layout {
     let t0 = std::time::Instant::now();
-    let notes = (meta.design.note_restart == "page" && !base.fn_numbers.is_empty()).then(|| note_pages_of(base));
+    let notes = (notes_restart_by_page(&meta.design) && !base.fn_numbers.is_empty()).then(|| note_pages_of(base));
     let mut lay = layout_once(root, meta, engine, 0, notes.as_ref(), Some(base), &base.table_heads);
     lay.total_ms = t0.elapsed().as_millis();
     lay
@@ -1318,12 +1318,31 @@ fn heading_text(p: &ParagraphNode) -> String {
     one_line(&text)
 }
 
-pub fn fn_marker_label(design: &Design, n: usize) -> String {
-    fn_marker_text(design, n)
+/// The printed number `n` of a footnote of the first stream, or of the
+/// second (`stream2`, sources).
+pub fn fn_marker_label(design: &Design, stream2: bool, n: usize) -> String {
+    marker_text(if stream2 { &design.note2.marker } else { &design.note_marker }, n)
 }
 
-fn fn_marker_text(design: &Design, n: usize) -> String {
-    if design.note_marker == "hebrew" {
+/// Ids of the footnotes of the second stream (sources) in `doc`.
+pub fn stream2_notes(doc: &DocumentRoot) -> HashSet<String> {
+    doc.sections
+        .iter()
+        .flat_map(|s| s.flows.iter())
+        .filter(|f| f.flow_type == FlowType::Footnote)
+        .flat_map(|f| f.paragraphs.iter())
+        .filter(|p| p.style_id == crate::design::NOTE2)
+        .map(|p| p.id.to_string())
+        .collect()
+}
+
+/// Whether the numbers of some footnotes start again on every page.
+pub fn notes_restart_by_page(design: &Design) -> bool {
+    design.note_restart == "page" || design.note2.restart == "page"
+}
+
+fn marker_text(marker: &str, n: usize) -> String {
+    if marker == "hebrew" {
         tok_core::numbering::NumberingFormatter::format(
             &tok_core::numbering::NumberingScheme::HebrewGematria(
                 tok_core::numbering::GematriaPunctuation::PlainLetters,
@@ -1344,6 +1363,14 @@ fn marker_format(id: Option<&str>, size: f32) -> tok_core::styles::CharacterForm
     }
 }
 
+/// The flows (and frames) of the two streams of footnotes, as laid out.
+pub const NOTE_FLOWS: [&str; 2] = ["notes", "notes2"];
+
+/// Whether a frame holds footnotes (of either stream).
+pub fn is_note_frame(f: &TextFrameBox) -> bool {
+    NOTE_FLOWS.contains(&f.flow_id.as_str())
+}
+
 /// Numbers the footnotes and writes the numbers into the text that is
 /// typeset: references become small raised numbers, and each footnote
 /// paragraph starts with its number. Returns the number of every footnote.
@@ -1355,8 +1382,15 @@ fn prepare_footnotes(
     use tok_core::model::{Flow, FlowId};
     let d = &meta.design;
     let mut numbers: HashMap<String, usize> = HashMap::new();
-    let mut counter = 0usize;
-    let mut last_page: Option<usize> = None;
+    // Each stream has its own count: [0] the footnotes, [1] the sources.
+    let mut counter = [0usize; 2];
+    let mut last_page: [Option<usize>; 2] = [None, None];
+    let restart = [d.note_restart.as_str(), d.note2.restart.as_str()];
+    let markers = [d.note_marker.as_str(), d.note2.marker.as_str()];
+    let inline = [d.note_marker_inline, d.note2.marker_inline];
+    let sizes = [d.note_size, d.note2.size];
+    let stream2 = stream2_notes(doc);
+    let stream_of = |id: &str| usize::from(stream2.contains(id));
     let body_size = d.body_size;
     let styles = doc.paragraph_styles.clone();
     for sec in doc.sections.iter_mut() {
@@ -1372,8 +1406,12 @@ fn prepare_footnotes(
         let mut order: Vec<String> = Vec::new();
         if let Some(main) = sec.main_flow_mut() {
             for p in main.paragraphs.iter_mut() {
-                if d.note_restart == "chapter" && d.opens_chapter(&p.style_id) {
-                    counter = 0;
+                if d.opens_chapter(&p.style_id) {
+                    for k in 0..2 {
+                        if restart[k] == "chapter" {
+                            counter[k] = 0;
+                        }
+                    }
                 }
                 let chars: Vec<char> = p.text.chars().collect();
                 if !chars.contains(&FN_MARK) {
@@ -1396,17 +1434,18 @@ fn prepare_footnotes(
                             .map(str::to_string);
                         match id {
                             Some(id) if note_ids.contains(&id) => {
-                                if d.note_restart == "page" {
+                                let k = stream_of(&id);
+                                if restart[k] == "page" {
                                     let pg = note_pages.and_then(|m| m.get(&id)).copied();
-                                    if pg != last_page {
-                                        counter = 0;
-                                        last_page = pg;
+                                    if pg != last_page[k] {
+                                        counter[k] = 0;
+                                        last_page[k] = pg;
                                     }
                                 }
-                                counter += 1;
-                                numbers.insert(id.clone(), counter);
+                                counter[k] += 1;
+                                numbers.insert(id.clone(), counter[k]);
                                 order.push(id.clone());
-                                let m = fn_marker_text(d, counter);
+                                let m = marker_text(markers[k], counter[k]);
                                 let l = m.chars().count();
                                 marks.push((new_len, new_len + l, id));
                                 new_text.push_str(&m);
@@ -1439,19 +1478,26 @@ fn prepare_footnotes(
                 p.spans = tok_core::spans::normalize_spans(spans, new_len);
             }
         }
-        // The footnote paragraphs, in the order of their references.
-        let mut ordered: Vec<tok_core::model::ParagraphNode> = Vec::new();
-        if let Some(fl) = sec.flows.iter().find(|f| f.flow_type == FlowType::Footnote) {
-            let by_id: HashMap<String, &tok_core::model::ParagraphNode> =
-                fl.paragraphs.iter().map(|p| (p.id.to_string(), p)).collect();
+        // The footnote paragraphs of each stream, in the order of their
+        // references.
+        let mut ordered: [Vec<tok_core::model::ParagraphNode>; 2] = [Vec::new(), Vec::new()];
+        {
+            let by_id: HashMap<String, &tok_core::model::ParagraphNode> = sec
+                .flows
+                .iter()
+                .filter(|f| f.flow_type == FlowType::Footnote)
+                .flat_map(|f| f.paragraphs.iter())
+                .map(|p| (p.id.to_string(), p))
+                .collect();
             for id in &order {
                 if let Some(&p) = by_id.get(id) {
+                    let k = stream_of(id);
                     let mut p = p.clone();
-                    let mut m = fn_marker_text(d, numbers[id]);
-                    let size = styles.iter().find(|s| s.id == p.style_id).map_or(d.note_size, |s| s.font_size_pt);
+                    let mut m = marker_text(markers[k], numbers[id]);
+                    let size = styles.iter().find(|s| s.id == p.style_id).map_or(sizes[k], |s| s.font_size_pt);
                     // Characters dropped from the start of the note text.
                     let mut cut = 0usize;
-                    if d.note_marker_inline {
+                    if inline[k] {
                         // "א. text": the dot typed after the reference in the
                         // note joins the number instead of standing apart.
                         let chars: Vec<char> = p.text.chars().collect();
@@ -1472,7 +1518,7 @@ fn prepare_footnotes(
                         .filter(|s| s.end > cut)
                         .map(|s| tok_core::spans::TextSpan::new(s.start.saturating_sub(cut) + l + 1, s.end - cut + l + 1, s.format.clone()))
                         .collect();
-                    let fmt = if d.note_marker_inline {
+                    let fmt = if inline[k] {
                         tok_core::styles::CharacterFormat {
                             font_weight: Some(tok_core::styles::FONT_WEIGHT_BOLD),
                             ..Default::default()
@@ -1483,15 +1529,18 @@ fn prepare_footnotes(
                     spans.push(tok_core::spans::TextSpan::new(0, l, fmt));
                     let n = p.text.chars().count();
                     p.spans = tok_core::spans::normalize_spans(spans, n);
-                    ordered.push(p);
+                    ordered[k].push(p);
                 }
             }
         }
         sec.flows.retain(|f| f.flow_type != FlowType::Footnote);
-        if !ordered.is_empty() {
-            let mut flow = Flow::new(FlowId::new("notes"), FlowType::Footnote);
-            flow.paragraphs = ordered;
-            sec.flows.push(flow);
+        // The first stream's band above the second's.
+        for (k, paras) in ordered.into_iter().enumerate() {
+            if !paras.is_empty() {
+                let mut flow = Flow::new(FlowId::new(NOTE_FLOWS[k]), FlowType::Footnote);
+                flow.paragraphs = paras;
+                sec.flows.push(flow);
+            }
         }
     }
     numbers
@@ -1503,26 +1552,45 @@ fn prepare_footnotes(
 /// in its middle and shapes or ornaments at its ends.
 fn add_note_rules(pages: &mut [PageLayoutBox], doc: &DocumentRoot, meta: &UiMeta, engine: &TypesettingEngine) {
     let d = &meta.design;
-    let ratio = d.note_rule_ratio.clamp(0.05, 1.0);
-    let wt = d.note_sep_weight.clamp(0.1, 4.0);
-    let band = d.note_sep_band();
-    let plain = d.note_sep_plain();
-    let orn_h = d.note_sep_orn_size.clamp(3.0, 60.0);
+    add_note_sep(pages, doc, engine, NOTE_FLOWS[0], "note", d.note_size, &d.note_sep(), meta.note_sep_orn.as_ref(), meta.note_sep_side_orn.as_ref());
+    add_note_sep(pages, doc, engine, NOTE_FLOWS[1], crate::design::NOTE2, d.note2.size, &d.note2.sep, meta.note2_sep_orn.as_ref(), meta.note2_sep_side_orn.as_ref());
+}
+
+/// The separator `sep` above the band of footnotes `flow` on every page
+/// that has one; `style`, `size`: the notes' style and size, for words in
+/// its middle; `mid`, `side`: the library's ornaments it may use.
+#[allow(clippy::too_many_arguments)]
+fn add_note_sep(
+    pages: &mut [PageLayoutBox],
+    doc: &DocumentRoot,
+    engine: &TypesettingEngine,
+    flow: &str,
+    style: &str,
+    size: f32,
+    sep: &crate::design::NoteSep,
+    mid: Option<&crate::library::LibImg>,
+    side: Option<&crate::library::LibImg>,
+) {
+    let ratio = sep.ratio.clamp(0.05, 1.0);
+    let wt = sep.weight.clamp(0.1, 4.0);
+    let band = sep.band(size);
+    let plain = sep.plain();
+    let orn_h = sep.orn_size.clamp(3.0, 60.0);
     let pad = 2.5;
     // A library picture `h` points high: its width, by its shape.
     let orn_w = |i: &crate::library::LibImg| {
         let (w, h) = (i.w_px as f32, i.h_px as f32);
         if w > 0.0 && h > 0.0 { orn_h * w / h } else { orn_h }
     };
-    let mid_orn = meta.note_sep_orn.as_ref().filter(|_| d.note_sep_mid == "orn");
+    let mid_orn = mid.filter(|_| sep.mid == "orn");
     // "orn1": one ornament only, at the line's free end (a half ornament that
     // grows out of the line): the left end of a line set from the right.
-    let one = d.note_sep_ends == "orn1";
-    let side_orn = meta.note_sep_side_orn.as_ref().filter(|_| d.note_sep_ends == "orn" || one);
+    let one = sep.ends == "orn1";
+    let side_orn = side.filter(|_| sep.ends == "orn" || one);
     // The words in the middle, set once on one line.
-    let words = if d.note_sep_mid == "text" { d.note_sep_text.trim() } else { "" };
+    let words = if sep.mid == "text" { sep.text.trim() } else { "" };
     let text = (!words.is_empty())
-        .then(|| doc.paragraph_styles.iter().find(|s| s.id == "note").cloned())
+        .then(|| doc.paragraph_styles.iter().find(|s| s.id == style).cloned())
         .flatten()
         .and_then(|st| {
             let f = small_frame(engine, &st, words, PhysicalRect::new(0.0, 0.0, 2000.0, st.line_height_pt + 2.0), TextAlignment::Left, "notesep")?;
@@ -1530,7 +1598,7 @@ fn add_note_rules(pages: &mut [PageLayoutBox], doc: &DocumentRoot, meta: &UiMeta
             let (a, z) = l.horizontal_extent();
             Some((f.clone(), a, z - a, l.baseline_y, st.font_size_pt))
         });
-    let gap_mid = match d.note_sep_mid.as_str() {
+    let gap_mid = match sep.mid.as_str() {
         "text" => text.as_ref().map_or(0.0, |t| t.2 + 2.0 * pad + 2.0),
         "orn" => mid_orn.map_or(0.0, |i| orn_w(i) + 2.0 * pad),
         m => {
@@ -1538,20 +1606,20 @@ fn add_note_rules(pages: &mut [PageLayoutBox], doc: &DocumentRoot, meta: &UiMeta
             if s > 0.0 { s + 2.0 * pad } else { 0.0 }
         }
     };
-    let end_w = match d.note_sep_ends.as_str() {
+    let end_w = match sep.ends.as_str() {
         "orn" | "orn1" => side_orn.map_or(0.0, |i| orn_w(i)),
         e => crate::pagetpl::note_sep_shape_width(e, wt) * 0.8,
     };
     let gap_end = if end_w > 0.0 && !one { end_w + pad } else { 0.0 };
     // With one ornament, the line stops where the ornament starts.
-    let ends = if one { "none" } else { d.note_sep_ends.as_str() };
+    let ends = if one { "none" } else { sep.ends.as_str() };
     let one_w = if one { end_w } else { 0.0 };
     for p in pages.iter_mut() {
-        let Some(f) = p.frames.iter().find(|f| f.flow_id == "notes") else { continue };
+        let Some(f) = p.frames.iter().find(|f| f.flow_id == flow) else { continue };
         let side = if p.page_index % 2 == 0 { SpreadSide::Recto } else { SpreadSide::Verso };
         let c = engine.content_rect_for_side(side);
         let w = (c.width * ratio).max(gap_mid + 2.0 * gap_end + one_w + 6.0).min(c.width);
-        let x1 = match d.note_sep_pos.as_str() {
+        let x1 = match sep.pos.as_str() {
             "center" => c.x + (c.width - w) / 2.0,
             "left" => c.x,
             _ => c.x + c.width - w,
@@ -1565,7 +1633,7 @@ fn add_note_rules(pages: &mut [PageLayoutBox], doc: &DocumentRoot, meta: &UiMeta
         let cy = f.rect.y - 3.0 - band / 2.0;
         let ink = tok_core::styles::Color::Rgb { r: 0.0, g: 0.0, b: 0.0 };
         // A line set from the left ends on the right; any other on the left.
-        let one_right = d.note_sep_pos == "left";
+        let one_right = sep.pos == "left";
         let (lx, lw) = match (one, one_right) {
             (false, _) => (x1, w),
             (true, false) => (x1 + one_w - 0.3, w - one_w + 0.3),
@@ -1573,7 +1641,7 @@ fn add_note_rules(pages: &mut [PageLayoutBox], doc: &DocumentRoot, meta: &UiMeta
         };
         p.ornaments.push(PlacedOrnamentBox {
             ornament_id: "notesep".into(),
-            asset_path: Some(crate::pagetpl::note_sep_path(&d.note_sep_line, &d.note_sep_mid, ends, wt, gap_mid, gap_end, lw, h)),
+            asset_path: Some(crate::pagetpl::note_sep_path(&sep.line, &sep.mid, ends, wt, gap_mid, gap_end, lw, h)),
             rect: PhysicalRect::new(lx, cy - h / 2.0, lw, h),
             color: ink.clone(),
         });
@@ -1813,7 +1881,7 @@ const NOTES_FILL_LINES: f32 = 3.0;
 fn fill_to_notes(pages: &mut [PageLayoutBox], sep: f32, heads: &HashSet<NodeId>) {
     use std::collections::BTreeMap;
     for p in pages.iter_mut() {
-        let Some(notes_y) = p.frames.iter().find(|f| f.flow_id == "notes").map(|f| f.rect.y) else { continue };
+        let Some(notes_y) = p.frames.iter().filter(|f| is_note_frame(f)).map(|f| f.rect.y).reduce(f32::min) else { continue };
         let target = notes_y - sep;
         // The body's frames, by band (`frame_{page}_b{band}`).
         let mut bands: BTreeMap<String, Vec<usize>> = BTreeMap::new();

@@ -81,6 +81,7 @@ pub fn engine_config_for(d: &Design) -> TypesettingEngineConfig {
         footnote_max_ratio: d.note_max_ratio(),
         // A page of long footnotes keeps four lines of text.
         footnote_min_body_pt: 4.0 * d.leading.max(1.0),
+        footnote_stream_gap_pt: Some(d.note2_gap()),
         binding_right: d.binding_right,
         ..Default::default()
     }
@@ -88,8 +89,8 @@ pub fn engine_config_for(d: &Design) -> TypesettingEngineConfig {
 
 fn engine_key(d: &Design) -> String {
     format!(
-        "{}x{}:{}/{}/{}/{}:{}+{}:{}:{}:{}:{}",
-        d.page_w, d.page_h, d.margin_top, d.margin_bottom, d.margin_inner, d.margin_outer, d.note_gap, d.note_sep_band(), d.binding_right, d.note_space, d.note_max, d.leading
+        "{}x{}:{}/{}/{}/{}:{}+{}:{}:{}:{}:{}:{}",
+        d.page_w, d.page_h, d.margin_top, d.margin_bottom, d.margin_inner, d.margin_outer, d.note_gap, d.note_sep_band(), d.binding_right, d.note_space, d.note_max, d.leading, d.note2_gap()
     )
 }
 

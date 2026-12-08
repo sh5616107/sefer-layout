@@ -1,4 +1,4 @@
-import { call, Design, FontInfo, HeadStyle, TextStyle, TocStyle } from "./api";
+import { call, Design, FontInfo, HeadStyle, Note2, NoteSep, TextStyle, TocStyle } from "./api";
 import { coverForm } from "./editor";
 import { LibImg, libSlot, openLibrary } from "./library";
 import { hidePreview, showPreview } from "./pages";
@@ -151,6 +151,7 @@ const TIP = {
   dividerDim: "כמה בהירים (חיוורים) שמות שאר המדורים בעמוד החוצץ, לעומת המדור הנוכחי שתמיד בשחור. מספר גבוה = בהיר יותר: 30% אפור כהה, 90% כמעט לבן.",
   noteGap: "המרחק משורת הטקסט האחרונה בעמוד עד קו ההפרדה של ההערות. כשנשאר מקום עודף שאין בו שורה שלמה, הרווחים בין הפסקאות ובין השורות נפתחים מעט, כך שהטקסט מגיע בדיוק לרווח הזה. בסוף פרק, כשהטקסט נגמר באמצע העמוד, הרווח נשאר כמו שהוא.",
   noteSpace: "רווח נוסף בין סוף הערה אחת לתחילת ההערה הבאה, מעבר לגובה השורה של ההערות. 0 = ההערות צמודות זו לזו.",
+  note2: "זרם שני של הערות, למשל מקורות, שיוצא ברצועה משלו מתחת להערות השוליים, עם מספור וקו הפרדה משלו. מוסיפים הערת מקור בעורך בכפתור ״מקור״ (Ctrl+Alt+G), והערות סיום מ-Word נכנסות לכאן.",
   noteInline: "בתחתית העמוד, לפני ההערה: מספר בגודל הטקסט, מודגש ועם נקודה (א.), במקום מספר קטן ומורם.",
   noteSep: "הקו שמפריד בין הטקסט להערות בתחתית העמוד. בוחרים צורה מוכנה, וב״התאמה אישית״ קובעים כל פרט: סוג הקו, מיקום, אורך, ומה באמצע ובקצוות.",
   noteSplit: "הערה ארוכה שלא נכנסת כולה בעמוד יכולה להמשיך בתחתית העמוד הבא.",
@@ -913,6 +914,7 @@ function textStylesList(): (HTMLElement | string)[] {
       headRow("body", "גוף הטקסט", `${d.body_size} נק׳ · ⁨${d.body_font}⁩`, () => bodyControls(), "", look({ font: d.body_font, size: d.body_size })),
       headRow("quote", "ציטוט", `${textSummary(d.quote)} · ${countNote("quote")}`, () => textStyleControls(d.quote, false), "", look(d.quote)),
       headRow("note", "הערה", `${d.note_size} נק׳${d.note_font ? ` · ⁨${d.note_font}⁩` : ""}`, () => noteControls(), "", look({ font: d.note_font, size: d.note_size })),
+      headRow("note2", "הערת מקור", `${d.note2.size} נק׳${d.note2.font ? ` · ⁨${d.note2.font}⁩` : ""} · ${countNote("note2")}`, () => note2Controls(), "", look({ font: d.note2.font || d.note_font, size: d.note2.size })),
       headRow("table", "טבלה", `${tableSize()} נק׳${d.table_font ? ` · ⁨${d.table_font}⁩` : ""} · ${countNote("table")}`, () => tableControls(), "", look({ font: d.table_font, size: tableSize() })),
       ...texts.map((t) => headRow(t.id, t.name, `${textSummary(t)} · ${countNote(t.id)}`, () => textStyleControls(t, true), t.word ? "מ-Word" : "", look(t))),
       newText ? newTextCard(newText) : null,
@@ -949,6 +951,17 @@ function noteControls(): HTMLElement {
     fontOrBody("גופן", d.note_font, (v) => setD({ note_font: v }, "גופן הערות", true)),
     slider("גודל אותיות", 7, 12, 0.5, d.note_size, (v) => `${v} נק׳`, (v) => setD({ note_size: v, note_leading: round1(v * 1.28) }, "גודל הערות"), "נק׳"),
     slider("גובה שורה", 7, 20, 0.5, d.note_leading, (v) => `${v} נק׳`, (v) => setD({ note_leading: v }, "גובה שורה בהערות"), "נק׳"),
+  );
+}
+
+/** The sources' font, size and line. */
+function note2Controls(): HTMLElement {
+  const n = D().note2;
+  const set = (patch: Partial<Note2>, label: string, redraw = false) => setD({ note2: { ...D().note2, ...patch } }, label, redraw);
+  return h("div", { class: "head-level" },
+    fontOrBody("גופן", n.font, (v) => set({ font: v }, "גופן המקורות", true), "כמו ההערות", D().note_font || D().body_font),
+    slider("גודל אותיות", 6, 12, 0.5, n.size, (v) => `${v} נק׳`, (v) => set({ size: v, leading: round1(v * 1.28) }, "גודל המקורות"), "נק׳"),
+    slider("גובה שורה", 7, 20, 0.5, n.leading, (v) => `${v} נק׳`, (v) => set({ leading: v }, "גובה שורה במקורות"), "נק׳"),
   );
 }
 
@@ -1489,6 +1502,24 @@ function stepNotes(b: HTMLElement) {
     segmented([["none", "ללא הגבלה"], ["70", "70%"], ["60", "60%"], ["50", "50%"], ["40", "40%"]], d.note_max || "none", (v) => setD({ note_max: v }, "גובה ההערות", true)),
     withTip(slider("רווח בין הטקסט לקו ההפרדה", 0, 30, 0.5, d.note_gap, (v) => `${v} נק׳`, (v) => setD({ note_gap: v }, "רווח מעל הערות"), "נק׳"), TIP.noteGap),
     noteSeparator(),
+    note2Box(),
+  );
+}
+
+/** The second stream of notes (sources): its numbers, letters and separator. */
+function note2Box(): HTMLElement {
+  const n = D().note2;
+  const set = (patch: Partial<Note2>, label: string, redraw = false) => setD({ note2: { ...D().note2, ...patch } }, label, redraw);
+  const mk = h("div", { class: "cards three" });
+  for (const [v, name, ex] of [["digits", "ספרות", "1 2 3"], ["hebrew", "אותיות", "א ב ג"]] as const) mk.append(card(name, ex, n.marker === v, () => set({ marker: v }, "סימון המקורות", true)));
+  return h("div", { class: "sep-box note2-box" },
+    lbl("הערות מקורות (זרם שני)", TIP.note2),
+    h("div", { class: "lbl", text: "סימון" }), mk,
+    h("div", { class: "lbl", text: "המספור מתחיל מחדש" }),
+    segmented([["page", "בכל עמוד"], ["chapter", "בכל פרק"], ["book", "בלי, רציף"]], n.restart, (v) => set({ restart: v }, "מספור המקורות", true)),
+    slider("גודל אותיות", 6, 12, 0.5, n.size, (v) => `${v} נק׳`, (v) => set({ size: v, leading: round1(v * 1.28) }, "גודל המקורות"), "נק׳"),
+    toggle("הסימן בגודל מלא, מודגש ועם נקודה (א.)", n.marker_inline, (v) => set({ marker_inline: v }, "סימון המקורות", true)),
+    noteSeparator(true),
   );
 }
 
@@ -1581,12 +1612,44 @@ function sepOf(d: Design): Sep {
   return { note_sep_line: d.note_sep_line, note_sep_pos: d.note_sep_pos, note_rule_ratio: d.note_rule_ratio, note_sep_weight: d.note_sep_weight, note_sep_mid: d.note_sep_mid, note_sep_text: d.note_sep_text, note_sep_ends: d.note_sep_ends };
 }
 
-function noteSeparator(): HTMLElement {
+/** The separator being designed: the footnotes' (`stream2` false) or the sources'. */
+interface SepTarget {
+  cur: Sep & { note_sep_orn_size: number };
+  set: (patch: Partial<Sep & { note_sep_orn_size: number }>, label: string, redraw?: boolean) => void;
+  orn: LibImg | null;
+  side: LibImg | null;
+  stream2: boolean;
+  open: { v: boolean };
+  all: { v: boolean };
+}
+
+const SEP_KEYS: [keyof NoteSep, keyof (Sep & { note_sep_orn_size: number })][] = [
+  ["line", "note_sep_line"], ["pos", "note_sep_pos"], ["ratio", "note_rule_ratio"], ["weight", "note_sep_weight"],
+  ["mid", "note_sep_mid"], ["text", "note_sep_text"], ["ends", "note_sep_ends"], ["orn_size", "note_sep_orn_size"],
+];
+
+function sepTarget(stream2: boolean): SepTarget {
   const d = D();
   const st = S.st!;
-  const cur = sepOf(d);
+  if (!stream2) {
+    return { cur: { ...sepOf(d), note_sep_orn_size: d.note_sep_orn_size }, set: (p, l, r) => setD(p, l, r), orn: st.note_sep_orn, side: st.note_sep_side_orn, stream2, open: sepOpen, all: sepAll };
+  }
+  const n = d.note2.sep;
+  const cur = Object.fromEntries(SEP_KEYS.map(([a, b]) => [b, n[a]])) as SepTarget["cur"];
+  const set = (p: Partial<SepTarget["cur"]>, l: string, r?: boolean) => {
+    const sep: NoteSep = { ...D().note2.sep };
+    for (const [a, b] of SEP_KEYS) if (b in p) (sep as unknown as Record<string, unknown>)[a] = p[b];
+    setD({ note2: { ...D().note2, sep } }, l, r);
+  };
+  return { cur, set, orn: st.note2_sep_orn, side: st.note2_sep_side_orn, stream2, open: sep2Open, all: sep2All };
+}
+
+function noteSeparator(stream2 = false): HTMLElement {
+  const t = sepTarget(stream2);
+  const c = t.cur;
+  const cur: Sep = c;
   const setOrn = async (side: boolean, img: LibImg | null) => {
-    await mutate(call("set_note_sep_ornament", { img, side }));
+    await mutate(call("set_note_sep_ornament", { img, side, stream2 }));
     draw();
   };
   const pickOrn = async (side: boolean, half = false) => {
@@ -1599,56 +1662,58 @@ function noteSeparator(): HTMLElement {
     const look = { ...cur, ...patch } as Sep;
     const same = (Object.keys(patch) as (keyof Sep)[]).every((k) => cur[k] === patch[k]);
     return card(name, "", same, async () => {
-      const need = (orn === "mid" && !st.note_sep_orn) || (orn === "side" && !st.note_sep_side_orn);
+      const need = (orn === "mid" && !t.orn) || (orn === "side" && !t.side);
       if (need && !(await pickOrn(orn === "side", patch.note_sep_ends === "orn1"))) return;
-      setD({ ...patch, note_sep_text: patch.note_sep_mid === "text" && !d.note_sep_text.trim() ? "הערות" : d.note_sep_text }, "קו ההערות", true);
+      t.set({ ...patch, note_sep_text: patch.note_sep_mid === "text" && !c.note_sep_text.trim() ? (stream2 ? "מקורות" : "הערות") : c.note_sep_text }, "קו ההערות", true);
     }, sepSketch(look));
   };
   const at = SEP_KINDS.findIndex(([, , patch]) => (Object.keys(patch) as (keyof Sep)[]).every((k) => cur[k] === patch[k]));
-  const kinds = foldedCards("sep-cards", SEP_KINDS.length, at, "עיטורים נוספים…", sepAll, kindCard, () => card("התאמה אישית", "", true, () => { sepOpen = true; draw(); }, sepSketch(cur)));
-  const later = debounce((patch: Partial<Design>) => setD(patch, "קו ההערות"), 300);
-  const textIn = h("input", { class: "field", type: "text", dir: "rtl", value: d.note_sep_text, placeholder: "למשל: הערות", "aria-label": "המילים באמצע הקו" }) as HTMLInputElement;
+  const kinds = foldedCards("sep-cards", SEP_KINDS.length, at, "עיטורים נוספים…", t.all, kindCard, () => card("התאמה אישית", "", true, () => { t.open.v = true; draw(); }, sepSketch(cur)));
+  const later = debounce((patch: Partial<SepTarget["cur"]>) => t.set(patch, "קו ההערות"), 300);
+  const textIn = h("input", { class: "field", type: "text", dir: "rtl", value: c.note_sep_text, placeholder: stream2 ? "למשל: מקורות" : "למשל: הערות", "aria-label": "המילים באמצע הקו" }) as HTMLInputElement;
   textIn.addEventListener("input", () => later({ note_sep_text: textIn.value }));
-  const usesOrn = d.note_sep_mid === "orn" || d.note_sep_ends === "orn" || d.note_sep_ends === "orn1";
+  const usesOrn = c.note_sep_mid === "orn" || c.note_sep_ends === "orn" || c.note_sep_ends === "orn1";
   return h(
     "div",
     { class: "sep-box" },
-    lbl("קו ההפרדה מעל ההערות", TIP.noteSep),
+    stream2 ? h("div", { class: "lbl", text: "קו ההפרדה מעל המקורות" }) : lbl("קו ההפרדה מעל ההערות", TIP.noteSep),
     kinds,
-    h("details", { class: "sep-more", open: sepOpen, ontoggle: (e: Event) => { sepOpen = (e.target as HTMLDetailsElement).open; } },
+    h("details", { class: "sep-more", open: t.open.v, ontoggle: (e: Event) => { t.open.v = (e.target as HTMLDetailsElement).open; } },
       h("summary", { text: "התאמה אישית" }),
       h("div", { class: "lbl", text: "הקו" }),
-      segmented([["single", "קו"], ["double", "כפול"], ["thickthin", "עבה ודק"], ["thinthick", "דק ועבה"], ["dotted", "נקודות"], ["none", "בלי"]], d.note_sep_line, (v) => setD({ note_sep_line: v }, "קו ההערות", true)),
+      segmented([["single", "קו"], ["double", "כפול"], ["thickthin", "עבה ודק"], ["thinthick", "דק ועבה"], ["dotted", "נקודות"], ["none", "בלי"]], c.note_sep_line, (v) => t.set({ note_sep_line: v }, "קו ההערות", true)),
       h("div", { class: "lbl", text: "מיקום" }),
-      segmented([["right", "ימין"], ["center", "מרכז"], ["left", "שמאל"]], d.note_sep_pos, (v) => setD({ note_sep_pos: v }, "קו ההערות", true)),
-      slider("אורך הקו", 0.1, 1, 0.05, d.note_rule_ratio, (v) => `${Math.round(v * 100)}%`, (v) => setD({ note_rule_ratio: v }, "קו הערות")),
-      slider("עובי הקו", 0.2, 2, 0.1, d.note_sep_weight, (v) => `${v} נק׳`, (v) => setD({ note_sep_weight: v }, "עובי קו ההערות"), "נק׳"),
+      segmented([["right", "ימין"], ["center", "מרכז"], ["left", "שמאל"]], c.note_sep_pos, (v) => t.set({ note_sep_pos: v }, "קו ההערות", true)),
+      slider("אורך הקו", 0.1, 1, 0.05, c.note_rule_ratio, (v) => `${Math.round(v * 100)}%`, (v) => t.set({ note_rule_ratio: v }, "קו הערות")),
+      slider("עובי הקו", 0.2, 2, 0.1, c.note_sep_weight, (v) => `${v} נק׳`, (v) => t.set({ note_sep_weight: v }, "עובי קו ההערות"), "נק׳"),
       h("div", { class: "lbl", text: "באמצע הקו" }),
-      segmented([["none", "כלום"], ["diamond", "◆"], ["diamond_open", "◈"], ["dot", "●"], ["three", "◆◆◆"], ["text", "מילים"], ["orn", "עיטור"]], d.note_sep_mid, (v) => {
-        if (v === "orn" && !st.note_sep_orn) return void pickOrn(false);
-        setD({ note_sep_mid: v, note_sep_text: v === "text" && !d.note_sep_text.trim() ? "הערות" : d.note_sep_text }, "קו ההערות", true);
+      segmented([["none", "כלום"], ["diamond", "◆"], ["diamond_open", "◈"], ["dot", "●"], ["three", "◆◆◆"], ["text", "מילים"], ["orn", "עיטור"]], c.note_sep_mid, (v) => {
+        if (v === "orn" && !t.orn) return void pickOrn(false);
+        t.set({ note_sep_mid: v, note_sep_text: v === "text" && !c.note_sep_text.trim() ? (stream2 ? "מקורות" : "הערות") : c.note_sep_text }, "קו ההערות", true);
       }),
-      d.note_sep_mid === "text" ? h("label", { class: "lbl", text: "המילים" }, textIn) : null,
-      d.note_sep_mid === "orn" ? h("div", { class: "lib-slots" }, libSlot("עיטור באמצע", "ornament", st.note_sep_orn, (img) => setOrn(false, img))) : null,
+      c.note_sep_mid === "text" ? h("label", { class: "lbl", text: "המילים" }, textIn) : null,
+      c.note_sep_mid === "orn" ? h("div", { class: "lib-slots" }, libSlot("עיטור באמצע", "ornament", t.orn, (img) => setOrn(false, img))) : null,
       h("div", { class: "lbl", text: "בקצוות הקו" }),
-      segmented([["none", "כלום"], ["diamond", "◆"], ["dot", "●"], ["orn", "עיטורים"], ["orn1", "חצי עיטור"]], d.note_sep_ends, (v) => {
-        if ((v === "orn" || v === "orn1") && !st.note_sep_side_orn) {
-          return void pickOrn(true, v === "orn1").then((ok) => ok && setD({ note_sep_ends: v }, "קו ההערות", true));
+      segmented([["none", "כלום"], ["diamond", "◆"], ["dot", "●"], ["orn", "עיטורים"], ["orn1", "חצי עיטור"]], c.note_sep_ends, (v) => {
+        if ((v === "orn" || v === "orn1") && !t.side) {
+          return void pickOrn(true, v === "orn1").then((ok) => ok && t.set({ note_sep_ends: v }, "קו ההערות", true));
         }
-        setD({ note_sep_ends: v }, "קו ההערות", true);
+        t.set({ note_sep_ends: v }, "קו ההערות", true);
       }),
-      d.note_sep_ends === "orn"
-        ? h("div", { class: "lib-slots" }, libSlot("עיטור בצדדים", "ornament", st.note_sep_side_orn, (img) => setOrn(true, img)), h("div", { class: "muted small", text: "העיטור שבצד שמאל מוצג בהיפוך, כמו בבבואה." }))
-        : d.note_sep_ends === "orn1"
-        ? h("div", { class: "lib-slots" }, libSlot("חצי עיטור בקצה הקו", "ornament", st.note_sep_side_orn, (img) => setOrn(true, img)), h("div", { class: "muted small", text: "בספריית כתר הספר, בלשונית ״לקו ההערות״. הוא נמשך מקצה הקו, בצד שאינו צמוד לשוליים." }))
+      c.note_sep_ends === "orn"
+        ? h("div", { class: "lib-slots" }, libSlot("עיטור בצדדים", "ornament", t.side, (img) => setOrn(true, img)), h("div", { class: "muted small", text: "העיטור שבצד שמאל מוצג בהיפוך, כמו בבבואה." }))
+        : c.note_sep_ends === "orn1"
+        ? h("div", { class: "lib-slots" }, libSlot("חצי עיטור בקצה הקו", "ornament", t.side, (img) => setOrn(true, img)), h("div", { class: "muted small", text: "בספריית כתר הספר, בלשונית ״לקו ההערות״. הוא נמשך מקצה הקו, בצד שאינו צמוד לשוליים." }))
         : null,
-      usesOrn ? slider("גובה העיטור", 4, 40, 1, d.note_sep_orn_size, (v) => `${v} נק׳`, (v) => setD({ note_sep_orn_size: v }, "גודל עיטור בקו ההערות"), "נק׳") : null,
+      usesOrn ? slider("גובה העיטור", 4, 40, 1, c.note_sep_orn_size, (v) => `${v} נק׳`, (v) => t.set({ note_sep_orn_size: v }, "גודל עיטור בקו ההערות"), "נק׳") : null,
     ),
   );
 }
 
-let sepOpen = false;
+const sepOpen = { v: false };
 const sepAll = { v: false };
+const sep2Open = { v: false };
+const sep2All = { v: false };
 
 // 6. cover
 function stepCover(b: HTMLElement) {

@@ -355,6 +355,11 @@ pub struct UiMeta {
     pub note_sep_orn: Option<crate::library::LibImg>,
     #[serde(default)]
     pub note_sep_side_orn: Option<crate::library::LibImg>,
+    /// The same, on the separator of the second stream (sources).
+    #[serde(default)]
+    pub note2_sep_orn: Option<crate::library::LibImg>,
+    #[serde(default)]
+    pub note2_sep_side_orn: Option<crate::library::LibImg>,
     /// An ornament from the library at each end of the running head's
     /// leader line (`Design::header_leader`), the left one mirrored.
     #[serde(default)]
@@ -419,6 +424,8 @@ impl Default for UiMeta {
             chapter_end_size: 0.0,
             note_sep_orn: None,
             note_sep_side_orn: None,
+            note2_sep_orn: None,
+            note2_sep_side_orn: None,
             header_leader_orn: None,
             header_leader_join: Vec::new(),
             toc_orn: None,

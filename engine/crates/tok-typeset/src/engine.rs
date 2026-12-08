@@ -113,6 +113,9 @@ pub struct TypesettingEngineConfig {
     pub footnote_max_ratio: f32,
     /// Height kept for the body text on a page with footnotes, in points.
     pub footnote_min_body_pt: f32,
+    /// Space between two bands of footnotes (streams) on a page, in points
+    /// (None: `footnote_gap_pt`).
+    pub footnote_stream_gap_pt: Option<f32>,
     /// The book is bound on the right (Hebrew): the first page is a left-hand
     /// page, so odd pages have their inner margin on the right.
     pub binding_right: bool,
@@ -133,6 +136,7 @@ impl Default for TypesettingEngineConfig {
             footnote_para_gap_pt: 0.0,
             footnote_max_ratio: 0.40,
             footnote_min_body_pt: 0.0,
+            footnote_stream_gap_pt: None,
             binding_right: false,
         }
     }
@@ -2233,6 +2237,7 @@ impl TypesettingEngine {
                         },
                         footnote_anchors: Self::footnote_anchors(sec),
                         footnote_min_body_pt: self.config.footnote_min_body_pt.max(0.0),
+                        footnote_stream_gap_pt: self.config.footnote_stream_gap_pt,
                     };
                     let stream_refs: Vec<(&str, &[LineBox])> =
                         fn_streams.iter().map(|(id, l)| (id.as_str(), &l[..])).collect();
