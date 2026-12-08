@@ -5519,5 +5519,15 @@ mod index_tests {
         assert!(text.iter().any(|l| l.starts_with("ג, ב \u{2013} ")));
         assert!(text.iter().any(|l| l.starts_with("ד, ה \u{2013} ")));
         assert!(text.iter().any(|l| l.starts_with("כא ע״ב \u{2013} ")));
+        // The books in their own style: bold, in the headings' font.
+        let lines = crate::bookindex::lines(&b.meta.index, crate::bookindex::SOURCES, &HashMap::from([("src:בראשית:א, א".to_string(), vec![0])]), &["1".to_string()]);
+        assert!(lines.contains(&(crate::bookindex::BOOK_STYLE, "בראשית".to_string())), "{lines:?}");
+        let st = b.root.paragraph_styles.iter().find(|s| s.id == crate::bookindex::BOOK_STYLE).unwrap();
+        assert_eq!((st.font_weight, st.font_family.as_str()), (700, b.meta.design.head_font.as_str()));
+        b.meta.design.index_book_bold = false;
+        b.meta.design.index_book_font = "David".into();
+        b.sync_meta();
+        let st = b.root.paragraph_styles.iter().find(|s| s.id == crate::bookindex::BOOK_STYLE).unwrap();
+        assert_eq!((st.font_weight, st.font_family.as_str()), (400, "David"));
     }
 }

@@ -1739,6 +1739,16 @@ function stepToc(b: HTMLElement) {
     toggle("ספר עם מפתח עניינים", !!S.st!.parts.find((p) => p.kind === "index" && p.auto && !p.index_list && !p.hidden), (v) => void setIndexPart(v).then(draw)),
     h("div", { class: "lbl" }, "מפתח מקורות", tip("מפתח שנבנה ממראי המקומות שבסוגריים בטקסט, כמו (בראשית א, ג) או (שבת כא ע״א), מסודר לפי סדר הספרים, הפרקים והפסוקים. משם אפשר גם לבדוק את המקורות מול אוצריא.")),
     toggle("ספר עם מפתח מקורות", !!S.st!.parts.find((p) => p.kind === "index" && p.auto && p.index_list === "sources" && !p.hidden), (v) => void setSourcesPart(v).then(draw)),
+    ...(S.st!.parts.some((p) => p.kind === "index" && p.auto && p.index_list === "sources" && !p.hidden)
+      ? [h(
+          "div",
+          {},
+          h("div", { class: "lbl", text: "שמות הספרים במפתח המקורות" }),
+          fontSelect("גופן", D().index_book_font || D().head_font || D().body_font, (v) => setD({ index_book_font: v === (D().head_font || D().body_font) ? "" : v }, "גופן הספרים במפתח המקורות", true)),
+          toggle("מודגש", D().index_book_bold, (v) => setD({ index_book_bold: v }, "הדגשת הספרים במפתח המקורות", true)),
+          slider("גודל", 6, 30, 0.5, D().index_book_size || Math.round(D().body_size * 2.2) / 2, (v) => `${v} נק׳`, (v) => setD({ index_book_size: v }, "גודל הספרים במפתח המקורות"), "נק׳"),
+        )]
+      : []),
   );
 }
 
