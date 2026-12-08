@@ -720,7 +720,8 @@ fn read_at(part: &str, chars: &[char], at: usize, before: &[SourceRef]) -> Optio
 }
 
 /// The words in quotation marks just before position `at` (a char index) of
-/// `chars`, if the text before it ends with a closing quotation mark.
+/// `chars`, if the text before it ends with a closing quotation mark: double
+/// ("…") or single ('…', as many books quote a word or two).
 fn quote_before(chars: &[char], at: usize) -> String {
     let mut i = at;
     while i > 0 && chars[i - 1].is_whitespace() {
@@ -730,19 +731,35 @@ fn quote_before(chars: &[char], at: usize) -> String {
     if i > 0 && matches!(chars[i - 1], ',' | '.' | ':') {
         i -= 1;
     }
-    if i == 0 || !matches!(chars[i - 1], '"' | '\u{201D}' | '\u{05F4}' | '\u{201C}') {
+    if i == 0 {
         return String::new();
     }
     let end = i - 1;
-    let from = end.saturating_sub(600);
-    // The opening mark: at the start of a word (gershayim inside a word, as
-    // in רש״י, is not one).
-    let mut j = end;
-    while j > from {
-        j -= 1;
-        let c = chars[j];
-        if matches!(c, '"' | '\u{201E}' | '\u{05F4}' | '\u{201C}' | '\u{201D}') && (j == 0 || !chars[j - 1].is_alphabetic()) {
-            return chars[j + 1..end].iter().collect::<String>().trim().to_string();
+    let starts_word = |j: usize| j == 0 || !chars[j - 1].is_alphabetic();
+    if matches!(chars[end], '"' | '\u{201D}' | '\u{05F4}' | '\u{201C}') {
+        let from = end.saturating_sub(600);
+        // The opening mark: at the start of a word (gershayim inside a word,
+        // as in רש״י, is not one).
+        let mut j = end;
+        while j > from {
+            j -= 1;
+            if matches!(chars[j], '"' | '\u{201E}' | '\u{05F4}' | '\u{201C}' | '\u{201D}') && starts_word(j) {
+                return chars[j + 1..end].iter().collect::<String>().trim().to_string();
+            }
+        }
+        return String::new();
+    }
+    if matches!(chars[end], '\'' | '\u{2019}' | '\u{05F3}') && end > 0 && chars[end - 1].is_alphabetic() {
+        // A geresh also ends a short word (סי׳, עי׳): the mark before it must
+        // open a word, with no other geresh between them.
+        let from = end.saturating_sub(300);
+        let mut j = end;
+        while j > from {
+            j -= 1;
+            if matches!(chars[j], '\'' | '\u{2018}' | '\u{2019}' | '\u{05F3}') {
+                let q: String = chars[j + 1..end].iter().collect();
+                return if starts_word(j) && chars.get(j + 1).is_some_and(|c| c.is_alphabetic()) { q.trim().to_string() } else { String::new() };
+            }
         }
     }
     String::new()
@@ -1332,6 +1349,15 @@ mod tests {
         let t: Vec<char> = "כדברי רש״י שם (בראשית א, א)".chars().collect();
         let at = t.iter().position(|c| *c == '(').unwrap();
         assert_eq!(quote_before(&t, at), "");
+        // In single quotes; a geresh that ends a word is no quote.
+        let q = |s: &str| {
+            let t: Vec<char> = s.chars().collect();
+            quote_before(&t, t.iter().position(|c| *c == '(').unwrap())
+        };
+        assert_eq!(q("ומברך 'בורא פרי העץ' (ברכות לה ע\"א)"), "בורא פרי העץ");
+        assert_eq!(q("ומברך ׳שהכל׳, (או\"ח סי' רב)"), "שהכל");
+        assert_eq!(q("כמבואר בסי' (או\"ח סי' רב)"), "");
+        assert_eq!(q("ברכת 'שהכל' כמבואר בסי' (או\"ח סי' רב)"), "");
     }
 
     #[test]

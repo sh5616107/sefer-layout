@@ -168,6 +168,13 @@ function compare(quote: string, source: string): [HTMLElement, HTMLElement] {
   return [q, s];
 }
 
+/** The start of a source's text, when there is no quote to compare it with. */
+function excerpt(source: string): HTMLElement | null {
+  const ws = split(source);
+  if (!ws.length) return null;
+  return h("div", { class: "src-q", title: source.slice(0, 2000) }, h("span", { class: "src-tag", text: "במקור" }), h("span", { text: ws.slice(0, 40).join(" ") + (ws.length > 40 ? " …" : "") }));
+}
+
 async function drawResults() {
   if (!box) return;
   const [list, done] = await call<[Checked[], boolean]>("sources_results");
@@ -206,7 +213,7 @@ async function drawResults() {
     ...groups.map(([st, items]) => {
       const det = h("details", { class: "group", open: st === "differ" || st === "missing" }, h("summary", {}, h("span", {}, h("span", { class: `src-dot ${st}` }), `${LABEL[st]} (${items.length.toLocaleString("he-IL")})`)));
       for (const c of items.slice(0, 300)) {
-        const [q, src] = st === "differ" ? compare(c.quote, c.source_text) : [null, null];
+        const [q, src] = (st === "differ" || st === "match") && c.source_text ? compare(c.quote, c.source_text) : [null, st === "found" ? excerpt(c.source_text) : null];
         det.append(
           h(
             "button",
