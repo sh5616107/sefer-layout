@@ -27,6 +27,10 @@ pub struct PartMeta {
     /// A ready-made page (in memory of, dedication) built from a form.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<crate::pagetpl::PageTpl>,
+    /// An index part built from the book's index entries (`UiMeta::index`)
+    /// instead of text written in it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
 }
 
 impl Default for PartMeta {
@@ -40,6 +44,7 @@ impl Default for PartMeta {
             hidden: false,
             columns: 0,
             page: None,
+            auto: false,
         }
     }
 }
@@ -380,6 +385,9 @@ pub struct UiMeta {
     pub divider_frame: Option<crate::library::LibImg>,
     #[serde(default)]
     pub divider_sep_orn: Option<crate::library::LibImg>,
+    /// The index entries and how the index is set (see `bookindex`).
+    #[serde(default)]
+    pub index: crate::bookindex::BookIndex,
 }
 
 impl Default for UiMeta {
@@ -432,6 +440,7 @@ impl Default for UiMeta {
             toc_orn_size: 0.0,
             divider_frame: None,
             divider_sep_orn: None,
+            index: crate::bookindex::BookIndex::default(),
         }
     }
 }

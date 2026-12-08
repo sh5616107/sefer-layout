@@ -5,6 +5,7 @@ import { hidePreview, showPreview } from "./pages";
 import { emit, mutate, on, S } from "./state";
 import { icon } from "./icons";
 import { closeTips, tip } from "./help";
+import { setIndexPart } from "./bookindex";
 import { $, confirmBox, debounce, h, kindNames, MM_PER, unitLabel } from "./ui";
 
 /** The design panel (spec 5.0): step by step with visual cards, or exact settings. */
@@ -1734,6 +1735,8 @@ function stepToc(b: HTMLElement) {
     fontOrBody("גופן השורות", d.toc_font, (v) => setD({ toc_font: v }, "גופן תוכן העניינים", true)),
     tocTitle(),
     tocStyles(),
+    h("div", { class: "lbl" }, "מפתח עניינים", tip("מפתח בסוף הספר שנבנה אוטומטית, עם מספרי העמודים של כל ערך. מסמנים מילים בטקסט ובוחרים ״הוסף למפתח״ בלחיצה ימנית, ומנהלים את הערכים בחלק ״מפתח עניינים״ שברשימת החלקים.")),
+    toggle("ספר עם מפתח עניינים", !!S.st!.parts.find((p) => p.kind === "index" && p.auto && !p.hidden), (v) => void setIndexPart(v).then(draw)),
   );
 }
 

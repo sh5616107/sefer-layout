@@ -2,6 +2,7 @@
 //! as a Rust library, with no IPC server).
 
 mod book;
+mod bookindex;
 mod cmds;
 mod design;
 mod divider;
@@ -138,6 +139,9 @@ pub fn run() {
         cmds::set_page_break,
         cmds::set_head_col_end,
         cmds::set_toc_entry,
+        cmds::set_index,
+        cmds::add_index_mark,
+        cmds::index_info,
         cmds::set_paragraphs_numbered,
         cmds::set_toc_ornament,
         cmds::set_divider_image,

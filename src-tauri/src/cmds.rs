@@ -678,6 +678,8 @@ pub struct Structure {
     /// How every heading style shows in the table of contents, as set or
     /// by default.
     toc_styles: Vec<crate::design::TocStyle>,
+    /// The index entries and settings (see `bookindex`).
+    index: crate::bookindex::BookIndex,
 }
 
 const BASE_STYLES: &[&str] = &["body", "opening", "h1", "h2", "h3", "h4", "quote", "note", "note2"];
@@ -746,7 +748,7 @@ fn structure_of(b: &Book) -> Structure {
             .root
             .paragraph_styles
             .iter()
-            .filter(|s| s.id != "header" && !s.id.starts_with("cover-") && !s.id.starts_with("toc-") && s.id != "part-title")
+            .filter(|s| !crate::design::is_generated_style(&s.id) || s.id == "copyright" || s.id == crate::layout::DIVIDER)
             .map(|s| StyleInfo {
                 id: s.id.clone(),
                 name: s.name.clone(),
@@ -789,6 +791,7 @@ fn structure_of(b: &Book) -> Structure {
         divider_frame: b.meta.divider_frame.clone(),
         divider_sep_orn: b.meta.divider_sep_orn.clone(),
         toc_styles: b.meta.design.head_style_ids().iter().map(|id| b.meta.design.toc_style(id)).collect(),
+        index: b.meta.index.clone(),
     }
 }
 
@@ -1711,6 +1714,7 @@ pub struct PartPatch {
     in_toc: Option<bool>,
     hidden: Option<bool>,
     columns: Option<u8>,
+    auto: Option<bool>,
 }
 
 #[tauri::command]
@@ -1742,6 +1746,9 @@ pub fn update_part(id: String, patch: PartPatch, app: AppHandle, st: State<'_, A
                 }
                 if let Some(v) = patch.columns {
                     m.columns = v;
+                }
+                if let Some(v) = patch.auto {
+                    m.auto = v;
                 }
             }
         });
@@ -5189,5 +5196,165 @@ mod restyle_tests {
         assert_eq!(p.spans.len(), 1);
         assert_eq!(p.spans[0].format.character_style_id.as_deref(), Some("fn:x"));
         assert_eq!(p.spans[0].format.font_weight, None);
+    }
+}
+
+// ------------------------------------------------------------------ index
+
+/// Replaces the book's index: its entries and settings.
+#[tauri::command]
+pub fn set_index(index: crate::bookindex::BookIndex, app: AppHandle, st: State<'_, AppState>) -> Res<()> {
+    with_book(&st, |b| {
+        b.edit("עריכת המפתח", |_, meta| meta.index = index);
+        Ok(())
+    })?;
+    schedule(&app, &st.0);
+    Ok(())
+}
+
+/// Adds a mark to the index entry `term` (under `parent`, an entry id, or
+/// at the top): its words looked for in the whole book (`all`), or only the
+/// place in paragraph `par`. Makes the entry when there is none. Returns
+/// its id.
+#[tauri::command]
+pub fn add_index_mark(term: String, parent: Option<String>, text: String, par: Option<String>, all: bool, app: AppHandle, st: State<'_, AppState>) -> Res<String> {
+    use crate::bookindex::{norm_word, IndexEntry, IndexPlace};
+    let term = crate::layout::one_line(&term);
+    let text = crate::layout::one_line(&text);
+    if term.is_empty() {
+        return Err("כתוב את שם הערך.".into());
+    }
+    let parent = parent.unwrap_or_default();
+    let id = with_book(&st, |b| {
+        Ok(b.edit("הוספה למפתח", |_, meta| {
+            let ix = &mut meta.index;
+            let key = norm_word(&term);
+            let at = match ix.entries.iter().position(|e| e.parent == parent && norm_word(&e.term) == key) {
+                Some(i) => i,
+                None => {
+                    ix.entries.push(IndexEntry { id: NodeId::new().to_string(), term: term.clone(), parent: parent.clone(), ..Default::default() });
+                    ix.entries.len() - 1
+                }
+            };
+            let e = &mut ix.entries[at];
+            let words = if text.is_empty() { term.clone() } else { text.clone() };
+            match par {
+                Some(p) if !all => {
+                    let place = IndexPlace { par: p, text: words };
+                    if !e.places.contains(&place) {
+                        e.places.push(place);
+                    }
+                }
+                _ => {
+                    let k = norm_word(&words);
+                    if !e.forms.iter().any(|f| norm_word(f) == k) {
+                        e.forms.push(words);
+                    }
+                }
+            }
+            e.id.clone()
+        }))
+    })?;
+    schedule(&app, &st.0);
+    Ok(id)
+}
+
+#[derive(Serialize)]
+pub struct IndexFound {
+    id: String,
+    /// The pages, as printed in the index ("" when not found).
+    pages: String,
+    count: usize,
+}
+
+/// Where each index entry was found in the last layout, and how many places
+/// marked by hand lost their paragraph.
+#[tauri::command]
+pub fn index_info(st: State<'_, AppState>) -> Res<(Vec<IndexFound>, usize)> {
+    with_book(&st, |b| {
+        let Some(l) = &b.layout else { return Ok((Vec::new(), 0)) };
+        let found = b
+            .meta
+            .index
+            .entries
+            .iter()
+            .map(|e| {
+                let pages = l.index_pages.get(&e.id).cloned().unwrap_or_default();
+                IndexFound { id: e.id.clone(), pages: crate::bookindex::page_list(&pages, &l.labels), count: pages.len() }
+            })
+            .collect();
+        Ok((found, l.index_lost))
+    })
+}
+
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+    use crate::bookindex::{BookIndex, IndexEntry, IndexPlace};
+
+    fn book(text: &str) -> Book {
+        let inp: NewBookIn = serde_json::from_value(serde_json::json!({
+            "title": "שם הספר", "author": "המחבר", "kind": "iyun", "size": "17x24",
+            "custom_w": null, "custom_h": null, "text": text, "docx": null, "docx_map": null
+        }))
+        .unwrap();
+        build_new_book(&inp, tok_typeset::font::FontManager::default(), None)
+    }
+
+    /// The text of the index part, as laid out.
+    fn index_text(b: &Book, lay: &crate::layout::Layout) -> Vec<String> {
+        let id = b.meta.parts.iter().find(|(_, m)| crate::layout::is_auto_index(m)).map(|(k, _)| k.clone()).unwrap();
+        lay.pages
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| lay.page_part[*i] == id)
+            .flat_map(|(_, p)| p.frames.iter().filter(|f| f.flow_id != "header").flat_map(|f| f.lines.iter().map(|l| l.text.clone())))
+            .collect()
+    }
+
+    /// Entries found by their words (with joining letters) and by a place
+    /// marked by hand come out in the index part with their page numbers,
+    /// and the index itself is not looked in.
+    #[test]
+    fn an_index_part_lists_entries_with_pages() {
+        let body: Vec<String> = (0..120)
+            .map(|i| match i {
+                3 => "ובשבת מדליקים נרות לכבוד היום.".to_string(),
+                80 => "ודין השבת נאמר גם כאן.".to_string(),
+                _ => format!("פסקה מספר {i} של הספר עם מילים רבות כדי למלא את העמוד עד סופו ולהמשיך הלאה."),
+            })
+            .collect();
+        let mut b = book(&body.join("\n"));
+        let body_sec = b.root.sections.iter().find(|s| b.meta.parts.get(&s.id.to_string()).is_some_and(|m| m.kind == "body")).unwrap();
+        let place_par = body_sec.main_flow().unwrap().paragraphs[50].id.to_string();
+        let mut sec = SectionNode::new("מפתח", "page");
+        let mut pm = PartMeta::for_kind("index");
+        pm.auto = true;
+        b.meta.parts.insert(sec.id.to_string(), pm);
+        sec.main_flow_mut().unwrap().paragraphs.push(ParagraphNode::new(next_index(None, None), "body", "שבת"));
+        b.root.sections.push(sec);
+        b.meta.index = BookIndex {
+            entries: vec![
+                IndexEntry { id: "a".into(), term: "שבת".into(), forms: vec!["שבת".into()], ..Default::default() },
+                IndexEntry { id: "b".into(), term: "פסקה חמישים".into(), places: vec![IndexPlace { par: place_par, text: "מספר 50".into() }], ..Default::default() },
+                IndexEntry { id: "c".into(), term: "אין כזה".into(), forms: vec!["אתרוג".into()], ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        b.sync_meta();
+        let lay = b.relayout_now();
+        let pages_a = lay.index_pages.get("a").cloned().unwrap();
+        assert_eq!(pages_a.len(), 2, "two pages with שבת: {pages_a:?}");
+        assert!(pages_a[0] < pages_a[1]);
+        assert_eq!(lay.index_pages.get("b").map(Vec::len), Some(1));
+        assert!(lay.index_pages.get("c").unwrap().is_empty());
+        let text = index_text(&b, &lay);
+        println!("{text:#?}");
+        assert!(text.iter().any(|l| l.contains("מפתח עניינים")));
+        let want = format!("שבת \u{2013} {}, {}", lay.labels[pages_a[0]], lay.labels[pages_a[1]]);
+        assert!(text.iter().any(|l| *l == want), "the entry line {want}");
+        assert!(text.iter().any(|l| l.starts_with("פסקה חמישים \u{2013} ")));
+        assert!(!text.iter().any(|l| l.contains("אין כזה")), "an entry not found is left out");
+        assert!(lay.stable);
     }
 }

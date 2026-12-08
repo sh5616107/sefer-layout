@@ -220,7 +220,7 @@ function draw() {
 function partDetail(p: Part): string {
   const bits: string[] = [];
   if (p.hidden) bits.push("מוסתר");
-  if (p.kind === "toc") bits.push("נבנה אוטומטית");
+  if (p.kind === "toc" || p.auto) bits.push("נבנה אוטומטית");
   else if (p.kind === "cover") bits.push(S.st?.cover.image ? "תמונה מיובאת" : "נבנה משדות השער");
   if (p.numbering === "none" && !p.hidden) bits.push("בלי מספור");
   const cols = partColumns(p.kind, p.columns);

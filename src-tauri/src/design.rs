@@ -321,7 +321,7 @@ impl Default for Note2 {
 /// A style the design makes for the pages it builds (title page, table of
 /// contents, running head, dividers), never one the text is written in.
 pub fn is_generated_style(id: &str) -> bool {
-    id.starts_with("toc-") || id.starts_with("cover-") || matches!(id, "header" | "part-title" | "divider" | "copyright")
+    id.starts_with("toc-") || id.starts_with("cover-") || id.starts_with("index-") || matches!(id, "header" | "part-title" | "divider" | "copyright")
 }
 
 /// A style of running text (not a heading). Every setting left empty, zero
@@ -961,6 +961,7 @@ impl Design {
         if !self.toc_title_font.is_empty() {
             toc_title.font_family = self.toc_title_font.clone();
         }
+        let toc_title_style = toc_title.clone();
         styles.push(toc_title);
         let toc_font = if self.toc_font.is_empty() { self.body_font.clone() } else { self.toc_font.clone() };
         // One style per heading style for its lines in the table of contents.
@@ -996,6 +997,42 @@ impl Design {
                 line_height_pt: self.leading,
                 space_before_pt: if i == 0 { 4.0 } else { 0.0 },
                 indent_start_pt: *indent,
+                alignment: TextAlignment::Right,
+                color: Color::default(),
+                ..Default::default()
+            });
+        }
+        // The index (see `bookindex`): its title as the table of contents',
+        // a letter over each group of entries, and the entries in the body
+        // font, a long one running on indented under its first line.
+        let mut index_title = toc_title_style.clone();
+        index_title.id = crate::bookindex::TITLE_STYLE.into();
+        index_title.name = "כותרת המפתח".into();
+        index_title.column_span = tok_core::styles::ColumnSpanMode::SpanAllColumns;
+        styles.push(index_title);
+        styles.push(ParagraphStyle {
+            id: crate::bookindex::LETTER_STYLE.into(),
+            name: "מפתח: אות".into(),
+            font_family: if self.head_font.is_empty() { self.body_font.clone() } else { self.head_font.clone() },
+            font_weight: 700,
+            font_size_pt: (self.body_size * 1.25).round(),
+            line_height_pt: self.leading,
+            space_before_pt: (self.leading * 0.6).round(),
+            space_after_pt: 2.0,
+            alignment: TextAlignment::Center,
+            keep_with_next: true,
+            ..Default::default()
+        });
+        for (id, name, indent) in [(crate::bookindex::ENTRY_STYLE, "מפתח: ערך", 0.0f32), (crate::bookindex::SUB_STYLE, "מפתח: תת-ערך", 12.0)] {
+            styles.push(ParagraphStyle {
+                id: id.into(),
+                name: name.into(),
+                font_family: toc_font.clone(),
+                font_weight: 400,
+                font_size_pt: self.body_size,
+                line_height_pt: self.leading,
+                indent_start_pt: indent + 12.0,
+                first_line_indent_pt: -12.0,
                 alignment: TextAlignment::Right,
                 color: Color::default(),
                 ..Default::default()

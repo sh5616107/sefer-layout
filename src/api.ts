@@ -15,6 +15,8 @@ export interface PartMeta {
   kind: string; numbering: string; restart: boolean; start_odd: boolean; in_toc: boolean; hidden: boolean; columns: number;
   /** A ready-made page (in memory of, dedication) built from a form. */
   page?: import("./dedication").PageTpl;
+  /** An index part built from the book's index entries. */
+  auto?: boolean;
 }
 export interface Part extends PartMeta { id: string; name: string; words: number; paragraphs: number; headings: Heading[] }
 export interface Cover {
@@ -133,7 +135,15 @@ export interface Structure {
   divider_frame: import("./library").LibImg | null; divider_sep_orn: import("./library").LibImg | null;
   /** How every heading style shows in the table of contents (as set, or by default). */
   toc_styles: TocStyle[];
+  /** The index entries and settings. */
+  index: BookIndex;
 }
+
+/** A place marked by hand for the index: the words marked, in one paragraph. */
+export interface IndexPlace { par: string; text: string }
+/** One line of the index: its words, the entry it is under (""), the words looked for everywhere, and places marked by hand. */
+export interface IndexEntry { id: string; term: string; parent?: string; forms?: string[]; places?: IndexPlace[] }
+export interface BookIndex { entries: IndexEntry[]; title: string; letters: boolean; prefixes: boolean }
 
 export interface PageInfo { index: number; label: string; part_id: string; width: number; height: number; blank: boolean; errors: number; warnings: number }
 /** `style`: its paragraph style; `toc`: listed in the table of contents. */
