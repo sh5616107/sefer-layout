@@ -241,7 +241,7 @@ impl DynamicFootnotePaginator {
 
     /// Height of lines placed one under the other, with the space between
     /// footnotes.
-    fn stacked_height(lines: &[LineBox], gap: f32) -> f32 {
+    pub(crate) fn stacked_height(lines: &[LineBox], gap: f32) -> f32 {
         lines.iter().map(|l| l.height).sum::<f32>() + Self::gaps_in(lines, gap)
     }
 

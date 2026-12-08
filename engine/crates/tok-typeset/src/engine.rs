@@ -2085,12 +2085,15 @@ impl TypesettingEngine {
                 .or_default()
                 .push((sec_idx, p_idx, p, lines, flow_id));
         }
-        let mut sec_fn_lines: HashMap<usize, (String, Vec<LineBox>)> = HashMap::new();
+        // Each section's footnote streams (one per footnote flow, in the
+        // order of the flows), each with its lines.
+        let mut sec_fn_lines: HashMap<usize, Vec<(String, Vec<LineBox>)>> = HashMap::new();
         for (&(sec_idx, _, _, _, fn_id), lines) in fn_jobs.iter().zip(fn_laid_out) {
-            let entry = sec_fn_lines
-                .entry(sec_idx)
-                .or_insert_with(|| (fn_id.to_string(), Vec::new()));
-            entry.1.extend(lines);
+            let streams = sec_fn_lines.entry(sec_idx).or_default();
+            match streams.iter_mut().find(|(id, _)| id == fn_id) {
+                Some(entry) => entry.1.extend(lines),
+                None => streams.push((fn_id.to_string(), lines)),
+            }
         }
 
         let doc_forces_odd_sections = doc.metadata.document_settings.as_ref().is_some_and(|s| {
@@ -2202,9 +2205,10 @@ impl TypesettingEngine {
                         });
                     }
 
-                    let (fn_flow_id, fn_lines) = sec_fn_lines
-                        .remove(&sec_idx)
-                        .unwrap_or_else(|| ("notes".to_string(), Vec::new()));
+                    let fn_streams = sec_fn_lines.remove(&sec_idx).unwrap_or_default();
+                    let fn_flow_id = fn_streams
+                        .first()
+                        .map_or_else(|| "notes".to_string(), |s| s.0.clone());
                     let cfg = ColumnFlowConfig {
                         section_idx: sec_idx,
                         start_page_num: pages.len() + 1,
@@ -2230,9 +2234,11 @@ impl TypesettingEngine {
                         footnote_anchors: Self::footnote_anchors(sec),
                         footnote_min_body_pt: self.config.footnote_min_body_pt.max(0.0),
                     };
-                    let col_pages = ContinuousColumnPaginator::paginate_section(
+                    let stream_refs: Vec<(&str, &[LineBox])> =
+                        fn_streams.iter().map(|(id, l)| (id.as_str(), &l[..])).collect();
+                    let col_pages = ContinuousColumnPaginator::paginate_section_streams(
                         &col_inputs,
-                        &fn_lines,
+                        &stream_refs,
                         &cfg,
                         |side| self.content_rect_for_side(side),
                     );
