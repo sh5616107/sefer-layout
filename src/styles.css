@@ -859,3 +859,11 @@ body[data-mode="writing"] .w-center { background: var(--canvas); padding: 0 16px
 .spine-num { color: var(--accent-deep); font-size: 26px; font-weight: 700; line-height: 1.2; } .spine-unit { font-size: 14px; font-weight: 600; }
 .spine-dims { margin-bottom: 6px; } .spine-note { margin: 12px 0 0; }
 .spine-link { margin-top: 14px; }
+.spine-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 22px; }
+.spine-grid > div > .lbl:first-child { margin-top: 0; }
+.spine-check { margin-top: 12px; cursor: pointer; } .spine-bind > .seg { margin-top: 6px; }
+.spine-table { margin: 10px 0; } .spine-table .row { padding: 4px 0; border-bottom: 1px solid var(--line); }
+.spine-svg { display: block; width: 100%; height: auto; margin: 8px 0 4px; }
+.sv-bleed { fill: var(--paper-2); } .sv-trim { fill: #fff; stroke: var(--line-strong); stroke-width: .6; }
+.sv-spine { fill: var(--accent-soft); } .sv-fold { stroke: var(--accent); stroke-width: .5; stroke-dasharray: 3 2; }
+.sv-t { fill: var(--ink); text-anchor: middle; dominant-baseline: middle; direction: rtl; font-family: "Segoe UI", Arial, sans-serif; } .sv-m { fill: var(--muted); }
