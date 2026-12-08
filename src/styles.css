@@ -852,3 +852,10 @@ body[data-mode="writing"] .w-center { background: var(--canvas); padding: 0 16px
 .auto-text.lv3 { font-size: 14px; font-weight: 700; }
 .auto-text.lv4 { font-size: 13px; font-weight: 700; }
 .auto-text.lv0 { font-size: 13px; color: var(--muted); }
+
+/* spine calculator */
+.spine-paper, .spine-extra { margin-top: 8px; } .spine-paper .field.num, .spine-extra .field.num, .spine-flat .field.num { width: 72px; }
+.spine-result { border: 1px solid var(--line); border-radius: var(--radius); background: color-mix(in srgb, var(--accent-soft) 40%, var(--surface)); padding: 10px 14px; }
+.spine-num { color: var(--accent-deep); font-size: 26px; font-weight: 700; line-height: 1.2; } .spine-unit { font-size: 14px; font-weight: 600; }
+.spine-dims { margin-bottom: 6px; } .spine-note { margin: 12px 0 0; }
+.spine-link { margin-top: 14px; }

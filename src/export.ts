@@ -2,6 +2,7 @@ import { call } from "./api";
 import { S, emit } from "./state";
 import { h, modal, toast } from "./ui";
 import { tip } from "./help";
+import { openSpineCalc } from "./spine";
 
 interface Check { id: string; title: string; status: "Pass" | "Warning" | "Fail"; summary: string; details: string[] }
 interface Pre {
@@ -84,6 +85,7 @@ export async function openExport() {
       h("div", { class: "row" }, h("span", { class: "ellipsis grow small", dir: "ltr", text: st.path }), h("button", { class: "pill small", text: "שנה", onclick: async () => { const x = await call<string | null>("pick_save_path", { default: st.path }); if (x) { st.path = x; drawLeft(); } } })),
     );
     if (st.kind === "print") {
+      left.append(h("div", { class: "row spine-link" }, h("span", { class: "muted small grow", text: "לפני הכנת הכריכה כדאי לחשב את עובי השדרה." }), h("button", { class: "pill small", text: "מחשבון עובי שדרה", onclick: () => openSpineCalc() })));
       left.append(h("p", { class: "muted small license", html: "מותר להפיץ במחיר עלות, או למכור ספר שכתבת ועימדת בעצמך. הוצאה לאור או עימוד בתשלום לאחרים דורשים רישיון מסחרי. <a href='https://github.com/TypesetOK/typesetok' target='_blank'>הרישיון</a>" }));
     }
     const locked = st.kind === "print" && p.blocking > 0;
