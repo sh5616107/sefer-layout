@@ -26,11 +26,14 @@ pub struct BookIndex {
     /// A word is found also with the letters that join it in front
     /// (ו, ה, ב, כ, ל, מ, ש).
     pub prefixes: bool,
+    /// The words at the head of the index of sources ("": "מפתח מקורות").
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sources_title: String,
 }
 
 impl Default for BookIndex {
     fn default() -> Self {
-        Self { entries: Vec::new(), title: String::new(), letters: true, prefixes: true }
+        Self { entries: Vec::new(), title: String::new(), letters: true, prefixes: true, sources_title: String::new() }
     }
 }
 
@@ -50,7 +53,18 @@ pub struct IndexEntry {
     /// Places marked by hand.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub places: Vec<IndexPlace>,
+    /// The index it is printed in: "" the index of subjects, "sources" the
+    /// index of sources (see `sources`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub list: String,
+    /// Its place among the entries beside it, when not by the alphabet (a
+    /// book of the Bible by its order, a verse by its number).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sort: String,
 }
+
+/// The list of the index of sources.
+pub const SOURCES: &str = "sources";
 
 /// A place marked by hand: the words marked, in one paragraph.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
@@ -213,6 +227,14 @@ fn sort_key(term: &str) -> String {
     norm_word(term.trim())
 }
 
+fn entry_key(e: &IndexEntry) -> String {
+    if e.sort.is_empty() {
+        sort_key(&e.term)
+    } else {
+        e.sort.clone()
+    }
+}
+
 /// The letter an entry is listed under.
 fn first_letter(term: &str) -> Option<char> {
     sort_key(term).chars().find(|c| c.is_alphabetic())
@@ -220,23 +242,26 @@ fn first_letter(term: &str) -> Option<char> {
 
 /// The lines of the index, each with its paragraph style, in order. An entry
 /// not found on any page is left out, unless an entry under it was found.
-pub fn lines(index: &BookIndex, found: &HashMap<String, Vec<usize>>, labels: &[String]) -> Vec<(&'static str, String)> {
-    let title = if index.title.trim().is_empty() { "מפתח עניינים" } else { index.title.trim() };
+pub fn lines(index: &BookIndex, list: &str, found: &HashMap<String, Vec<usize>>, labels: &[String]) -> Vec<(&'static str, String)> {
+    let sources = list == SOURCES;
+    let (own_title, default_title) = if sources { (&index.sources_title, "מפתח מקורות") } else { (&index.title, "מפתח עניינים") };
+    let title = if own_title.trim().is_empty() { default_title } else { own_title.trim() };
     let mut out = vec![(TITLE_STYLE, title.to_string())];
-    let ids: HashSet<&str> = index.entries.iter().map(|e| e.id.as_str()).collect();
+    let entries: Vec<&IndexEntry> = index.entries.iter().filter(|e| e.list == list).collect();
+    let ids: HashSet<&str> = entries.iter().map(|e| e.id.as_str()).collect();
     let pages_of = |e: &IndexEntry| found.get(&e.id).map(Vec::as_slice).unwrap_or(&[]);
-    let mut mains: Vec<&IndexEntry> = index.entries.iter().filter(|e| e.parent.is_empty() || !ids.contains(e.parent.as_str())).collect();
-    mains.sort_by_key(|e| sort_key(&e.term));
+    let mut mains: Vec<&IndexEntry> = entries.iter().copied().filter(|e| e.parent.is_empty() || !ids.contains(e.parent.as_str())).collect();
+    mains.sort_by_key(|e| entry_key(e));
     let mut letter = None;
     for m in mains {
-        let mut subs: Vec<&IndexEntry> = index.entries.iter().filter(|e| e.parent == m.id && !pages_of(e).is_empty()).collect();
-        subs.sort_by_key(|e| sort_key(&e.term));
+        let mut subs: Vec<&IndexEntry> = entries.iter().copied().filter(|e| e.parent == m.id && !pages_of(e).is_empty()).collect();
+        subs.sort_by_key(|e| entry_key(e));
         let own = pages_of(m);
         if own.is_empty() && subs.is_empty() {
             continue;
         }
         let l = first_letter(&m.term);
-        if index.letters && l.is_some() && l != letter {
+        if index.letters && !sources && l.is_some() && l != letter {
             letter = l;
             out.push((LETTER_STYLE, l.map(String::from).unwrap_or_default()));
         }
@@ -296,7 +321,7 @@ mod tests {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
             .collect();
-        let got: Vec<(&str, String)> = lines(&index, &found, &labels);
+        let got: Vec<(&str, String)> = lines(&index, "", &found, &labels);
         let want = vec![
             (TITLE_STYLE, "מפתח עניינים".to_string()),
             (LETTER_STYLE, "א".into()),

@@ -7,6 +7,7 @@ import { libSlot, type LibImg } from "./library";
 import { tip } from "./help";
 import { notes } from "./notes";
 import { addToIndex, indexPartView } from "./bookindex";
+import { sourcesPartView } from "./sources";
 
 /** Text of the book in editable blocks. Each paragraph is its own editable
  * block so a structural change is always an explicit command to the engine. */
@@ -1172,7 +1173,7 @@ export class Editor {
       return;
     }
     if (part.kind === "toc") return this.renderToc(part);
-    if (part.kind === "index" && part.auto) return indexPartView(this.el);
+    if (part.kind === "index" && part.auto) return part.index_list === "sources" ? sourcesPartView(this.el) : indexPartView(this.el);
     if (part.page) {
       this.el.replaceChildren(dedicationForm(partId, part.page, () => void this.load(partId)));
       return;

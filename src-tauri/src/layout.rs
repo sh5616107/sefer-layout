@@ -159,7 +159,7 @@ fn fill_generated(
     meta: &UiMeta,
     headings: &[HeadingRef],
     labels_by_par: &HashMap<String, String>,
-    index_lines: &[(&'static str, String)],
+    index_lines: &HashMap<String, Vec<(&'static str, String)>>,
     engine: &TypesettingEngine,
     content_w: f32,
 ) {
@@ -172,7 +172,7 @@ fn fill_generated(
         let mut idx = None;
         let mut pars: Vec<ParagraphNode> = Vec::new();
         if is_auto_index(&pm) {
-            pars = index_lines.iter().map(|(st, t)| new_par(st, t, &mut idx)).collect();
+            pars = index_lines.get(&pm.index_list).map(|v| v.iter().map(|(st, t)| new_par(st, t, &mut idx)).collect()).unwrap_or_default();
         } else if pm.kind == "cover" && meta.cover.image.is_some() {
             pars.push(cover_picture(meta, engine, &mut idx));
         } else if pm.kind == "cover" && !meta.cover.rows.is_empty() {
@@ -1071,10 +1071,16 @@ fn layout_once(
         .sections
         .iter()
         .any(|s| meta.parts.get(&s.id.to_string()).is_some_and(|p| p.kind == "toc"));
-    let has_index = doc
+    // The lists printed by the automatic index parts (subjects, sources).
+    let index_lists: HashSet<String> = doc
         .sections
         .iter()
-        .any(|s| meta.parts.get(&s.id.to_string()).is_some_and(is_auto_index));
+        .filter_map(|s| meta.parts.get(&s.id.to_string()).filter(|p| is_auto_index(p)).map(|p| p.index_list.clone()))
+        .collect();
+    let has_index = !index_lists.is_empty();
+    let all_lines = |found: &HashMap<String, Vec<usize>>, labels: &[String]| -> HashMap<String, Vec<(&'static str, String)>> {
+        index_lists.iter().map(|l| (l.clone(), crate::bookindex::lines(&meta.index, l, found, labels))).collect()
+    };
     let skip_parts = generated_parts(&doc, meta);
 
     let mut headings = collect_headings(&doc, meta);
@@ -1093,8 +1099,8 @@ fn layout_once(
         None => (HashMap::new(), 0),
     };
     let mut index_lines = match base {
-        Some(b) if has_index => crate::bookindex::lines(&meta.index, &index_pages, &b.labels),
-        _ => crate::bookindex::lines(&meta.index, &HashMap::new(), &[]),
+        Some(b) => all_lines(&index_pages, &b.labels),
+        None => all_lines(&HashMap::new(), &[]),
     };
     fill_generated(&mut doc, meta, &headings, &labels_by_par, &index_lines, engine, content.width);
     crate::pagetpl::frame_cover(&mut doc, meta, engine);
@@ -1116,7 +1122,7 @@ fn layout_once(
             let mut changed = false;
             if has_index {
                 (index_pages, index_lost) = crate::bookindex::find_pages(&meta.index, &pages, &page_part, &skip_parts);
-                let next = crate::bookindex::lines(&meta.index, &index_pages, &labels);
+                let next = all_lines(&index_pages, &labels);
                 if next != index_lines {
                     index_lines = next;
                     changed = true;

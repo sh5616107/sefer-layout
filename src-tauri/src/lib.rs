@@ -17,6 +17,7 @@ mod meta;
 mod notebox;
 mod pagetpl;
 mod proof;
+mod sources;
 mod svg;
 mod table;
 
@@ -142,6 +143,10 @@ pub fn run() {
         cmds::set_index,
         cmds::add_index_mark,
         cmds::index_info,
+        cmds::find_sources,
+        cmds::build_sources_index,
+        cmds::check_sources,
+        cmds::sources_results,
         cmds::set_paragraphs_numbered,
         cmds::set_toc_ornament,
         cmds::set_divider_image,

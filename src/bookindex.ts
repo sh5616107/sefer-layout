@@ -5,9 +5,17 @@ import { BookIndex, call, IndexEntry } from "./api";
 import { mutate, on, S } from "./state";
 import { confirmBox, h, modal, toast } from "./ui";
 import { tip } from "./help";
+import { buildSourcesIndex } from "./sources";
 
 /** The book's index, as stored. */
 export const IX = (): BookIndex => S.st?.index ?? { entries: [], title: "", letters: true, prefixes: true };
+
+/** Turns the index of sources on (built from the text) or off. */
+export async function setSourcesPart(on: boolean) {
+  const p = S.st?.parts.find((x) => x.kind === "index" && x.auto && x.index_list === "sources");
+  if (p) await mutate(call("update_part", { id: p.id, patch: { hidden: !on } }));
+  else if (on) await buildSourcesIndex();
+}
 
 /** Letters that are not part of a word for the index: vowel points,
  * cantillation, footnote marks. */
@@ -24,7 +32,7 @@ export function addToIndex(selected: string, parId: string | null) {
   if (!words) return void toast("סמן קודם מילה או כמה מילים בטקסט");
   const m = modal("הוספה למפתח", { width: 420 });
   const term = h("input", { class: "field", dir: "rtl", value: words, "aria-label": "שם הערך" }) as HTMLInputElement;
-  const mains = IX().entries.filter((e) => !e.parent).sort(byTerm);
+  const mains = IX().entries.filter((e) => !e.parent && !e.list).sort(byTerm);
   const parent = h(
     "select",
     { class: "field", "aria-label": "תת-ערך של" },
@@ -61,7 +69,7 @@ export function addToIndex(selected: string, parId: string | null) {
 /** The first time an entry is added, the book gets an index part at its end. */
 async function ensureIndexPart() {
   const parts = S.st?.parts ?? [];
-  if (parts.some((p) => p.kind === "index" && p.auto)) return;
+  if (parts.some((p) => p.kind === "index" && p.auto && !p.index_list)) return;
   const id = await mutate(call<string>("add_part", { kind: "index", after: null }));
   await mutate(call("update_part", { id, patch: { auto: true, name: "מפתח עניינים" } }));
   toast("נוסף לספר חלק ״מפתח עניינים״ בסופו");
@@ -69,7 +77,7 @@ async function ensureIndexPart() {
 
 /** Turns the index part on or off from the design panel. */
 export async function setIndexPart(on: boolean) {
-  const p = S.st?.parts.find((x) => x.kind === "index" && x.auto);
+  const p = S.st?.parts.find((x) => x.kind === "index" && x.auto && !x.index_list);
   if (p) await mutate(call("update_part", { id: p.id, patch: { hidden: !on } }));
   else if (on) await ensureIndexPart();
 }
@@ -110,9 +118,10 @@ export function indexPartView(el: HTMLElement) {
       return;
     }
     const ix = IX();
-    const subsOf = (id: string) => ix.entries.filter((e) => e.parent === id).sort(byTerm);
-    const ids = new Set(ix.entries.map((e) => e.id));
-    const mains = ix.entries.filter((e) => !e.parent || !ids.has(e.parent)).sort(byTerm);
+    const mine = ix.entries.filter((e) => !e.list);
+    const subsOf = (id: string) => mine.filter((e) => e.parent === id).sort(byTerm);
+    const ids = new Set(mine.map((e) => e.id));
+    const mains = mine.filter((e) => !e.parent || !ids.has(e.parent)).sort(byTerm);
     const setEntry = (id: string, patch: Partial<IndexEntry>) => save({ entries: IX().entries.map((e) => (e.id === id ? { ...e, ...patch } : e)) });
     const remove = async (e: IndexEntry) => {
       const subs = subsOf(e.id).length;

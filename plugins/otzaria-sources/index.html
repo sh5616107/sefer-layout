@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <title>מקורות לכתר</title>
+  <style>
+    :root { --paper: #f6f1e7; --ink: #2b2620; --muted: #7a7064; --copper: #8a5a2b; --line: #e2d8c6; --err: #a3302a; }
+    body { margin: 0; padding: 18px 22px; font: 15px/1.6 "Segoe UI", "Noto Sans Hebrew", sans-serif; background: var(--paper); color: var(--ink); }
+    h1 { font-size: 19px; margin: 0 0 4px; color: var(--copper); }
+    .muted { color: var(--muted); }
+    .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin: 12px 0; }
+    .bar > div { height: 100%; width: 0; background: var(--copper); transition: width .2s; }
+    button { font: inherit; padding: 5px 16px; border: 1px solid var(--copper); background: #fff; color: var(--copper); border-radius: 16px; cursor: pointer; }
+    button:hover { background: var(--copper); color: #fff; }
+    .err { color: var(--err); }
+    ul { padding-inline-start: 18px; }
+  </style>
+</head>
+<body>
+  <h1>מקורות לכתר הספר</h1>
+  <p class="muted">בודק את מראי המקומות של הספר שפתוח בכתר הספר מול הספרים שבאוצריא, ומחזיר את התוצאות לכתר הספר.</p>
+  <p id="status">מחפש את כתר הספר…</p>
+  <div class="bar" hidden id="bar"><div id="fill"></div></div>
+  <p><button id="again" type="button">בדוק שוב</button></p>
+  <ul id="summary" class="muted"></ul>
+  <script src="app.js"></script>
+</body>
+</html>

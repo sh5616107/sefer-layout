@@ -5,7 +5,7 @@ import { hidePreview, showPreview } from "./pages";
 import { emit, mutate, on, S } from "./state";
 import { icon } from "./icons";
 import { closeTips, tip } from "./help";
-import { setIndexPart } from "./bookindex";
+import { setIndexPart, setSourcesPart } from "./bookindex";
 import { $, confirmBox, debounce, h, kindNames, MM_PER, unitLabel } from "./ui";
 
 /** The design panel (spec 5.0): step by step with visual cards, or exact settings. */
@@ -1736,7 +1736,9 @@ function stepToc(b: HTMLElement) {
     tocTitle(),
     tocStyles(),
     h("div", { class: "lbl" }, "מפתח עניינים", tip("מפתח בסוף הספר שנבנה אוטומטית, עם מספרי העמודים של כל ערך. מסמנים מילים בטקסט ובוחרים ״הוסף למפתח״ בלחיצה ימנית, ומנהלים את הערכים בחלק ״מפתח עניינים״ שברשימת החלקים.")),
-    toggle("ספר עם מפתח עניינים", !!S.st!.parts.find((p) => p.kind === "index" && p.auto && !p.hidden), (v) => void setIndexPart(v).then(draw)),
+    toggle("ספר עם מפתח עניינים", !!S.st!.parts.find((p) => p.kind === "index" && p.auto && !p.index_list && !p.hidden), (v) => void setIndexPart(v).then(draw)),
+    h("div", { class: "lbl" }, "מפתח מקורות", tip("מפתח שנבנה ממראי המקומות שבסוגריים בטקסט, כמו (בראשית א, ג) או (שבת כא ע״א), מסודר לפי סדר הספרים, הפרקים והפסוקים. משם אפשר גם לבדוק את המקורות מול אוצריא.")),
+    toggle("ספר עם מפתח מקורות", !!S.st!.parts.find((p) => p.kind === "index" && p.auto && p.index_list === "sources" && !p.hidden), (v) => void setSourcesPart(v).then(draw)),
   );
 }
 

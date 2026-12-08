@@ -5229,7 +5229,7 @@ pub fn add_index_mark(term: String, parent: Option<String>, text: String, par: O
         Ok(b.edit("הוספה למפתח", |_, meta| {
             let ix = &mut meta.index;
             let key = norm_word(&term);
-            let at = match ix.entries.iter().position(|e| e.parent == parent && norm_word(&e.term) == key) {
+            let at = match ix.entries.iter().position(|e| e.list.is_empty() && e.parent == parent && norm_word(&e.term) == key) {
                 Some(i) => i,
                 None => {
                     ix.entries.push(IndexEntry { id: NodeId::new().to_string(), term: term.clone(), parent: parent.clone(), ..Default::default() });
@@ -5285,6 +5285,74 @@ pub fn index_info(st: State<'_, AppState>) -> Res<(Vec<IndexFound>, usize)> {
             .collect();
         Ok((found, l.index_lost))
     })
+}
+
+// ---------------------------------------------------------------- sources
+
+/// The sources quoted in the book (see `sources`).
+#[tauri::command]
+pub fn find_sources(st: State<'_, AppState>) -> Res<Vec<crate::sources::SourceRef>> {
+    with_book(&st, |b| Ok(crate::sources::find(&b.root)))
+}
+
+/// Builds the index of sources again from the sources in the book, and adds
+/// its part at the end of the book when there is none. Returns how many
+/// sources it lists.
+#[tauri::command]
+pub fn build_sources_index(app: AppHandle, st: State<'_, AppState>) -> Res<usize> {
+    let n = with_book(&st, |b| {
+        let refs = crate::sources::find(&b.root);
+        if refs.is_empty() {
+            return Err("לא נמצאו בספר מראי מקומות בסוגריים, כמו (בראשית א, ג) או (שבת כא ע״א).".into());
+        }
+        let entries = crate::sources::index_entries(&refs);
+        Ok(b.edit("מפתח מקורות", |root, meta| {
+            meta.index.entries.retain(|e| e.list != crate::bookindex::SOURCES);
+            meta.index.entries.extend(entries);
+            let has = root
+                .sections
+                .iter()
+                .any(|s| meta.parts.get(&s.id.to_string()).is_some_and(|p| crate::layout::is_auto_index(p) && p.index_list == crate::bookindex::SOURCES));
+            if !has {
+                let mut sec = SectionNode::new("מפתח מקורות", "page");
+                let mut pm = PartMeta::for_kind("index");
+                pm.auto = true;
+                pm.index_list = crate::bookindex::SOURCES.into();
+                meta.parts.insert(sec.id.to_string(), pm);
+                if let Some(flow) = sec.main_flow_mut() {
+                    flow.paragraphs.clear();
+                    flow.paragraphs.push(ParagraphNode::new(next_index(None, None), "body", ""));
+                }
+                root.sections.push(sec);
+            }
+            refs.len()
+        }))
+    })?;
+    schedule(&app, &st.0);
+    Ok(n)
+}
+
+/// Starts checking the book's sources in Otzaria: the list waits on this
+/// computer for the Otzaria plugin, which is opened. Returns how many.
+#[tauri::command]
+pub fn check_sources(app: AppHandle, st: State<'_, AppState>) -> Res<usize> {
+    let refs = with_book(&st, |b| Ok(crate::sources::find(&b.root)))?;
+    if refs.is_empty() {
+        return Err("לא נמצאו בספר מראי מקומות בסוגריים, כמו (בראשית א, ג) או (שבת כא ע״א).".into());
+    }
+    crate::sources::serve(app.clone())?;
+    let n = refs.len();
+    crate::sources::start(refs);
+    // Windows opens a link of a program's own scheme (otzaria://) in it.
+    let url = format!("otzaria://open/plugin/{}", crate::sources::PLUGIN_ID);
+    let _ = std::process::Command::new("explorer").arg(url).spawn();
+    Ok(n)
+}
+
+/// The check of the sources so far, and whether Otzaria finished it.
+#[tauri::command]
+pub fn sources_results() -> Res<(Vec<crate::sources::Checked>, bool)> {
+    Ok(crate::sources::results())
 }
 
 #[cfg(test)]
@@ -5356,5 +5424,37 @@ mod index_tests {
         assert!(text.iter().any(|l| l.starts_with("פסקה חמישים \u{2013} ")));
         assert!(!text.iter().any(|l| l.contains("אין כזה")), "an entry not found is left out");
         assert!(lay.stable);
+    }
+
+    /// The sources in brackets become an index of sources, by the order of
+    /// the books and the places in them.
+    #[test]
+    fn an_index_of_sources_from_the_text() {
+        let text = "וכתיב \"בראשית ברא אלהים\" (בראשית א, א) ועוד.\nכדאיתא בגמרא (שבת כא ע\"ב) ובמשנה.\nועיין (שמות ג, ב; שם ד, ה).\nושוב (בראשית א, א) כנ\"ל.";
+        let mut b = book(text);
+        let refs = crate::sources::find(&b.root);
+        assert_eq!(refs.len(), 5);
+        assert_eq!(refs[0].quote, "בראשית ברא אלהים");
+        assert_eq!(refs[3].book, "שמות");
+        let entries = crate::sources::index_entries(&refs);
+        b.edit("t", |root, meta| {
+            meta.index.entries = entries;
+            let mut sec = SectionNode::new("מפתח מקורות", "page");
+            let mut pm = PartMeta::for_kind("index");
+            pm.auto = true;
+            pm.index_list = crate::bookindex::SOURCES.into();
+            meta.parts.insert(sec.id.to_string(), pm);
+            sec.main_flow_mut().unwrap().paragraphs.push(ParagraphNode::new(next_index(None, None), "body", ""));
+            root.sections.push(sec);
+        });
+        let lay = b.relayout_now();
+        let text = index_text(&b, &lay);
+        println!("{text:#?}");
+        let pos = |s: &str| text.iter().position(|l| l.starts_with(s)).unwrap_or_else(|| panic!("no line {s}"));
+        assert!(text[0].contains("מפתח מקורות"));
+        assert!(pos("בראשית") < pos("שמות") && pos("שמות") < pos("שבת"));
+        assert!(text.iter().any(|l| l.starts_with("ג, ב \u{2013} ")));
+        assert!(text.iter().any(|l| l.starts_with("ד, ה \u{2013} ")));
+        assert!(text.iter().any(|l| l.starts_with("כא ע״ב \u{2013} ")));
     }
 }

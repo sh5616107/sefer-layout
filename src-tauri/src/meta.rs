@@ -31,6 +31,10 @@ pub struct PartMeta {
     /// instead of text written in it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub auto: bool,
+    /// Which index an automatic index part prints: "" the subjects,
+    /// "sources" the sources (`bookindex::SOURCES`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub index_list: String,
 }
 
 impl Default for PartMeta {
@@ -45,6 +49,7 @@ impl Default for PartMeta {
             columns: 0,
             page: None,
             auto: false,
+            index_list: String::new(),
         }
     }
 }
