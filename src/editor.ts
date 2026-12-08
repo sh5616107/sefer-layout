@@ -7,7 +7,7 @@ import { libSlot, type LibImg } from "./library";
 import { tip } from "./help";
 import { notes } from "./notes";
 import { addToIndex, indexPartView } from "./bookindex";
-import { sourcesPartView } from "./sources";
+import { addSource, sourcesPartView } from "./sources";
 
 /** Text of the book in editable blocks. Each paragraph is its own editable
  * block so a structural change is always an explicit command to the engine. */
@@ -985,6 +985,7 @@ export class Editor {
       { label: "", sep: true, onClick: () => {} },
       ...(text ? [{ label: "סגנון הפסקה…", onClick: () => this.styleMenuAt(id, e.clientX, e.clientY) }] : []),
       ...(text && !blk.dataset.image ? [{ label: "הוסף למפתח…", hint: "Ctrl+Alt+I", disabled: ro || !hasSel, onClick: () => addToIndex(sel!.toString(), id) }] : []),
+      ...(text && !blk.dataset.image ? [{ label: "הוסף למפתח מקורות…", disabled: ro || !hasSel, onClick: () => void addSource(sel!.toString(), id) }] : []),
       ...(text && !blk.dataset.image
         ? [this.isNumbered(id)
             ? { label: "הסר מספור מהפסקה", disabled: ro, onClick: () => void this.numberPicked(false, [id]) }

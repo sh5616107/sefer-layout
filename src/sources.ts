@@ -12,7 +12,7 @@ import { tip } from "./help";
 
 export interface SourceRef {
   id: string; par: string; part: string; note: boolean; text: string; kind: string; book: string;
-  nums: number[]; amud: number; quote: string;
+  nums: number[]; amud: number; quote: string; free?: string; manual?: number;
 }
 export interface Checked extends SourceRef { status: "match" | "differ" | "found" | "missing" | "waiting"; reference: string; source_text: string; score: number }
 
@@ -24,6 +24,53 @@ export async function buildSourcesIndex() {
   } catch (e) {
     toast((e as Error).message, { error: true });
   }
+}
+
+/** The book of the last source added by hand, offered for the next. */
+let lastBook = "";
+
+/** Adds the reference selected in the text or in a footnote to the index of
+ * sources by hand: the book and the place it refers to, as read from the
+ * words when they can be, for the user to correct. */
+export async function addSource(selected: string, parId: string | null) {
+  if (S.st?.readonly) return void toast("הספר פתוח לקריאה בלבד", { error: true });
+  const words = selected.replace(/\s+/g, " ").trim();
+  if (!words || !parId) return void toast("סמן קודם את מראה המקום בטקסט או בהערה");
+  let guessed: [string, string, string[]];
+  try {
+    guessed = await call<[string, string, string[]]>("guess_source", { text: words });
+  } catch (e) {
+    return void toast((e as Error).message, { error: true });
+  }
+  const [gBook, gPlace, books] = guessed;
+  const m = modal("הוספה למפתח המקורות", { width: 440 });
+  const list = h("datalist", { id: "src-books" }, ...books.map((b) => h("option", { value: b })));
+  const book = h("input", { class: "field", dir: "rtl", value: gBook || lastBook, list: "src-books", placeholder: "למשל: ברכות, אגרות משה", "aria-label": "הספר" }) as HTMLInputElement;
+  const place = h("input", { class: "field", dir: "rtl", value: gPlace, placeholder: "למשל: לה ע״א, או״ח ח״א סי׳ ה", "aria-label": "המקום בספר" }) as HTMLInputElement;
+  const ok = async () => {
+    const b = book.value.trim();
+    if (!b) return void book.focus();
+    m.close();
+    lastBook = b;
+    try {
+      await mutate(call("add_source", { par: parId, text: words, book: b, place: place.value.trim() }));
+      toast(`״${b} ${place.value.trim()}״ נוסף למפתח המקורות`);
+    } catch (e) {
+      toast((e as Error).message, { error: true });
+    }
+  };
+  for (const f of [book, place])
+    f.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") void ok();
+    });
+  m.body.append(
+    list,
+    h("p", { class: "muted small" }, h("span", { text: `״${words}״` }), gBook ? h("span", { class: "find-tag", text: "זוהה" }) : null),
+    h("label", { class: "lbl", text: "הספר" }, book),
+    h("label", { class: "lbl" }, h("span", {}, "המקום בספר", tip("כתוב את המקום כמו שתרצה שיודפס במפתח. בספר שהתוכנה מכירה (תנ״ך, משנה, גמרא, רמב״ם, שולחן ערוך) המקום מסודר לפי המספרים, ואפשר גם לבדוק אותו מול אוצריא.")), place),
+    h("div", { class: "row end" }, h("button", { class: "pill", text: "ביטול", onclick: () => m.close() }), h("button", { class: "pill primary", text: "הוסף", onclick: () => void ok() })),
+  );
+  setTimeout(() => (gBook ? place : book).select(), 0);
 }
 
 let box: { close: () => void; body: HTMLElement } | null = null;
@@ -168,7 +215,7 @@ async function drawResults() {
               "div",
               { class: "row between" },
               h("span", { class: "strong", text: `(${c.text})` }),
-              h("span", { class: "muted small" }, c.note ? h("span", { class: "find-tag", text: "הערה" }) : null, c.reference && c.reference !== c.text ? `באוצריא: ${c.reference}` : ""),
+              h("span", { class: "muted small" }, c.manual != null ? h("span", { class: "find-tag", text: "נוסף ביד" }) : null, c.note ? h("span", { class: "find-tag", text: "הערה" }) : null, c.reference && c.reference !== c.text ? `באוצריא: ${c.reference}` : ""),
             ),
             q ?? (c.quote ? h("div", { class: "src-q" }, h("span", { class: "src-tag", text: "בספר" }), h("span", { text: c.quote })) : null),
             src,
@@ -190,6 +237,7 @@ export function sourcesPartView(el: HTMLElement) {
   const books = srcs.filter((e) => !e.parent).sort((a, b) => (a.sort ?? "").localeCompare(b.sort ?? ""));
   const placesOf = (id: string) => srcs.filter((e) => e.parent === id).sort((a, b) => (a.sort ?? "").localeCompare(b.sort ?? ""));
   const total = srcs.filter((e) => e.parent).length;
+  const manual = ix.manual ?? [];
   const title = h("input", { class: "field", dir: "rtl", value: ix.sources_title ?? "", placeholder: "מפתח מקורות", disabled: ro, "aria-label": "כותרת מפתח המקורות" }) as HTMLInputElement;
   title.addEventListener("change", () => void mutate(call("set_index", { index: { ...S.st!.index, sources_title: title.value.trim() } })));
   const places = (n: number) => (n === 1 ? "מקום אחד" : `${n.toLocaleString("he-IL")} מקומות`);
@@ -197,7 +245,7 @@ export function sourcesPartView(el: HTMLElement) {
     h(
       "div",
       { class: "gen-form ix" },
-      h("h3", {}, "מפתח מקורות", tip("נבנה ממראי המקומות שבסוגריים בטקסט ובהערות, כמו (בראשית א, ג), (שבת כא ע״א), (או״ח סי׳ רנג) או (שם ה). הספרים מסודרים לפי סדרם, והמקומות לפי פרק ופסוק. אחרי שינוי בטקסט לוחצים ״בנה מחדש״.")),
+      h("h3", {}, "מפתח מקורות", tip("נבנה ממראי המקומות שבסוגריים בטקסט ובהערות: תנ״ך, משנה, גמרא (גם ״דף לה ע״א״ אחרי שם המסכת), ירושלמי, רמב״ם ושולחן ערוך (גם ״סי׳״ ו״סעי׳״ לבד). מקור שלא זוהה מוסיפים בלחיצה ימנית על מראה המקום המסומן, ״הוסף למפתח מקורות…״. אחרי שינוי בטקסט לוחצים ״בנה מחדש״.")),
       h("div", { class: "ix-stats muted small" }, books.length ? `${books.length.toLocaleString("he-IL")} ספרים, ${places(total)}` : "עדיין לא נבנה"),
       h(
         "div",
@@ -226,6 +274,25 @@ export function sourcesPartView(el: HTMLElement) {
         }),
       ),
       !books.length ? h("p", { class: "muted", text: "לחץ ״בנה מחדש מהטקסט״ כדי לאסוף את מראי המקומות שבסוגריים." }) : null,
+      manual.length
+        ? h(
+            "details",
+            { class: "group" },
+            h("summary", {}, h("span", {}, `נוספו ביד (${manual.length.toLocaleString("he-IL")})`, tip("מקורות שהוספת בלחיצה ימנית על מראה מקום מסומן, ״הוסף למפתח מקורות…״. הם נשארים גם כשבונים את המפתח מחדש."))),
+            h(
+              "div",
+              { class: "ix-chips" },
+              ...manual.map((x, i) =>
+                h(
+                  "span",
+                  { class: "ix-chip", title: x.text },
+                  `${x.book} ${x.place}`,
+                  ro ? null : h("button", { class: "ix-x", text: "×", title: "הסר מהמפתח", "aria-label": "הסר מהמפתח", onclick: () => void mutate(call("remove_source", { at: i })).then(() => sourcesPartView(el)) }),
+                ),
+              ),
+            ),
+          )
+        : null,
       h("label", { class: "lbl", text: "כותרת" }, title),
     ),
   );

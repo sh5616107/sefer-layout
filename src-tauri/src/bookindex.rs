@@ -29,11 +29,26 @@ pub struct BookIndex {
     /// The words at the head of the index of sources ("": "מפתח מקורות").
     #[serde(skip_serializing_if = "String::is_empty")]
     pub sources_title: String,
+    /// Sources added to the index of sources by hand, for references it does
+    /// not read by itself.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub manual: Vec<ManualSource>,
+}
+
+/// A source added by hand: the words marked in a paragraph, and the book and
+/// the place they refer to.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct ManualSource {
+    pub par: String,
+    pub text: String,
+    pub book: String,
+    pub place: String,
 }
 
 impl Default for BookIndex {
     fn default() -> Self {
-        Self { entries: Vec::new(), title: String::new(), letters: true, prefixes: true, sources_title: String::new() }
+        Self { entries: Vec::new(), title: String::new(), letters: true, prefixes: true, sources_title: String::new(), manual: Vec::new() }
     }
 }
 
