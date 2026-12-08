@@ -224,7 +224,9 @@ pub fn page_list(pages: &[usize], labels: &[String]) -> String {
 /// The order of the index: by the Hebrew alphabet, vowel points and final
 /// letters aside.
 fn sort_key(term: &str) -> String {
-    norm_word(term.trim())
+    // Brackets and marks before the first letter do not count.
+    let t = norm_word(term.trim());
+    t.trim_start_matches(|c: char| !c.is_alphanumeric()).to_string()
 }
 
 fn entry_key(e: &IndexEntry) -> String {

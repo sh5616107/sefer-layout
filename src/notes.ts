@@ -1,7 +1,8 @@
 import { call, FootnoteInfo, NoteRow, NoteTable, Span } from "./api";
 import { caretOffsetIn, editor, imageUrl, readText, renderText, reveal, setCaret } from "./editor";
 import { emit, mutate, on, S } from "./state";
-import { confirmBox, debounce, h, toast } from "./ui";
+import { confirmBox, debounce, h, menuAt, toast } from "./ui";
+import { addToIndex } from "./bookindex";
 
 /** Footnotes of the part being edited (spec 3.1a): a reference in the text is
  * one character; its note is edited here, in the side or under the text. */
@@ -119,7 +120,21 @@ class NotesPanel {
       return;
     }
     this.items.forEach((n, i) => {
-      const text = h("div", { class: "fn-text", contentEditable: S.st?.readonly ? "false" : "true", dir: "rtl", spellcheck: false, "aria-label": `הערה ${this.label(n.id, i)}` });
+      const text = h("div", { class: "fn-text", contentEditable: S.st?.readonly ? "false" : "true", dir: "rtl", spellcheck: false, dataset: { note: n.id }, "aria-label": `הערה ${this.label(n.id, i)}` });
+      // With words selected, the menu offers to add them to the index (and
+      // cut and copy); without, the usual menu.
+      text.addEventListener("contextmenu", (e) => {
+        const sel = getSelection();
+        if (!sel || sel.isCollapsed || !text.contains(sel.anchorNode)) return;
+        e.preventDefault();
+        const ro = !!S.st?.readonly;
+        menuAt(e.clientX, e.clientY, [
+          { label: "גזור", hint: "Ctrl+X", disabled: ro, onClick: () => document.execCommand("cut") },
+          { label: "העתק", hint: "Ctrl+C", onClick: () => document.execCommand("copy") },
+          { label: "", sep: true, onClick: () => {} },
+          { label: "הוסף למפתח…", hint: "Ctrl+Alt+I", disabled: ro, onClick: () => addToIndex(sel.toString(), n.id) },
+        ]);
+      });
       renderText(text, n.text, n.spans);
       // One timer per field, bound to this very element: a timer kept from an
       // earlier drawing would read a field that is no longer on screen.

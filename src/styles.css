@@ -341,7 +341,7 @@ body[data-mode="writing"] .writing { position: relative; display: grid; grid-tem
 .toc-edit .toc-text { flex: 1; min-width: 0; padding: 2px 6px; }
 .toc-edit.off .toc-text { opacity: .5; text-decoration: line-through; }
 .toc-edit .muted.small { white-space: nowrap; }
-.index-more { display: grid; gap: 6px; margin: 2px 0 10px; }
+
 .src-item { display: grid; gap: 2px; text-align: start; }
 
 /* pages */
@@ -874,3 +874,50 @@ body[data-mode="writing"] .w-center { background: var(--canvas); padding: 0 16px
 .sv-bleed { fill: var(--paper-2); } .sv-trim { fill: #fff; stroke: var(--line-strong); stroke-width: .6; }
 .sv-spine { fill: var(--accent-soft); } .sv-fold { stroke: var(--accent); stroke-width: .5; stroke-dasharray: 3 2; }
 .sv-t { fill: var(--ink); text-anchor: middle; dominant-baseline: middle; direction: rtl; font-family: "Segoe UI", Arial, sans-serif; } .sv-m { fill: var(--muted); }
+
+/* The index part: a field that finds or adds, one line per entry, and the
+ * entry's settings in a card under the line it opens. */
+.ix .ix-stats { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: -2px 0 8px; }
+.ix .ix-stats .link.on { font-weight: 600; }
+.ix-list { display: flex; flex-direction: column; margin: 10px 0 12px; border-top: 1px solid var(--line); }
+.ix-row { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 4px 8px; border-bottom: 1px solid var(--line); cursor: pointer; border-radius: 0; transition: background-color var(--fast) var(--ease); }
+.ix-row:hover, .ix-row:focus-visible { background: var(--hover); outline: none; }
+.ix-row.open { background: var(--accent-soft); }
+.ix-row.sub { padding-inline-start: 26px; position: relative; }
+.ix-row.sub::before { content: ""; position: absolute; inset-inline-start: 13px; top: 0; bottom: 50%; width: 8px; border-inline-start: 1px solid var(--line-strong); border-bottom: 1px solid var(--line-strong); }
+.ix-term { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ix-row.sub .ix-term { color: color-mix(in srgb, var(--ink) 85%, var(--muted)); }
+.ix-pages { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; border: 0; border-radius: 10px; padding: 1px 9px; background: var(--accent-soft); color: var(--accent-deep); }
+button.ix-pages:hover { background: var(--accent); color: var(--accent-ink); }
+.ix-row.open .ix-pages { background: var(--surface); }
+.ix-pages.none { background: transparent; color: var(--muted); font-style: italic; }
+.ix-card { padding: 2px 12px 12px; margin: 0 0 6px; background: var(--surface); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 var(--radius) var(--radius); }
+.ix-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ix-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; padding: 2px 4px 2px 10px; border: 1px solid var(--line-strong); border-radius: 12px; background: #fff; }
+.ix-x { border: 0; background: none; color: var(--muted); padding: 0 4px; line-height: 1; font-size: 14px; border-radius: 50%; }
+.ix-x:hover { color: var(--ink); background: var(--hover); }
+.ix-settings { margin-top: 4px; }
+.ix-find { flex: 1; }
+
+/* Sources: the index of sources part and the results of the check. */
+.ix-row.static { cursor: default; border-bottom: 0; padding-bottom: 0; }
+.ix-row.static:hover { background: none; }
+.src-places { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 8px 10px; border-bottom: 1px solid var(--line); }
+.ix-chip.plain { padding: 1px 9px; background: var(--surface); border-color: var(--line); color: var(--ink); }
+.src-last { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; margin-top: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); text-align: start; }
+.src-last:hover { border-color: var(--line-strong); background: #fff; }
+.src-head { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.src-bar { height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.src-bar > div { height: 100%; background: var(--accent); transition: width .3s var(--ease); }
+.src-counts { display: flex; flex-wrap: wrap; gap: 6px; }
+.src-count { font-size: 12px; padding: 2px 10px; border-radius: 10px; background: var(--hover); color: var(--ink); }
+.src-count.differ, .src-count.missing { background: var(--danger-soft); color: var(--danger); }
+.src-count.match, .src-count.found { background: var(--accent-soft); color: var(--accent-deep); }
+.src-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-inline-end: 8px; background: var(--line-strong); vertical-align: middle; }
+.src-dot.differ, .src-dot.missing { background: var(--danger); }
+.src-dot.match, .src-dot.found { background: var(--accent); }
+.src-item { display: flex; flex-direction: column; gap: 4px; width: 100%; text-align: start; border: 0; border-top: 1px solid var(--line); background: none; padding: 8px 4px; }
+.src-item:hover { background: var(--hover); }
+.src-q { display: flex; gap: 8px; align-items: baseline; font-family: "Frank Ruhl Libre", serif; font-size: 15px; line-height: 1.6; }
+.src-tag { flex: none; width: 38px; font-family: var(--ui-font); font-size: 11px; color: var(--muted); }
+mark.src-diff { background: var(--danger-soft); color: var(--danger); border-radius: 3px; padding: 0 2px; }
