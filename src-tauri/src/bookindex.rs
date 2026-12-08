@@ -93,6 +93,8 @@ pub const TITLE_STYLE: &str = "index-title";
 pub const LETTER_STYLE: &str = "index-letter";
 pub const ENTRY_STYLE: &str = "index-entry";
 pub const SUB_STYLE: &str = "index-sub";
+/// A book in the index of sources.
+pub const BOOK_STYLE: &str = "index-book";
 
 /// Letters that may join a Hebrew word in front of it.
 const PREFIX_LETTERS: &str = "ובהכלמש";
@@ -283,7 +285,8 @@ pub fn lines(index: &BookIndex, list: &str, found: &HashMap<String, Vec<usize>>,
             out.push((LETTER_STYLE, l.map(String::from).unwrap_or_default()));
         }
         let term = crate::layout::one_line(&m.term);
-        out.push((ENTRY_STYLE, if own.is_empty() { term } else { format!("{term} \u{2013} {}", page_list(own, labels)) }));
+        let style = if sources { BOOK_STYLE } else { ENTRY_STYLE };
+        out.push((style, if own.is_empty() { term } else { format!("{term} \u{2013} {}", page_list(own, labels)) }));
         for s in subs {
             out.push((SUB_STYLE, format!("{} \u{2013} {}", crate::layout::one_line(&s.term), page_list(pages_of(s), labels))));
         }

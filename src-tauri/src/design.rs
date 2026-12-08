@@ -136,6 +136,11 @@ pub struct Design {
     pub header_size: f32,
     pub header_font: String,
     pub header_bold: bool,
+    /// The books in the index of sources: their font ("": the headings'),
+    /// bold, and size in points (0: a little larger than the entries).
+    pub index_book_font: String,
+    pub index_book_bold: bool,
+    pub index_book_size: f32,
     pub header_big: f32,
     /// "center" | "inner" | "outer"
     pub header_align: String,
@@ -652,6 +657,9 @@ impl Design {
             header_size: 0.0,
             header_font: String::new(),
             header_bold: false,
+            index_book_font: String::new(),
+            index_book_bold: true,
+            index_book_size: 0.0,
             header_big: 1.6,
             header_align: "center".into(),
             header_on_openers: false,
@@ -1038,6 +1046,28 @@ impl Design {
                 ..Default::default()
             });
         }
+        // A book in the index of sources, over its places: bold, in the
+        // headings' font, kept with the first of them.
+        let book_font = if !self.index_book_font.is_empty() {
+            self.index_book_font.clone()
+        } else if self.head_font.is_empty() {
+            self.body_font.clone()
+        } else {
+            self.head_font.clone()
+        };
+        styles.push(ParagraphStyle {
+            id: crate::bookindex::BOOK_STYLE.into(),
+            name: "מפתח מקורות: ספר".into(),
+            font_family: book_font,
+            font_weight: Self::weight(self.index_book_bold),
+            font_size_pt: if self.index_book_size > 0.0 { self.index_book_size } else { (self.body_size * 1.1 * 2.0).round() / 2.0 },
+            line_height_pt: self.leading,
+            space_before_pt: (self.leading * 0.5).round(),
+            alignment: TextAlignment::Right,
+            keep_with_next: true,
+            color: Color::default(),
+            ..Default::default()
+        });
         styles.push(ParagraphStyle {
             id: "header".into(),
             name: "כותרת עליונה".into(),
